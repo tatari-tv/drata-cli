@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::cli::{IdentityExpand, client_type};
+use serde_json::json;
 
 fn target() -> IdentityRef {
     IdentityRef {
@@ -11,6 +12,7 @@ fn target() -> IdentityRef {
 
 fn list_args() -> IdentityListArgs {
     IdentityListArgs {
+        list: Default::default(),
         workspace_id: "1".into(),
         identity_id: None,
         username: None,

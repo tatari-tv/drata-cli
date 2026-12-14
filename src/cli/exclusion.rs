@@ -1,6 +1,7 @@
 //! clap types for `drata compliance-check-exclusion ...`: the personnel
 //! compliance-check exclusions of a workspace.
 
+use super::{CreatedAtSort, SortArgs};
 use clap::{Subcommand, ValueEnum};
 
 /// Spec `ComplianceCheckTypeEnum`.
@@ -45,6 +46,8 @@ pub enum ComplianceCheckExclusionAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<ComplianceCheckExclusionExpand>,
+        #[command(flatten)]
+        order: SortArgs<CreatedAtSort>,
     },
     /// Exclude personnel from compliance checks; prints every target, exits 1 if any failed
     Create {
@@ -52,21 +55,24 @@ pub enum ComplianceCheckExclusionAction {
         #[arg(required_unless_present = "example")]
         workspace_id: Option<String>,
         /// Personnel IDs to exclude (space-separated, 500 at most; required unless --data/--example)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         target_id: Vec<String>,
         /// Compliance checks to exclude them from (space-separated; required unless --data/--example)
-        #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with = "data")]
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         compliance_check: Vec<ComplianceCheckType>,
         /// Why they are excluded, applied to every target (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         reason: Option<String>,
         /// When the exclusion takes effect, ISO 8601 (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         start_date: Option<String>,
         /// When the exclusion expires, ISO 8601 and after --start-date; omit for open-ended
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long, conflicts_with = "clear_end_date")]
         end_date: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Send `endDate: null`: an open-ended exclusion
+        #[arg(long)]
+        clear_end_date: bool,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -77,11 +83,14 @@ pub enum ComplianceCheckExclusionAction {
     Remove {
         /// Workspace ID
         workspace_id: String,
-        /// Personnel IDs whose exclusions are deleted (space-separated, 500 at most)
-        #[arg(long, num_args = 1.., required = true)]
+        /// Personnel IDs whose exclusions are deleted (space-separated, 500 at most; required unless --data)
+        #[arg(long, num_args = 1.., required_unless_present = "data")]
         target_id: Vec<String>,
-        /// Compliance checks to delete the exclusions for (space-separated)
-        #[arg(long, num_args = 1.., required = true, value_enum, ignore_case = true)]
+        /// Compliance checks to delete the exclusions for (space-separated; required unless --data)
+        #[arg(long, num_args = 1.., required_unless_present = "data", value_enum, ignore_case = true)]
         compliance_check: Vec<ComplianceCheckType>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
 }

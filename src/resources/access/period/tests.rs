@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::cli::{ExamplePeriodRef, reviewed_application};
+use serde_json::json;
 
 fn target() -> PeriodAppRef {
     PeriodAppRef {
@@ -44,7 +45,7 @@ fn create_body_scopes_each_application_with_its_reviewers() {
         reviewed_application("2:12").unwrap(),
     ];
     assert_eq!(
-        build_create_body("2026-11-01T00:00:00Z", "2026-12-01T00:00:00Z", &apps).unwrap(),
+        build_create_body(Some("2026-11-01T00:00:00Z"), Some("2026-12-01T00:00:00Z"), &apps, None).unwrap(),
         json!({
             "startingDate": "2026-11-01T00:00:00Z",
             "endingDate": "2026-12-01T00:00:00Z",
@@ -62,14 +63,41 @@ fn create_body_rejects_an_application_given_twice() {
         reviewed_application("1:10").unwrap(),
         reviewed_application("1:11").unwrap(),
     ];
-    let err = build_create_body("a", "b", &apps).unwrap_err();
+    let err = build_create_body(Some("a"), Some("b"), &apps, None).unwrap_err();
     assert!(err.to_string().contains("application 1 is given twice"), "{err}");
+}
+
+#[test]
+fn action_bodies_require_an_action_from_a_flag_or_data() {
+    let err = build_action_body(None, None).unwrap_err().to_string();
+    assert!(err.contains("--action"), "{err}");
+    let err = build_app_action_body(None, true, None).unwrap_err().to_string();
+    assert!(err.contains("--action"), "{err}");
+    assert_eq!(
+        build_action_body(None, Some(r#"{"action": "complete"}"#)).unwrap(),
+        json!({"action": "complete"})
+    );
+}
+
+#[test]
+fn create_body_merges_data_under_the_flags() {
+    let body = build_create_body(
+        Some("2026-11-01T00:00:00Z"),
+        None,
+        &[],
+        Some(r#"{"endingDate": "2026-12-01T00:00:00Z", "applications": [], "startingDate": "x"}"#),
+    )
+    .unwrap();
+    assert_eq!(body["startingDate"], "2026-11-01T00:00:00Z");
+    assert_eq!(body["endingDate"], "2026-12-01T00:00:00Z");
+    let err = build_create_body(None, None, &[], Some("{}")).unwrap_err().to_string();
+    assert!(err.contains("--starting-date"), "{err}");
 }
 
 #[test]
 fn period_action_body_is_the_action_alone() {
     assert_eq!(
-        build_action_body(&AccessReviewActionKind::Complete),
+        build_action_body(Some(&AccessReviewActionKind::Complete), None).unwrap(),
         json!({"action": "complete"})
     );
 }
@@ -77,18 +105,21 @@ fn period_action_body_is_the_action_alone() {
 #[test]
 fn app_action_body_sends_the_sweep_flag_only_when_set() {
     assert_eq!(
-        build_app_action_body(&AccessReviewActionKind::Complete, false),
+        build_app_action_body(Some(&AccessReviewActionKind::Complete), false, None).unwrap(),
         json!({"action": "complete"})
     );
     assert_eq!(
-        build_app_action_body(&AccessReviewActionKind::Complete, true),
+        build_app_action_body(Some(&AccessReviewActionKind::Complete), true, None).unwrap(),
         json!({"action": "complete", "markUnreviewedUsersOutOfScope": true})
     );
 }
 
 #[test]
 fn app_update_body_replaces_the_reviewers() {
-    assert_eq!(build_app_update_body(&[4, 5]), json!({"reviewersIds": [4, 5]}));
+    assert_eq!(
+        build_app_update_body(&[4, 5], None).unwrap(),
+        json!({"reviewersIds": [4, 5]})
+    );
 }
 
 #[test]

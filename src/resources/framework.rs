@@ -11,14 +11,15 @@
 //! Phase 4 adds: confirm-on-mutation.
 
 use crate::cli::{FrameworkAction, FrameworkRequirementAction};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &FrameworkAction) -> Option<Result<String>> {
@@ -42,54 +43,73 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        FrameworkAction::List { workspace_id } => list(client, config, workspace_id).await,
+        FrameworkAction::List { workspace_id, list } => {
+            print_list(client, config, &frameworks_path(workspace_id)?, list).await
+        }
         FrameworkAction::Create {
             workspace_id,
             name,
             short_name,
             description,
+            data,
             example: _,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                workspace_id.as_deref(),
-                name.as_deref(),
-                short_name.as_deref(),
-                description.as_deref(),
-            )
-            .await
+            // workspace_id is clap-required unless --example (which never reaches here).
+            let workspace_id = workspace_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("`drata framework create` requires <workspace_id> (or use --example)"))?;
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("shortName", short_name.as_deref())
+                .set_opt("description", description.as_deref());
+            create(client, config, confirm, workspace_id, flags, data.as_deref()).await
         }
         FrameworkAction::Update {
             workspace_id,
             framework_id,
             name,
             description,
+            data,
         } => {
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("description", description.as_deref());
             update(
                 client,
                 config,
                 confirm,
                 workspace_id,
                 framework_id,
-                name.as_deref(),
-                description.as_deref(),
+                flags,
+                data.as_deref(),
             )
             .await
         }
         FrameworkAction::Requirements {
             workspace_id,
             framework_id,
-        } => requirements(client, config, workspace_id, framework_id).await,
+            list,
+        } => {
+            let path = path::build(
+                "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements",
+                &[&workspace_id, &framework_id],
+            )?;
+            print_list(client, config, &path, list).await
+        }
         FrameworkAction::Requirement {
             action:
                 FrameworkRequirementAction::Controls {
                     workspace_id,
                     framework_id,
                     requirement_id,
+                    list,
                 },
-        } => requirement_controls(client, config, workspace_id, framework_id, requirement_id).await,
+        } => {
+            let path = requirement_controls_path(workspace_id, framework_id, requirement_id)?;
+            print_list(client, config, &path, list).await
+        }
     }
 }
 
@@ -97,55 +117,44 @@ pub async fn handle(
 // Verbs
 // ---------------------------------------------------------------------------
 
-#[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, workspace_id: &str) -> Result<()> {
-    debug!(workspace_id, "framework list");
-    let all = client.get_all(&frameworks_path(workspace_id)?, CURSOR_SIZE_MAX).await?;
-    let result = json!({ "data": all });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
-    workspace_id: Option<&str>,
-    name: Option<&str>,
-    short_name: Option<&str>,
-    description: Option<&str>,
+    workspace_id: &str,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
-    // workspace_id is clap-required unless --example (which never reaches here).
-    let workspace_id = workspace_id
-        .ok_or_else(|| eyre::eyre!("`drata framework create` requires <workspace_id> (or use --example)"))?;
     debug!(workspace_id, "framework create");
-    // Spec requires name, shortName, description.
-    let name = name.ok_or_else(|| eyre::eyre!("`drata framework create` requires --name (or use --example)"))?;
-    let short_name =
-        short_name.ok_or_else(|| eyre::eyre!("`drata framework create` requires --short-name (or use --example)"))?;
-    let description =
-        description.ok_or_else(|| eyre::eyre!("`drata framework create` requires --description (or use --example)"))?;
     let path = frameworks_path(workspace_id)?;
     client.require_writes("POST", &path)?;
+    // Spec requires name, shortName, description.
+    let body = data::merge(data, DataSource::Any, flags)?;
+    for (key, flag) in [
+        ("name", "--name"),
+        ("shortName", "--short-name"),
+        ("description", "--description"),
+    ] {
+        data::require(&body, key, flag)?;
+    }
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
-    let body = json!({ "name": name, "shortName": short_name, "description": description });
     let result = client.post(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
 
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     workspace_id: &str,
     framework_id: &str,
-    name: Option<&str>,
-    description: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(workspace_id, framework_id, "framework update");
     let path = path::build(
@@ -153,30 +162,11 @@ async fn update(
         &[&workspace_id, &framework_id],
     )?;
     client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-    let mut body = json!({});
-    set_opt(&mut body, "name", name);
-    set_opt(&mut body, "description", description);
     let result = client.put(&path, body).await?;
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn requirements(client: &DrataClient, config: &Config, workspace_id: &str, framework_id: &str) -> Result<()> {
-    debug!(workspace_id, framework_id, "framework requirements");
-    let all = client
-        .get_all(
-            &path::build(
-                "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements",
-                &[&workspace_id, &framework_id],
-            )?,
-            CURSOR_SIZE_MAX,
-        )
-        .await?;
-    let result = json!({ "data": all });
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -191,38 +181,6 @@ fn requirement_controls_path(workspace_id: &str, framework_id: &str, requirement
 /// `/workspaces/{w}/frameworks`. Pure.
 fn frameworks_path(workspace_id: &str) -> Result<String> {
     path::build("/workspaces/{workspaceId}/frameworks", &[&workspace_id])
-}
-
-#[instrument(skip(client, config))]
-async fn requirement_controls(
-    client: &DrataClient,
-    config: &Config,
-    workspace_id: &str,
-    framework_id: &str,
-    requirement_id: &str,
-) -> Result<()> {
-    debug!(
-        workspace_id,
-        framework_id, requirement_id, "framework requirement controls"
-    );
-    let all = client
-        .get_all(
-            &requirement_controls_path(workspace_id, framework_id, requirement_id)?,
-            CURSOR_SIZE_MAX,
-        )
-        .await?;
-    print_value(&json!({ "data": all }), &config.output_format);
-    Ok(())
-}
-
-// ---------------------------------------------------------------------------
-// Helpers
-// ---------------------------------------------------------------------------
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
 }
 
 #[cfg(test)]

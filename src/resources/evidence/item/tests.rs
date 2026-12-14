@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::cli::ComputedEvidenceStatus;
+use crate::cli::{ComputedEvidenceStatus, RenewalScheduleType};
+use serde_json::json;
 
 fn no_artifacts() -> NewArtifactArgs {
     NewArtifactArgs {
@@ -20,6 +21,11 @@ fn no_fields() -> EvidenceItemFields {
         control_ids: vec![],
         renewal_date: None,
         renewal_schedule_type: None,
+        clear_description: false,
+        clear_implementation_guidance: false,
+        clear_steps_to_reproduce: false,
+        clear_renewal_date: false,
+        clear_renewal_schedule_type: false,
     }
 }
 
@@ -71,6 +77,7 @@ fn workspace_id_must_be_a_positive_integer() {
 #[test]
 fn list_path_encodes_every_filter() {
     let args = EvidenceItemListArgs {
+        order: Default::default(),
         workspace_id: "1".to_string(),
         name: Some("SOC 2".to_string()),
         owner_ids: vec![4, 5],
@@ -112,7 +119,7 @@ fn create_body_types_each_artifact_and_files_it() {
     fields.owner_id = Some(9);
     fields.control_ids = vec![1, 2];
     fields.renewal_schedule_type = Some(RenewalScheduleType::OneYear);
-    let body = build_create_body("Training", &fields, &artifacts).unwrap();
+    let body = build_create_body(Some("Training"), &fields, &artifacts, None).unwrap();
     assert_eq!(
         body,
         json!({
@@ -131,7 +138,7 @@ fn create_body_types_each_artifact_and_files_it() {
 
 #[test]
 fn create_body_always_sends_the_required_artifacts_array() {
-    let body = build_create_body("x", &no_fields(), &no_artifacts()).unwrap();
+    let body = build_create_body(Some("x"), &no_fields(), &no_artifacts(), None).unwrap();
     assert_eq!(body, json!({"name": "x", "artifacts": []}));
 }
 
@@ -156,13 +163,16 @@ fn update_body_names_new_artifacts_artifact_type_and_maps_archive_and_restore() 
         filed_at: Some("2026-11-02".to_string()),
     };
     let fields = no_fields();
-    let body = build_update_body(&UpdateChanges {
-        name: Some("Renamed"),
-        fields: &fields,
-        artifacts: &artifacts,
-        archive: &[1, 2],
-        restore: &[3],
-    })
+    let body = build_update_body(
+        &UpdateChanges {
+            name: Some("Renamed"),
+            fields: &fields,
+            artifacts: &artifacts,
+            archive: &[1, 2],
+            restore: &[3],
+        },
+        None,
+    )
     .unwrap();
     assert_eq!(
         body,
@@ -187,7 +197,7 @@ fn update_rejects_nothing_to_change_and_contradictions() {
         restore: &[],
     };
     assert!(
-        build_update_body(&empty)
+        build_update_body(&empty, None)
             .unwrap_err()
             .to_string()
             .contains("at least one field")
@@ -197,7 +207,12 @@ fn update_rejects_nothing_to_change_and_contradictions() {
         restore: &[7],
         ..empty
     };
-    assert!(build_update_body(&both).unwrap_err().to_string().contains("artifact 7"));
+    assert!(
+        build_update_body(&both, None)
+            .unwrap_err()
+            .to_string()
+            .contains("artifact 7")
+    );
 }
 
 #[test]
@@ -213,17 +228,20 @@ fn update_schedule_other_than_none_needs_a_renewal_date() {
         restore: &[],
     };
     assert!(
-        build_update_body(&changes)
+        build_update_body(&changes, None)
             .unwrap_err()
             .to_string()
             .contains("--renewal-date")
     );
     let mut none = no_fields();
     none.renewal_schedule_type = Some(RenewalScheduleType::None);
-    let body = build_update_body(&UpdateChanges {
-        fields: &none,
-        ..changes
-    })
+    let body = build_update_body(
+        &UpdateChanges {
+            fields: &none,
+            ..changes
+        },
+        None,
+    )
     .unwrap();
     assert_eq!(body, json!({"renewalScheduleType": "NONE"}));
 }
@@ -231,24 +249,44 @@ fn update_schedule_other_than_none_needs_a_renewal_date() {
 #[test]
 fn artifact_update_body_sets_clears_or_omits_each_field() {
     assert_eq!(
-        build_artifact_update_body(Some("n"), false, None, true).unwrap(),
+        build_artifact_update_body(Some("n"), false, None, true, None).unwrap(),
         json!({"artifactName": "n", "filedAt": null})
     );
     assert_eq!(
-        build_artifact_update_body(None, true, Some("2026-01-01"), false).unwrap(),
+        build_artifact_update_body(None, true, Some("2026-01-01"), false, None).unwrap(),
         json!({"artifactName": null, "filedAt": "2026-01-01"})
     );
-    assert!(build_artifact_update_body(None, false, None, false).is_err());
+    assert!(build_artifact_update_body(None, false, None, false, None).is_err());
+}
+
+#[test]
+fn clear_flags_send_null_and_data_fills_the_rest() {
+    let mut fields = no_fields();
+    fields.clear_description = true;
+    fields.clear_renewal_date = true;
+    let body = build_create_body(
+        None,
+        &fields,
+        &no_artifacts(),
+        Some(r#"{"name": "from data", "description": "old", "artifacts": [{"type": "URL"}]}"#),
+    )
+    .unwrap();
+    assert_eq!(
+        body,
+        json!({"name": "from data", "description": null, "renewalDate": null, "artifacts": [{"type": "URL"}]})
+    );
+    let err = build_create_body(None, &no_fields(), &no_artifacts(), None).unwrap_err();
+    assert!(err.to_string().contains("--name"), "{err}");
 }
 
 #[test]
 fn artifact_action_body_uses_the_spec_value() {
     assert_eq!(
-        build_artifact_action_body(&ArtifactActionKind::Archive),
+        build_artifact_action_body(Some(&ArtifactActionKind::Archive), None).unwrap(),
         json!({"action": "archive"})
     );
     assert_eq!(
-        build_artifact_action_body(&ArtifactActionKind::Restore),
+        build_artifact_action_body(Some(&ArtifactActionKind::Restore), None).unwrap(),
         json!({"action": "restore"})
     );
 }

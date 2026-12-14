@@ -120,7 +120,8 @@ async fn a_rejected_inline_credential_never_reaches_the_log() {
             ],
             "handle{method=POST path=/connections}",
         ),
-        // No --code: rejected after the span is entered, before the confirm.
+        // Evidence metadata that is not a JSON array: rejected after the
+        // command span is entered, before the confirm.
         (
             vec![
                 "control",
@@ -135,7 +136,7 @@ async fn a_rejected_inline_credential_never_reaches_the_log() {
                 "--base64-files",
                 &base64,
             ],
-            "create{workspace_id=Some(\"1\")",
+            "command=control create",
         ),
         // No --name: rejected after the span is entered, before the confirm.
         (

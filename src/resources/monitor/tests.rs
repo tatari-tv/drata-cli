@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used)]
 #[cfg(test)]
 use super::*;
+use serde_json::json;
 
 #[test]
 fn monitor_actions_are_constructible() {
     let list = MonitorAction::List {
+        list: Default::default(),
         workspace_id: "ws1".to_string(),
         all: false,
         draft: None,
@@ -19,6 +21,7 @@ fn monitor_actions_are_constructible() {
     assert!(matches!(get, MonitorAction::Get { .. }));
 
     let update = MonitorAction::Update {
+        data: None,
         workspace_id: "ws1".to_string(),
         test_id: "t1".to_string(),
         name: None,
@@ -28,18 +31,21 @@ fn monitor_actions_are_constructible() {
     assert!(matches!(update, MonitorAction::Update { .. }));
 
     let excl = MonitorAction::Exclusions {
+        list: Default::default(),
         workspace_id: "ws1".to_string(),
         test_id: "t1".to_string(),
     };
     assert!(matches!(excl, MonitorAction::Exclusions { .. }));
 
     let fail = MonitorAction::Failures {
+        list: Default::default(),
         workspace_id: "ws1".to_string(),
         test_id: "t1".to_string(),
     };
     assert!(matches!(fail, MonitorAction::Failures { .. }));
 
     let pass = MonitorAction::Passes {
+        list: Default::default(),
         workspace_id: "ws1".to_string(),
         test_id: "t1".to_string(),
     };
@@ -91,28 +97,36 @@ fn test_path_encodes_a_named_draft_as_one_segment() {
 fn create_body_has_name_recipe_and_optionals_only_when_given() {
     let recipe = json!({"assertion": "nofail"});
     assert_eq!(
-        custom::build_create_body(Some("n"), None, &[], Some(recipe.clone())).unwrap(),
+        custom::build_create_body(Some("n"), None, &[], Some(recipe.clone()), None).unwrap(),
         json!({"name": "n", "recipe": recipe})
     );
     assert_eq!(
-        custom::build_create_body(Some("n"), Some("d"), &[3, 4], Some(recipe.clone())).unwrap(),
+        custom::build_create_body(Some("n"), Some("d"), &[3, 4], Some(recipe.clone()), None).unwrap(),
         json!({"name": "n", "description": "d", "connectionIds": [3, 4], "recipe": recipe})
     );
 }
 
 #[test]
 fn create_body_requires_name_and_recipe() {
-    let err = custom::build_create_body(None, None, &[], Some(json!({}))).unwrap_err();
+    let err = custom::build_create_body(None, None, &[], Some(json!({})), None).unwrap_err();
     assert!(err.to_string().contains("--name"), "{err}");
-    let err = custom::build_create_body(Some("n"), None, &[], None).unwrap_err();
+    let err = custom::build_create_body(Some("n"), None, &[], None, None).unwrap_err();
     assert!(err.to_string().contains("--recipe"), "{err}");
 }
 
 #[test]
 fn connection_ids_are_capped_at_the_spec_maximum() {
     let ids: Vec<u64> = (0..=custom::MAX_CONNECTION_IDS as u64).collect();
-    let err = custom::build_recipe_body(&ids, Some(json!({}))).unwrap_err();
+    let err = custom::build_recipe_body(&ids, Some(json!({})), None).unwrap_err();
     assert!(err.to_string().contains("300"), "{err}");
+}
+
+#[test]
+fn recipe_body_merges_data_and_still_checks_the_recipe() {
+    let body = custom::build_recipe_body(&[], None, Some(r#"{"recipe": {"assertion": "nofail"}}"#)).unwrap();
+    assert_eq!(body, json!({"recipe": {"assertion": "nofail"}}));
+    let err = custom::build_recipe_body(&[], None, Some(r#"{"recipe": [1]}"#)).unwrap_err();
+    assert!(err.to_string().contains("JSON object"), "{err}");
 }
 
 #[test]
@@ -126,14 +140,14 @@ fn recipe_must_be_an_object() {
 fn validate_and_recipe_bodies_wrap_the_recipe() {
     let recipe = json!({"assertion": "nofail"});
     assert_eq!(
-        custom::build_validate_body(Some(recipe.clone())).unwrap(),
+        custom::build_validate_body(Some(recipe.clone()), None).unwrap(),
         json!({"recipe": recipe})
     );
     assert_eq!(
-        custom::build_recipe_body(&[9], Some(recipe.clone())).unwrap(),
+        custom::build_recipe_body(&[9], Some(recipe.clone()), None).unwrap(),
         json!({"recipe": recipe, "connectionIds": [9]})
     );
-    assert!(custom::build_validate_body(None).is_err());
+    assert!(custom::build_validate_body(None, None).is_err());
 }
 
 #[test]
@@ -180,7 +194,7 @@ fn retest_names_409_and_429_apart_and_keeps_the_servers_message() {
 fn exclusion_create_body_pairs_ids_with_connection_ids() {
     let failures: Vec<String> = ["sg-1", "4", "sg-2", "null"].iter().map(|s| s.to_string()).collect();
     assert_eq!(
-        exclusion::build_create_body(Some("public"), &failures).unwrap(),
+        exclusion::build_create_body(Some("public"), &failures, None).unwrap(),
         json!({"reason": "public", "exclusions": [
             {"id": "sg-1", "connectionId": 4},
             {"id": "sg-2", "connectionId": null}
@@ -191,26 +205,26 @@ fn exclusion_create_body_pairs_ids_with_connection_ids() {
 #[test]
 fn exclusion_create_rejects_a_bad_connection_id_and_a_missing_reason() {
     let failures: Vec<String> = ["sg-1", "four"].iter().map(|s| s.to_string()).collect();
-    let err = exclusion::build_create_body(Some("r"), &failures).unwrap_err();
+    let err = exclusion::build_create_body(Some("r"), &failures, None).unwrap_err();
     assert!(err.to_string().contains("number or `null`"), "{err}");
     let failures: Vec<String> = ["sg-1", "4"].iter().map(|s| s.to_string()).collect();
-    assert!(exclusion::build_create_body(None, &failures).is_err());
-    assert!(exclusion::build_create_body(Some("r"), &[]).is_err());
+    assert!(exclusion::build_create_body(None, &failures, None).is_err());
+    assert!(exclusion::build_create_body(Some("r"), &[], None).is_err());
 }
 
 #[test]
 fn codebase_create_and_delete_bodies() {
     let ids = vec!["1|cfg|repo|main.tf".to_string()];
     assert_eq!(
-        exclusion::build_codebase_create_body(Some("r"), &ids).unwrap(),
+        exclusion::build_codebase_create_body(Some("r"), &ids, None).unwrap(),
         json!({"reason": "r", "findingIds": ids})
     );
     assert_eq!(
-        exclusion::build_delete_body(&[1, 2]).unwrap(),
+        exclusion::build_delete_body(&[1, 2], None).unwrap(),
         json!({"exclusionIds": [1, 2]})
     );
     let too_many: Vec<u64> = (0..=exclusion::MAX_ITEMS as u64).collect();
-    assert!(exclusion::build_delete_body(&too_many).is_err());
+    assert!(exclusion::build_delete_body(&too_many, None).is_err());
 }
 
 #[test]

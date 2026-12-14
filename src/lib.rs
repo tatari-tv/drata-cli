@@ -28,10 +28,11 @@ use tracing::instrument;
 
 /// The process exit code for a failed command: 2 for a usage error caught
 /// before any request (`path::PathIdError`: a path id the API types as a
-/// number was not a positive integer), the same code clap uses for a bad
+/// number was not a positive integer; `path::PathIdFormError`: a path id in
+/// none of the forms its position accepts), the same code clap uses for a bad
 /// argument; 1 for everything else.
 pub fn exit_code(err: &eyre::Report) -> i32 {
-    if err.chain().any(|e| e.is::<path::PathIdError>()) { 2 } else { 1 }
+    if path::is_path_id_error(err) { 2 } else { 1 }
 }
 
 /// Returns the skeleton to print if the invoked command is a `--example`

@@ -1,6 +1,7 @@
 //! Clap types for `drata vendor ...`, including the questionnaire and
 //! security-review groups. Zero logic lives here.
 
+use super::ListArgs;
 use clap::{Subcommand, ValueEnum};
 
 mod agent;
@@ -23,7 +24,7 @@ pub enum VendorAction {
         /// Zero or more name patterns
         patterns: Vec<String>,
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
@@ -53,6 +54,8 @@ pub enum VendorAction {
         /// `nextReviewDeadlineStatus[]`)
         #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
         review_deadline_status: Vec<ReviewDeadlineStatus>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a vendor by ID
     Get {
@@ -81,6 +84,9 @@ pub enum VendorAction {
         /// Free-form notes
         #[arg(long)]
         notes: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -104,6 +110,9 @@ pub enum VendorAction {
         /// Custom vendor type ID (honored only when custom vendor types are enabled)
         #[arg(long)]
         vendor_type_id: Option<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Remove a vendor by ID
     Remove { id: String },
@@ -203,6 +212,8 @@ pub enum VendorQuestionnaireAction {
     List {
         /// Vendor ID
         vendor_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a single questionnaire by ID
     Get {
@@ -217,26 +228,31 @@ pub enum VendorQuestionnaireAction {
         vendor_id: String,
         /// Questionnaire ID
         questionnaire_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Send a questionnaire to a vendor
     Send {
         /// Vendor ID
         vendor_id: String,
-        /// Recipient email
-        #[arg(long)]
-        email: String,
-        /// Questionnaire template ID
-        #[arg(long)]
-        questionnaire_id: u64,
-        /// Security review ID this questionnaire belongs to
-        #[arg(long)]
-        security_review_id: u64,
-        /// Email body sent to the recipient
-        #[arg(long)]
-        email_content: String,
+        /// Recipient email (required unless --data)
+        #[arg(long, required_unless_present = "data")]
+        email: Option<String>,
+        /// Questionnaire template ID (required unless --data)
+        #[arg(long, required_unless_present = "data")]
+        questionnaire_id: Option<u64>,
+        /// Security review ID this questionnaire belongs to (required unless --data)
+        #[arg(long, required_unless_present = "data")]
+        security_review_id: Option<u64>,
+        /// Email body sent to the recipient (required unless --data)
+        #[arg(long, required_unless_present = "data")]
+        email_content: Option<String>,
         /// Optional email subject
         #[arg(long)]
         email_subject: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
 }
 
@@ -332,8 +348,10 @@ pub enum VendorSecurityReviewAction {
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Create a security review for a vendor
     Create {
@@ -360,7 +378,7 @@ pub enum VendorSecurityReviewAction {
         /// Requester user ID
         #[arg(long)]
         requester_user_id: Option<u64>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -393,7 +411,7 @@ pub enum VendorSecurityReviewAction {
         /// field the spec allows on a completed review
         #[arg(long)]
         updated_at: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -413,9 +431,9 @@ pub enum VendorSecurityReviewAction {
         vendor_id: String,
         /// Security review ID
         security_review_id: u64,
-        /// Action to run
-        #[arg(long, value_enum, ignore_case = true)]
-        action: SecurityReviewAction,
+        /// Action to run (required unless --data carries `action`)
+        #[arg(long, value_enum, ignore_case = true, required_unless_present = "data")]
+        action: Option<SecurityReviewAction>,
         /// Finalization decision (finalize only; the server defaults to APPROVED)
         #[arg(long, value_enum, ignore_case = true)]
         decision: Option<SecurityReviewDecision>,
@@ -425,6 +443,9 @@ pub enum VendorSecurityReviewAction {
         /// Reset the decision to PENDING as part of the reopen (reopen only)
         #[arg(long)]
         reset_decision: bool,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// List security questionnaires attached to a security review
     Questionnaires {
@@ -432,6 +453,8 @@ pub enum VendorSecurityReviewAction {
         vendor_id: String,
         /// Security review ID
         security_review_id: u64,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Create a security review with an attached file (multipart upload)
     CreateWithFile {

@@ -15,17 +15,18 @@
 
 pub mod item;
 
-use crate::cli::{EvidenceAction, RenewalScheduleType};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
+use crate::cli::{EvidenceAction, ListArgs, RenewalScheduleType};
+use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
+use crate::resources::list::{Output, print_list_as};
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
-use std::io;
+use serde_json::Value;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &EvidenceAction) -> Option<Result<String>> {
@@ -48,7 +49,8 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
             workspace_id,
             all,
             expand,
-        } => list(client, config, workspace_id, *all, expand).await,
+            list: list_args,
+        } => list(client, config, workspace_id, *all, expand, list_args).await,
         EvidenceAction::Get {
             workspace_id,
             evidence_id,
@@ -63,6 +65,7 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
             owner_id,
             file,
             file_key,
+            data,
             example: _,
         } => {
             let fields = CreateFields {
@@ -80,6 +83,7 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
                 &fields,
                 file.as_deref(),
                 file_key.as_deref(),
+                data.as_deref(),
             )
             .await
         }
@@ -90,6 +94,7 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
             description,
             renewal_schedule_type,
             file,
+            data,
         } => {
             update(
                 client,
@@ -101,6 +106,7 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
                 description.as_deref(),
                 renewal_schedule_type.as_ref(),
                 file.as_deref(),
+                data.as_deref(),
             )
             .await
         }
@@ -135,18 +141,17 @@ fn item_path(workspace_id: &str, evidence_id: &str) -> Result<String> {
 }
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, workspace_id: &str, all: bool, expand: &[String]) -> Result<()> {
+async fn list(
+    client: &DrataClient,
+    config: &Config,
+    workspace_id: &str,
+    all: bool,
+    expand: &[String],
+    list: &ListArgs,
+) -> Result<()> {
     debug!(workspace_id, all, expand_len = expand.len(), "evidence list");
     let base = append_expand(&library_path(workspace_id)?, expand);
-    if all {
-        let mut stdout = io::stdout();
-        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
-    } else {
-        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
+    print_list_as(client, config, &base, list, Output { all, limit: None }).await
 }
 
 #[instrument(skip(client, config))]
@@ -187,24 +192,33 @@ fn build_create_form(file: &std::path::Path, name: &str, fields: &CreateFields) 
     form
 }
 
-/// JSON body for create without a file: optional `fileKey` artifact source plus
-/// the scalar fields. Pure.
-fn build_create_body(name: &str, fields: &CreateFields, file_key: Option<&str>) -> Value {
-    let mut body = json!({ "name": name });
-    set_opt(&mut body, "description", fields.description);
-    if let Some(rst) = fields.renewal_schedule_type {
-        body["renewalScheduleType"] = json!(renewal_schedule_type_str(rst));
-    }
-    set_opt(&mut body, "filedAt", fields.filed_at);
-    if let Some(id) = fields.owner_id {
-        body["ownerId"] = json!(id);
-    }
-    set_opt(&mut body, "fileKey", file_key);
-    body
+/// JSON body for create without a file: `--data` merged with the given
+/// flags (an optional `fileKey` artifact source plus the scalar fields).
+/// `name` is required in the merged body.
+fn build_create_body(
+    name: Option<&str>,
+    fields: &CreateFields,
+    file_key: Option<&str>,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", name)
+        .set_opt("description", fields.description)
+        .set_opt(
+            "renewalScheduleType",
+            fields.renewal_schedule_type.map(renewal_schedule_type_str),
+        )
+        .set_opt("filedAt", fields.filed_at)
+        .set_opt("ownerId", fields.owner_id)
+        .set_opt("fileKey", file_key);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "name", "--name")?;
+    Ok(body)
 }
 
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm, fields))]
+#[instrument(skip(client, config, confirm, fields, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
@@ -214,6 +228,7 @@ async fn create(
     fields: &CreateFields<'_>,
     file: Option<&std::path::Path>,
     file_key: Option<&str>,
+    data: Option<&str>,
 ) -> Result<()> {
     // workspace_id is clap-required unless --example (which never reaches here).
     let workspace_id = workspace_id
@@ -224,27 +239,30 @@ async fn create(
         has_file_key = file_key.is_some(),
         "evidence create"
     );
-    // Spec requires `name` for both the JSON and multipart shapes.
-    let name = name.ok_or_else(|| eyre::eyre!("`drata evidence create` requires --name (or use --example)"))?;
     let path = library_path(workspace_id)?;
     client.require_writes("POST", &path)?;
-    if !confirm("POST", &path)? {
-        bail!("aborted");
-    }
+    // Spec requires `name` for both the JSON and multipart shapes.
     if let Some(f) = file {
+        let name = name.ok_or_else(|| eyre::eyre!("`drata evidence create` requires --name (or use --example)"))?;
         let form = build_create_form(f, name, fields);
+        if !confirm("POST", &path)? {
+            bail!("aborted");
+        }
         let result = client.post_multipart(&path, &form).await?;
         print_value(&result, &config.output_format);
         return Ok(());
     }
-    let body = build_create_body(name, fields, file_key);
+    let body = build_create_body(name, fields, file_key, data)?;
+    if !confirm("POST", &path)? {
+        bail!("aborted");
+    }
     let result = client.post(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
 
 #[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
@@ -255,10 +273,22 @@ async fn update(
     description: Option<&str>,
     renewal_schedule_type: Option<&RenewalScheduleType>,
     file: Option<&std::path::Path>,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(workspace_id, evidence_id, has_file = file.is_some(), "evidence update");
     let path = item_path(workspace_id, evidence_id)?;
     client.require_writes("PUT", &path)?;
+    let body = match file {
+        Some(_) => None,
+        None => {
+            let mut flags = Flags::new();
+            flags.set_opt("name", name).set_opt("description", description).set_opt(
+                "renewalScheduleType",
+                renewal_schedule_type.map(renewal_schedule_type_str),
+            );
+            Some(data::merge(data, DataSource::Any, flags)?)
+        }
+    };
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
@@ -277,12 +307,9 @@ async fn update(
         print_value(&result, &config.output_format);
         return Ok(());
     }
-    let mut body = json!({});
-    set_opt(&mut body, "name", name);
-    set_opt(&mut body, "description", description);
-    if let Some(rst) = renewal_schedule_type {
-        body["renewalScheduleType"] = json!(renewal_schedule_type_str(rst));
-    }
+    let Some(body) = body else {
+        bail!("internal: evidence update built neither a form nor a JSON body");
+    };
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
@@ -336,12 +363,6 @@ async fn get_version(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
-}
 
 fn renewal_schedule_type_str(rst: &RenewalScheduleType) -> &'static str {
     match rst {

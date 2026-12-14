@@ -26,6 +26,7 @@
 //! create -> verify -> delete flow without any network traffic.
 
 use crate::client::{ApiError, CURSOR_SIZE_MAX, DrataClient};
+use crate::path;
 use eyre::{Result, WrapErr, bail};
 use reqwest::StatusCode;
 use serde_json::json;
@@ -76,10 +77,12 @@ pub async fn run(client: &DrataClient) -> Result<VerifyResult> {
         serde_json::Value::String(s) => s.clone(),
         other => bail!("verify step 1: unexpected id type in response: {:?}", other),
     };
+    // A server-issued id, still checked and encoded like any other.
+    let vendor_path = path::build("/vendors/{vendorId}", &[&id_str])?;
 
     // All steps after creation run inside a closure so we can guarantee
     // best-effort cleanup (delete) on any failure.
-    let inner_result = verify_inner(client, &name, &id_str).await;
+    let inner_result = verify_inner(client, &name, &id_str, &vendor_path).await;
 
     match inner_result {
         Ok(result) => {
@@ -90,7 +93,7 @@ pub async fn run(client: &DrataClient) -> Result<VerifyResult> {
             // Best-effort cleanup: try to delete the throwaway vendor so it
             // does not persist in the tenant after a failed verify run.
             warn!(id = %id_str, "verify failed; attempting best-effort cleanup DELETE /vendors/{id_str}");
-            if let Err(cleanup_err) = client.delete(&format!("/vendors/{}", id_str), None).await {
+            if let Err(cleanup_err) = client.delete(&vendor_path, None).await {
                 warn!(%cleanup_err, "cleanup delete failed; zzz-clitest- record may persist");
             } else {
                 debug!(id = %id_str, "cleanup delete succeeded");
@@ -101,11 +104,11 @@ pub async fn run(client: &DrataClient) -> Result<VerifyResult> {
 }
 
 #[instrument(skip(client))]
-async fn verify_inner(client: &DrataClient, name: &str, id_str: &str) -> Result<VerifyResult> {
+async fn verify_inner(client: &DrataClient, name: &str, id_str: &str, vendor_path: &str) -> Result<VerifyResult> {
     // Step 2a: Verify by GET /vendors/{id}
     info!(id = %id_str, "verify step 2a: GET /vendors/{id_str}");
     let fetched = client
-        .get(&format!("/vendors/{}", id_str))
+        .get(vendor_path)
         .await
         .context("verify step 2a (get by id) failed")?;
     let fetched_name = fetched.get("name").and_then(|v| v.as_str()).unwrap_or("");
@@ -137,14 +140,14 @@ async fn verify_inner(client: &DrataClient, name: &str, id_str: &str) -> Result<
     // Step 3: Delete
     info!(id = %id_str, "verify step 3: DELETE /vendors/{id_str}");
     client
-        .delete(&format!("/vendors/{}", id_str), None)
+        .delete(vendor_path, None)
         .await
         .context("verify step 3 (delete) failed")?;
     debug!("verify step 3: vendor deleted");
 
     // Step 4: Verify deletion (GET -> 404)
     info!(id = %id_str, "verify step 4: GET /vendors/{id_str} -> expect 404");
-    let deleted = match client.try_get(&format!("/vendors/{}", id_str)).await {
+    let deleted = match client.try_get(vendor_path).await {
         Ok(None) => {
             debug!("verify step 4: confirmed 404 after delete");
             true

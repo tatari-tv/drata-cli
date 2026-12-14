@@ -1,6 +1,11 @@
 //! One test per Appendix B row of `docs/plan/2026-12-13-drata-api-full-conformance.md`,
 //! named by row ID. Each fails with its fix reverted.
 
+// The shared command table; this crate reads each row's method, path and argv.
+#[allow(dead_code)]
+#[path = "commands/table.rs"]
+mod table;
+
 use clap::Parser;
 use drata_cli::backend::Backend;
 use drata_cli::cli::{Cli, OutputFormat};
@@ -8,7 +13,7 @@ use drata_cli::client::DrataClient;
 use drata_cli::config::{Config, TokenSource};
 use drata_cli::confirm::default_confirm;
 use drata_cli::path::PathIdError;
-use serde_json::json;
+use serde_json::{Value, json};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -127,4 +132,209 @@ async fn b4_35() {
         refused(&["policy", "get", bad]).await;
         refused(&["evidence", "get", "1", bad]).await;
     }
+}
+
+/// Follow `$ref` in the embedded Drata spec.
+fn resolve(schema: &'static Value) -> &'static Value {
+    let spec = Backend::Drata.spec().expect("spec parses");
+    let mut s = schema;
+    while let Some(r) = s.get("$ref").and_then(Value::as_str) {
+        let name = r.rsplit('/').next().unwrap_or(r);
+        s = spec
+            .pointer(&format!("/components/schemas/{name}"))
+            .unwrap_or_else(|| panic!("dangling {r}"));
+    }
+    s
+}
+
+/// Every command-table row whose op is a cursor list (a GET that declares
+/// `sort` and answers 200 with `pagination`) and whose first tag is in
+/// `tags`, with whether the op also declares `includeTotalCount`.
+fn list_rows(tags: &[&str]) -> Vec<(&'static table::Row, bool)> {
+    let spec = Backend::Drata.spec().expect("spec parses");
+    table::rows()
+        .filter(|row| row.method == "GET")
+        .filter_map(|row| {
+            let op = spec.get("paths")?.get(row.path)?.get("get")?;
+            let tag = op.pointer("/tags/0").and_then(Value::as_str)?;
+            if !tags.contains(&tag) {
+                return None;
+            }
+            let params: Vec<&str> = op
+                .get("parameters")
+                .and_then(Value::as_array)
+                .into_iter()
+                .flatten()
+                .map(resolve)
+                .filter(|p| p.get("in").and_then(Value::as_str) == Some("query"))
+                .filter_map(|p| p.get("name").and_then(Value::as_str))
+                .collect();
+            let body = resolve(op.pointer("/responses/200/content/application~1json/schema")?);
+            let paged = body.pointer("/properties/pagination").is_some();
+            (params.contains(&"sort") && paged).then_some((row, params.contains(&"includeTotalCount")))
+        })
+        .collect()
+}
+
+/// Dispatch `argv` (with `--yes`) on `server`, reset first and answering
+/// `body`; the result and the decoded query of each request sent.
+async fn run_on(server: &MockServer, argv: &[&str], body: Value) -> (eyre::Result<()>, Vec<Vec<(String, String)>>) {
+    server.reset().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(body))
+        .mount(server)
+        .await;
+    let cli = Cli::try_parse_from(std::iter::once("drata").chain(argv.iter().copied()).chain(["--yes"]))
+        .unwrap_or_else(|e| panic!("{argv:?} parses: {e}"));
+    let config = test_config();
+    let client = DrataClient::new(Backend::Drata, config.api_key.clone(), config.region.as_deref(), true)
+        .expect("client builds")
+        .with_base_url(server.uri());
+    let result = drata_cli::dispatch(&cli, &client, &config, &default_confirm(cli.yes)).await;
+    let queries = server
+        .received_requests()
+        .await
+        .unwrap_or_default()
+        .iter()
+        .map(|r| {
+            r.url
+                .query_pairs()
+                .map(|(k, v)| (k.into_owned(), v.into_owned()))
+                .collect()
+        })
+        .collect();
+    (result, queries)
+}
+
+/// Every list in `tags` (`expected` of them) sends `--sort createdAt
+/// --sort-dir DESC` as `sort` and `sortDir`, and, where the op declares
+/// `includeTotalCount`, `--count` is one request with `size=1` and
+/// `includeTotalCount=true`.
+async fn lists_sort_and_count(tags: &[&str], expected: usize) {
+    let rows = list_rows(tags);
+    assert_eq!(rows.len(), expected, "list rows in {tags:?}");
+    let server = MockServer::start().await;
+    let page = json!({"data": [], "pagination": {"cursor": null}});
+    let counted = json!({"data": [{"id": 1}], "pagination": {"cursor": "c", "totalCount": 7}});
+    let mut failures = Vec::new();
+    for (row, counts) in rows {
+        let argv: Vec<&str> = row
+            .argv
+            .iter()
+            .copied()
+            .chain(["--sort", "createdAt", "--sort-dir", "DESC"])
+            .collect();
+        let (result, queries) = run_on(&server, &argv, page.clone()).await;
+        let sorted = queries.first().is_some_and(|q| {
+            q.contains(&("sort".to_string(), "createdAt".to_string()))
+                && q.contains(&("sortDir".to_string(), "DESC".to_string()))
+        });
+        if result.is_err() || !sorted {
+            failures.push(format!("{}: sort not sent ({result:?}, {queries:?})", argv.join(" ")));
+        }
+        if !counts {
+            continue;
+        }
+        let argv: Vec<&str> = row.argv.iter().copied().chain(["--count"]).collect();
+        let (result, queries) = run_on(&server, &argv, counted.clone()).await;
+        let one_counted = queries.len() == 1
+            && queries[0].contains(&("size".to_string(), "1".to_string()))
+            && queries[0].contains(&("includeTotalCount".to_string(), "true".to_string()));
+        if result.is_err() || !one_counted {
+            failures.push(format!(
+                "{}: count not one request ({result:?}, {queries:?})",
+                argv.join(" ")
+            ));
+        }
+    }
+    assert!(
+        failures.is_empty(),
+        "lists without sort or count:\n{}",
+        failures.join("\n")
+    );
+}
+
+/// B1-07: the 15 vendor-area lists take `--sort`, `--sort-dir` and `--count`.
+#[tokio::test]
+async fn b1_07() {
+    lists_sort_and_count(
+        &[
+            "Vendors",
+            "Vendor Security Reviews",
+            "Vendor Questionnaires",
+            "Vendor Criteria",
+            "Vendor Risk Levels",
+            "Vendor Security Review Assessments",
+            "Vendor Security Review Notes",
+            "Vendor Security Review Observations",
+        ],
+        15,
+    )
+    .await;
+}
+
+/// B2-01: the 14 connection, access-review, identity, custom-field, group,
+/// workspace and exclusion lists take `--sort` and `--sort-dir`, and `--count`
+/// where the op declares `includeTotalCount` (12 of them).
+#[tokio::test]
+async fn b2_01() {
+    lists_sort_and_count(
+        &[
+            "Groups",
+            "Workspaces",
+            "Custom Field Definitions",
+            "Compliance Check Exclusions",
+            "Infrastructure User Identities",
+            "Version Control User Identities",
+            "Standard Connections",
+            "Access Reviews",
+        ],
+        14,
+    )
+    .await;
+}
+
+/// B3-02: the control, monitoring, framework, audit, register and risk lists
+/// (`risk search` included) take `--sort` and `--sort-dir`, and `--count`
+/// where the op declares `includeTotalCount`.
+#[tokio::test]
+async fn b3_02() {
+    lists_sort_and_count(
+        &[
+            "Monitoring Tests",
+            "Monitoring Test Tickets",
+            "Controls",
+            "Control Tickets",
+            "Frameworks",
+            "Audits",
+            "Audit Requests",
+            "Risk Registers",
+            "Risks",
+            "Risk Tickets",
+        ],
+        19,
+    )
+    .await;
+}
+
+/// B4-28: the personnel, device, policy, evidence, asset, user and event
+/// lists take `--sort` and `--sort-dir`, and `--count` where the op declares
+/// `includeTotalCount`.
+#[tokio::test]
+async fn b4_28() {
+    lists_sort_and_count(
+        &[
+            "Personnel",
+            "Devices",
+            "Policies",
+            "Policy Languages",
+            "Evidence Library",
+            "Evidence",
+            "Assets",
+            "Users and Roles",
+            "Events",
+        ],
+        19,
+    )
+    .await;
 }

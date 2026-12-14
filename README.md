@@ -502,10 +502,22 @@ Example output for `vendor create --example`:
 }
 ```
 
-## From-file input (--from-file)
+## Request bodies (--data)
 
-Body-bearing verbs accept `--from-file <path|->` to read the request body from a
-JSON or YAML file (or stdin with `-`). CLI flags override file fields.
+Every command that sends a JSON body takes `--data <json|@file|->`: inline
+JSON, a file, or stdin. `--data` is the starting body and each flag given on the
+command line overwrites its key; a flag's default never does, and an explicit
+`null` in `--data` is sent as `null`. Required fields, the confirm prompt and
+any destructive-action warning are checked against the merged body, so a
+field can come from either. Bodies that carry credentials (`connection ...
+create | update`, `provide-trust-center-access-link`) take `@file` or `-` only.
+
+```
+drata vendor update <id> --data @vendor.json --name "Acme Corp"
+drata risk update <register_id> <risk_id> --data '{"vendorId": null}'
+```
+
+Nullable fields with a flag also take `--clear-<field>`, which sends `null`.
 
 ## Multipart uploads (--file)
 
@@ -533,6 +545,18 @@ Many list and get commands accept `--expand` to fetch sub-resources inline:
 ```
 drata vendor list --expand questionnaires contacts
 drata control get <workspace_id> <control_id> --expand requirements
+```
+
+## Sorting and counting (--sort, --sort-dir, --count)
+
+Every list whose operation sorts takes `--sort <field>` (the operation's own
+sort fields from the spec, e.g. `createdAt`) and `--sort-dir ASC|DESC`. Lists
+whose operation can report a total also take `--count`, which makes one request
+and prints `{"totalCount": N}` instead of the items:
+
+```
+drata vendor list --sort updatedAt --sort-dir DESC
+drata event list --count
 ```
 
 ## Streaming all pages (--all)

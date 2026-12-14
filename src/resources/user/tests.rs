@@ -7,7 +7,10 @@ use super::*;
 #[test]
 fn user_list_action_is_read_only() {
     // Verify all list/get variants exist and are constructible (compilation check).
-    let list = UserAction::List { all: false };
+    let list = UserAction::List {
+        all: false,
+        list: Default::default(),
+    };
     assert!(matches!(list, UserAction::List { .. }));
 
     let get = UserAction::Get {
@@ -15,7 +18,10 @@ fn user_list_action_is_read_only() {
     };
     assert!(matches!(get, UserAction::Get { .. }));
 
-    assert!(matches!(UserAction::Roles, UserAction::Roles));
+    let roles = UserAction::Roles {
+        list: Default::default(),
+    };
+    assert!(matches!(roles, UserAction::Roles { .. }));
 
     let role = UserAction::Role {
         role_id: "2".to_string(),
@@ -23,6 +29,7 @@ fn user_list_action_is_read_only() {
     assert!(matches!(role, UserAction::Role { .. }));
 
     let role_users = UserAction::RoleUsers {
+        list: Default::default(),
         role_id: "3".to_string(),
         all: false,
     };

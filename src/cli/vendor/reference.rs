@@ -2,6 +2,7 @@
 //! `vendor-criteria-creation`, `vendor-questionnaire-template`,
 //! `vendor-risk-level` and the cross-vendor `vendor-security-review`.
 
+use super::super::ListArgs;
 use super::{ImpactLevel, SecurityReviewDecision, SecurityReviewStatus, SecurityReviewType, VendorRisk};
 use clap::{Subcommand, ValueEnum};
 
@@ -110,6 +111,8 @@ pub enum VendorCriteriaAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, value_enum, num_args = 1..)]
         expand: Vec<CriteriaExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }
 
@@ -122,6 +125,8 @@ pub enum VendorCriteriaCreationAction {
         /// Job statuses to match (space-separated)
         #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
         status: Vec<CriteriaCreationStatus>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }
 
@@ -141,18 +146,25 @@ pub enum VendorQuestionnaireTemplateAction {
         /// Categories to match (space-separated)
         #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
         category: Vec<TemplateCategory>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// List the questions of a questionnaire template
     Questions {
         /// Questionnaire template ID
         questionnaire_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }
 
 #[derive(Subcommand, Debug)]
 pub enum VendorRiskLevelAction {
     /// List vendor risk levels
-    List,
+    List {
+        #[command(flatten)]
+        list: ListArgs,
+    },
 }
 
 #[derive(Subcommand, Debug)]
@@ -186,5 +198,7 @@ pub enum VendorSecurityReviewsAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, value_enum, num_args = 1..)]
         expand: Vec<ReviewListExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }

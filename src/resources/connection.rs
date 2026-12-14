@@ -21,16 +21,17 @@
 use crate::cli::{
     ConnectionAction, ConnectionBodyArgs, ConnectionExpand, ConnectionGetArgs, ConnectionListArgs, ConnectionVerb,
 };
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
-use crate::path;
+use crate::path::{self, PathIdFormError};
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tracing::{debug, instrument};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -83,27 +84,29 @@ impl Provider {
 /// Check a `{connectionId}` against the forms the provider's spec accepts: a
 /// numeric id, or (AWS, Azure, GCP) the provider's prefix and a non-empty key.
 /// A `%` is refused: no accepted form contains one, so it can only be a
-/// pre-encoded `/` that `encode_path_segment` would encode a second time. Pure.
+/// pre-encoded `/` that `encode_path_segment` would encode a second time. A
+/// refusal is a `PathIdFormError` (exit 2). Pure.
 pub fn check_connection_id(provider: Provider, connection_id: &str) -> Result<()> {
     if connection_id.parse::<u64>().is_ok() {
         return Ok(());
     }
+    let refuse = |message: String| Err(PathIdFormError { message }.into());
     let Some(prefix) = provider.id_prefix() else {
-        bail!(
+        return refuse(format!(
             "`{}` takes a numeric connection id, got `{connection_id}`",
             provider.noun()
-        );
+        ));
     };
     match connection_id.strip_prefix(prefix) {
         Some(key) if !key.is_empty() && !key.contains('%') => Ok(()),
-        Some(key) if key.contains('%') => bail!(
+        Some(key) if key.contains('%') => refuse(format!(
             "`{}`: pass the connection id unencoded (drata percent-encodes `/` itself), got `{connection_id}`",
             provider.noun()
-        ),
-        _ => bail!(
+        )),
+        _ => refuse(format!(
             "`{}` takes a numeric connection id or `{prefix}<value>`, got `{connection_id}`",
             provider.noun()
-        ),
+        )),
     }
 }
 
@@ -186,11 +189,10 @@ pub async fn handle(
 ) -> Result<()> {
     let (provider, verb) = provider_verb(action);
     match verb {
-        ConnectionVerb::List(ConnectionListArgs { expand }) => {
+        ConnectionVerb::List(ConnectionListArgs { expand, list }) => {
             let path = list_path(provider, expand);
             debug!(path, noun = provider.noun(), "connection list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
         ConnectionVerb::Get(args) => {
             let path = get_path(provider, args)?;

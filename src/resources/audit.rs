@@ -11,19 +11,27 @@
 pub mod dcf;
 
 use crate::cli::{AuditAction, AuditRequestAction};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
+use crate::resources::list::{Output, print_sorted_as};
 use eyre::Result;
-use serde_json::json;
 use tracing::{debug, instrument};
 
 pub async fn handle(action: &AuditAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        AuditAction::List { workspace_id, all } => list(client, config, workspace_id, *all).await,
+        AuditAction::List {
+            workspace_id,
+            all,
+            order,
+        } => {
+            debug!(workspace_id, all, "audit list");
+            let path = path::build("/workspaces/{workspaceId}/audits", &[&workspace_id])?;
+            print_sorted_as(client, config, &path, order, Output { all: *all, limit: None }).await
+        }
         AuditAction::Get {
             workspace_id,
             audit_id,
@@ -47,21 +55,6 @@ pub fn example_if_requested(action: &AuditAction) -> Option<Result<String>> {
 // ---------------------------------------------------------------------------
 // Verbs
 // ---------------------------------------------------------------------------
-
-#[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, workspace_id: &str, all: bool) -> Result<()> {
-    debug!(workspace_id, all, "audit list");
-    let path = path::build("/workspaces/{workspaceId}/audits", &[&workspace_id])?;
-    if all {
-        let mut stdout = std::io::stdout();
-        client.stream_all(&path, CURSOR_SIZE_MAX, &mut stdout).await?;
-    } else {
-        let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
 
 #[instrument(skip(client, config))]
 async fn get(

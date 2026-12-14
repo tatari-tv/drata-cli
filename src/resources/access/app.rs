@@ -2,13 +2,15 @@
 //! loaded into each. `users set` replaces the whole set; its confirm prompt
 //! says users left out are removed.
 
-use super::{body_or_data, example, require};
+use super::{example, merged, require};
 use crate::cli::{AccessReviewAppAction, AccessReviewAppUsersAction, ReviewUser, RoleGrant};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data;
 use crate::output::print_value;
 use crate::path;
+use crate::resources::list::print_list;
 use eyre::{Result, bail};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -28,26 +30,39 @@ pub fn users_path(application_id: u64) -> Result<String> {
     path::build(USERS_TEMPLATE, &[&application_id])
 }
 
-/// The `create` body: `name` and `reviewersIds` (both spec-required), plus
-/// `websiteUrl` when given. Pure.
-pub fn build_create_body(name: &str, website_url: Option<&str>, reviewer_ids: &[u64]) -> Value {
+/// The `create` body: `--data` merged with the given flags. `name` and
+/// `reviewersIds` are spec-required; `websiteUrl` is sent when given.
+pub fn build_create_body(
+    name: Option<&str>,
+    website_url: Option<&str>,
+    reviewer_ids: &[u64],
+    data: Option<&str>,
+) -> Result<Value> {
     let mut body = Map::new();
-    body.insert("name".to_string(), json!(name));
+    if let Some(name) = name {
+        body.insert("name".to_string(), json!(name));
+    }
     if let Some(url) = website_url {
         body.insert("websiteUrl".to_string(), json!(url));
     }
-    body.insert("reviewersIds".to_string(), json!(reviewer_ids));
-    Value::Object(body)
+    if !reviewer_ids.is_empty() {
+        body.insert("reviewersIds".to_string(), json!(reviewer_ids));
+    }
+    let body = merged(data, Value::Object(body))?;
+    data::require(&body, "name", "--name")?;
+    data::require(&body, "reviewersIds", "--reviewer-id")?;
+    Ok(body)
 }
 
-/// The `update` body: a partial update, so only what a flag names is sent.
+/// The `update` body: `--data` merged with the given flags, a partial update.
 /// `--clear-website-url` sends `null` (the spec's documented clear). An update
-/// that changes nothing is rejected before the confirm. Pure.
+/// that changes nothing is rejected before the confirm.
 pub fn build_update_body(
     name: Option<&str>,
     website_url: Option<&str>,
     clear_website_url: bool,
     reviewer_ids: &[u64],
+    data: Option<&str>,
 ) -> Result<Value> {
     let mut body = Map::new();
     if let Some(name) = name {
@@ -65,12 +80,9 @@ pub fn build_update_body(
     if !reviewer_ids.is_empty() {
         body.insert("reviewersIds".to_string(), json!(reviewer_ids));
     }
-    if body.is_empty() {
-        bail!(
-            "`access-review app update` needs --name, --website-url, --clear-website-url or --reviewer-id (or --data)"
-        );
-    }
-    Ok(Value::Object(body))
+    let body = merged(data, Value::Object(body))?;
+    data::require_any(&body, "--name, --website-url, --clear-website-url or --reviewer-id")?;
+    Ok(body)
 }
 
 /// The `users set` body: `identities`, one entry per `--user` and nothing
@@ -78,8 +90,10 @@ pub fn build_update_body(
 /// given. `roles` is sent only when a user has one (the spec: "Omit for an
 /// empty list"). Rejected before the confirm: two users with one identity id
 /// (the spec makes it unique within the application), a role for an identity
-/// id no `--user` names, and the same role given twice to one user. Pure.
-pub fn build_users_body(users: &[ReviewUser], roles: &[RoleGrant]) -> Result<Value> {
+/// id no `--user` names, and the same role given twice to one user. `--data`
+/// is the starting body; `identities` from `--user` overwrites its key, and is
+/// required in the merged body.
+pub fn build_users_body(users: &[ReviewUser], roles: &[RoleGrant], data: Option<&str>) -> Result<Value> {
     let mut seen = HashSet::new();
     for user in users {
         if !seen.insert(user.identity_id.as_str()) {
@@ -118,7 +132,14 @@ pub fn build_users_body(users: &[ReviewUser], roles: &[RoleGrant]) -> Result<Val
             Value::Object(identity)
         })
         .collect();
-    Ok(json!({ "identities": identities }))
+    let built = if identities.is_empty() {
+        json!({})
+    } else {
+        json!({ "identities": identities })
+    };
+    let body = merged(data, built)?;
+    data::require(&body, "identities", "--user")?;
+    Ok(body)
 }
 
 /// What the confirm prompt says for `users set`: the list is the complete set,
@@ -159,10 +180,9 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        AccessReviewAppAction::List => {
+        AccessReviewAppAction::List { list } => {
             debug!(path = COLLECTION, "access-review app list");
-            let items = client.get_all(COLLECTION, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, COLLECTION, list).await?;
         }
         AccessReviewAppAction::Get { application_id } => {
             let path = item_path(*application_id)?;
@@ -177,12 +197,7 @@ pub async fn handle(
             example: _,
         } => {
             client.require_writes("POST", COLLECTION)?;
-            let body = body_or_data(data.as_deref(), || {
-                let name = name
-                    .as_deref()
-                    .ok_or_else(|| eyre::eyre!("`access-review app create` requires --name (or --data)"))?;
-                Ok(build_create_body(name, website_url.as_deref(), reviewer_ids))
-            })?;
+            let body = build_create_body(name.as_deref(), website_url.as_deref(), reviewer_ids, data.as_deref())?;
             debug!(path = COLLECTION, "access-review app create");
             if !confirm("POST", COLLECTION)? {
                 bail!("aborted");
@@ -199,16 +214,15 @@ pub async fn handle(
             example: _,
         } => {
             let path = item_path(require(*application_id, "<application_id>", "app update")?)?;
-            let body = body_or_data(data.as_deref(), || {
-                build_update_body(
-                    name.as_deref(),
-                    website_url.as_deref(),
-                    *clear_website_url,
-                    reviewer_ids,
-                )
-            })?;
             debug!(path, "access-review app update");
             client.require_writes("PUT", &path)?;
+            let body = build_update_body(
+                name.as_deref(),
+                website_url.as_deref(),
+                *clear_website_url,
+                reviewer_ids,
+                data.as_deref(),
+            )?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
@@ -235,11 +249,10 @@ async fn handle_users(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        AccessReviewAppUsersAction::List { application_id } => {
+        AccessReviewAppUsersAction::List { application_id, list } => {
             let path = users_path(*application_id)?;
             debug!(path, "access-review app users list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
         AccessReviewAppUsersAction::Set {
             application_id,
@@ -249,9 +262,9 @@ async fn handle_users(
             example: _,
         } => {
             let path = users_path(require(*application_id, "<application_id>", "app users set")?)?;
-            let body = body_or_data(data.as_deref(), || build_users_body(users, roles))?;
             debug!(path, users = users.len(), "access-review app users set");
             client.require_writes("PUT", &path)?;
+            let body = build_users_body(users, roles, data.as_deref())?;
             if !confirm("PUT", &users_set_prompt(&path, &body))? {
                 bail!("aborted");
             }

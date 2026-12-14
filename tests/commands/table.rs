@@ -72,8 +72,17 @@ pub const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/LICENSE");
 pub const ACCESS_LINK_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/access-link.json");
 
 /// `--data` for the Standard Connections `create` and `update` rows, which take
-/// their body from a file or stdin only. Fake values, never a real credential.
+/// their body from a file or stdin only: one per provider, each holding only
+/// keys of that provider's body schema. Fake values, never a real credential.
+/// `CONNECTION_DATA` is the Azure body.
 pub const CONNECTION_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/connection.json");
+pub const AWS_CONNECTION_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/connection-aws.json");
+pub const GCP_CONNECTION_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/connection-gcp.json");
+pub const GITLAB_CONNECTION_DATA: &str = concat!(
+    "@",
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/connection-gitlab.json"
+);
 
 const fn row(method: &'static str, path: &'static str, argv: &'static [&'static str], response: Response) -> Row {
     Row {
@@ -250,7 +259,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/workspaces/{workspaceId}/scoped-personnel-groups",
-        &["personnel", "group", "replace", "1", "--group-id", "1", "2"],
+        &["personnel", "group", "replace", "1", "--group-id", "3", "4"],
         Empty,
     ),
     row(
@@ -276,7 +285,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "create",
             "1",
             "--target-id",
-            "1",
+            "5",
             "--compliance-check",
             "offboarding",
             "--reason",
@@ -294,7 +303,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "remove",
             "1",
             "--target-id",
-            "1",
+            "5",
             "--compliance-check",
             "offboarding",
         ],
@@ -375,7 +384,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "--external-file-id",
             "5",
             "--owner-id",
-            "1",
+            "9",
             "--material-change",
             "false",
             "--renewal-date",
@@ -623,7 +632,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "r",
             "--failure",
             "sg-1",
-            "1",
+            "7",
         ],
         Json(201, ITEM_RESULTS),
     ),
@@ -688,7 +697,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "1",
             "2",
             "--request-id",
-            "1",
+            "3",
         ],
         Json(202, DCF_GENERATE_RESULTS),
     ),
@@ -1048,7 +1057,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "POST",
         "/aws-connections",
-        &["connection", "aws", "create", "--data", CONNECTION_DATA],
+        &["connection", "aws", "create", "--data", AWS_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1060,7 +1069,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/aws-connections/{connectionId}",
-        &["connection", "aws", "update", "1", "--data", CONNECTION_DATA],
+        &["connection", "aws", "update", "1", "--data", AWS_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1098,7 +1107,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "POST",
         "/gcp-connections",
-        &["connection", "gcp", "create", "--data", CONNECTION_DATA],
+        &["connection", "gcp", "create", "--data", GCP_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1110,7 +1119,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/gcp-connections/{connectionId}",
-        &["connection", "gcp", "update", "1", "--data", CONNECTION_DATA],
+        &["connection", "gcp", "update", "1", "--data", GCP_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1123,7 +1132,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "POST",
         "/gitlab-connections",
-        &["connection", "gitlab", "create", "--data", CONNECTION_DATA],
+        &["connection", "gitlab", "create", "--data", GITLAB_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1135,7 +1144,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/gitlab-connections/{connectionId}",
-        &["connection", "gitlab", "update", "1", "--data", CONNECTION_DATA],
+        &["connection", "gitlab", "update", "1", "--data", GITLAB_CONNECTION_DATA],
         Object,
     ),
     row(

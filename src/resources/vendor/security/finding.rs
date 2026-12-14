@@ -12,18 +12,19 @@
 //! | `update` | PUT | `.../<collection>/{id}` |
 //! | `remove` | DELETE | `.../<collection>/{id}` |
 
-use crate::cli::{FindingExpand, SecurityReviewNoteAction, SecurityReviewObservationAction};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::cli::{FindingExpand, ListArgs, SecurityReviewNoteAction, SecurityReviewObservationAction};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tracing::{debug, instrument};
 
 /// Which of the two collections a verb addresses.
@@ -58,6 +59,11 @@ impl Kind {
         }
     }
 
+    /// The spec path template of one item (get, update, remove).
+    fn item_template(self) -> &'static str {
+        self.update_spec_path()
+    }
+
     /// The spec path template of the update op, for `--example`.
     fn update_spec_path(self) -> &'static str {
         match self {
@@ -71,8 +77,17 @@ impl Kind {
 #[derive(Debug)]
 pub struct Target<'a> {
     pub kind: Kind,
+    pub vendor_id: &'a str,
+    pub security_review_id: u64,
     pub collection: String,
     pub op: Op<'a>,
+}
+
+impl Target<'_> {
+    /// `<collection>/{id}` through `path::build`.
+    pub fn item_path(&self, id: u64) -> Result<String> {
+        item_path(self.kind, self.vendor_id, self.security_review_id, id)
+    }
 }
 
 #[derive(Debug)]
@@ -80,6 +95,7 @@ pub enum Op<'a> {
     List {
         assessment_id: Option<u64>,
         expand: Vec<String>,
+        list: &'a ListArgs,
     },
     Get {
         id: u64,
@@ -144,12 +160,16 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             security_review_id,
             assessment_id,
             expand,
+            list,
         } => Target {
             kind,
+            vendor_id,
+            security_review_id: *security_review_id,
             collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::List {
                 assessment_id: *assessment_id,
                 expand: wire_names(expand),
+                list,
             },
         },
         SecurityReviewNoteAction::Get {
@@ -159,6 +179,8 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             expand,
         } => Target {
             kind,
+            vendor_id,
+            security_review_id: *security_review_id,
             collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Get {
                 id: *note_id,
@@ -179,6 +201,8 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             };
             Target {
                 kind,
+                vendor_id,
+                security_review_id: *security_review_id,
                 collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Create {
                     text: note.as_deref(),
@@ -204,6 +228,8 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             };
             Target {
                 kind,
+                vendor_id,
+                security_review_id: *security_review_id,
                 collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Update {
                     id: *note_id,
@@ -220,6 +246,8 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             note_id,
         } => Target {
             kind,
+            vendor_id,
+            security_review_id: *security_review_id,
             collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Remove { id: *note_id },
         },
@@ -235,12 +263,16 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             security_review_id,
             assessment_id,
             expand,
+            list,
         } => Target {
             kind,
+            vendor_id,
+            security_review_id: *security_review_id,
             collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::List {
                 assessment_id: *assessment_id,
                 expand: wire_names(expand),
+                list,
             },
         },
         SecurityReviewObservationAction::Get {
@@ -250,6 +282,8 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             expand,
         } => Target {
             kind,
+            vendor_id,
+            security_review_id: *security_review_id,
             collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Get {
                 id: *observation_id,
@@ -270,6 +304,8 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             };
             Target {
                 kind,
+                vendor_id,
+                security_review_id: *security_review_id,
                 collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Create {
                     text: observation.as_deref(),
@@ -296,6 +332,8 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             };
             Target {
                 kind,
+                vendor_id,
+                security_review_id: *security_review_id,
                 collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Update {
                     id: *observation_id,
@@ -312,6 +350,8 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             observation_id,
         } => Target {
             kind,
+            vendor_id,
+            security_review_id: *security_review_id,
             collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Remove { id: *observation_id },
         },
@@ -348,64 +388,72 @@ pub fn build_list_path(collection: &str, assessment_id: Option<u64>, expand: &[S
     append_expand(&q.finish(), expand)
 }
 
-/// `GET|PUT|DELETE <collection>/{id}` path. Pure.
-pub fn build_item_path(collection: &str, id: u64) -> String {
-    format!("{}/{}", collection, id)
+/// `GET|PUT|DELETE .../<notes|observations>/{id}` path. Pure.
+pub fn item_path(kind: Kind, vendor_id: &str, security_review_id: u64, id: u64) -> Result<String> {
+    path::build(kind.item_template(), &[&vendor_id, &security_review_id, &id])
 }
 
-/// `POST <collection>` body from flags. The free text is required. Pure.
+/// `POST <collection>` body: `--data` merged with the given flags. The free
+/// text is required in the merged body.
 pub fn build_create_body(
     kind: Kind,
     text: Option<&str>,
     source: Option<&str>,
     assessment_id: Option<u64>,
+    data: Option<&str>,
 ) -> Result<Value> {
-    let text = text.ok_or_else(|| eyre::eyre!("create requires --{} (or use --data/--example)", kind.field()))?;
-    let mut body = json!({ kind.field(): text });
-    if let Some(s) = source {
-        body["source"] = json!(s);
-    }
-    if let Some(id) = assessment_id {
-        body["vendorAssessmentId"] = json!(id);
-    }
+    let mut flags = Flags::new();
+    flags
+        .set_opt(kind.field(), text)
+        .set_opt("source", source)
+        .set_opt("vendorAssessmentId", assessment_id);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, kind.field(), &format!("--{}", kind.field()))?;
     Ok(body)
 }
 
-/// `PUT <collection>/{id}` body from flags. Omitted fields keep their value;
-/// `--clear-source` sends `source: null`. An empty update is an error. Pure.
-pub fn build_update_body(kind: Kind, text: Option<&str>, source: Option<&str>, clear_source: bool) -> Result<Value> {
-    let mut body = json!({});
-    if let Some(t) = text {
-        body[kind.field()] = json!(t);
-    }
-    if let Some(s) = source {
-        body["source"] = json!(s);
-    } else if clear_source {
-        body["source"] = Value::Null;
-    }
-    if body.as_object().is_some_and(|o| o.is_empty()) {
-        bail!(
-            "update requires --{}, --source or --clear-source (or use --data/--example)",
-            kind.field()
-        );
-    }
+/// `PUT <collection>/{id}` body: `--data` merged with the given flags.
+/// Omitted fields keep their value; `--clear-source` sends `source: null`.
+/// An empty update is an error.
+pub fn build_update_body(
+    kind: Kind,
+    text: Option<&str>,
+    source: Option<&str>,
+    clear_source: bool,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags
+        .set_opt(kind.field(), text)
+        .set_opt("source", source)
+        .set_if("source", clear_source, Value::Null);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require_any(&body, &format!("--{}, --source or --clear-source", kind.field()))?;
     Ok(body)
 }
 
 /// Run one note or observation verb.
 #[instrument(skip_all, fields(kind = ?target.kind, collection = %target.collection))]
 pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, target: Target<'_>) -> Result<()> {
-    let Target { kind, collection, op } = target;
-    debug!(?kind, collection, verb = op.verb(), "security-review finding");
-    match op {
-        Op::List { assessment_id, expand } => {
-            let items = client
-                .get_all(&build_list_path(&collection, assessment_id, &expand), CURSOR_SIZE_MAX)
-                .await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+    let kind = target.kind;
+    let collection = target.collection.clone();
+    debug!(?kind, collection, verb = target.op.verb(), "security-review finding");
+    match &target.op {
+        Op::List {
+            assessment_id,
+            expand,
+            list,
+        } => {
+            print_list(
+                client,
+                config,
+                &build_list_path(&collection, *assessment_id, expand),
+                list,
+            )
+            .await?;
         }
         Op::Get { id, expand } => {
-            let path = append_expand(&build_item_path(&collection, id), &expand);
+            let path = append_expand(&target.item_path(*id)?, expand);
             let resp = client.get(&path).await?;
             print_value(&resp, &config.output_format);
         }
@@ -415,10 +463,7 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
             assessment_id,
             data,
         } => {
-            let body = match data {
-                Some(raw) => read_data(raw, DataSource::Any)?,
-                None => build_create_body(kind, text, source, assessment_id)?,
-            };
+            let body = build_create_body(kind, *text, *source, *assessment_id, *data)?;
             client.require_writes("POST", &collection)?;
             if !confirm("POST", &collection)? {
                 bail!("aborted");
@@ -433,11 +478,8 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
             clear_source,
             data,
         } => {
-            let body = match data {
-                Some(raw) => read_data(raw, DataSource::Any)?,
-                None => build_update_body(kind, text, source, clear_source)?,
-            };
-            let path = build_item_path(&collection, id);
+            let body = build_update_body(kind, *text, *source, *clear_source, *data)?;
+            let path = target.item_path(*id)?;
             client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
@@ -446,7 +488,7 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
             print_value(&result, &config.output_format);
         }
         Op::Remove { id } => {
-            let path = build_item_path(&collection, id);
+            let path = target.item_path(*id)?;
             client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &path)? {
                 bail!("aborted");

@@ -15,15 +15,15 @@ pub mod scope;
 pub mod search;
 
 use crate::cli::{EmploymentStatus, PersonnelAction};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
+use crate::resources::list::{Output, print_list_as};
 use eyre::{Result, bail};
-use serde_json::{Value, json};
-use std::io;
 use tracing::{debug, instrument};
 
 pub async fn handle(
@@ -33,11 +33,19 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        PersonnelAction::List { all, expand } => list(client, config, *all, expand).await,
+        PersonnelAction::List {
+            all,
+            expand,
+            list: list_args,
+        } => {
+            debug!(all, expand_len = expand.len(), "personnel list");
+            let path = append_expand("/personnel", expand);
+            print_list_as(client, config, &path, list_args, Output { all: *all, limit: None }).await
+        }
         PersonnelAction::Get { personnel_id, expand } => get(client, config, personnel_id, expand).await,
         PersonnelAction::Search(args) => {
             let (query, facets) = search::build_search(args)?;
-            crate::resources::search::run(client, config, query, &facets).await
+            crate::resources::search::run(client, config, query, &facets, args.list.count).await
         }
         PersonnelAction::Group { action } => scope::handle(action, client, config, confirm).await,
         PersonnelAction::Update {
@@ -46,18 +54,18 @@ pub async fn handle(
             started_at,
             separated_at,
             not_human_reason,
+            data,
         } => {
-            update(
-                client,
-                config,
-                confirm,
-                personnel_id,
-                employment_status.as_ref(),
-                started_at.as_deref(),
-                separated_at.as_deref(),
-                not_human_reason.as_deref(),
-            )
-            .await
+            let mut flags = Flags::new();
+            flags
+                .set_opt(
+                    "employmentStatus",
+                    employment_status.as_ref().map(employment_status_str),
+                )
+                .set_opt("startedAt", started_at.as_deref())
+                .set_opt("separatedAt", separated_at.as_deref())
+                .set_opt("notHumanReason", not_human_reason.as_deref());
+            update(client, config, confirm, personnel_id, flags, data.as_deref()).await
         }
     }
 }
@@ -65,21 +73,6 @@ pub async fn handle(
 // ---------------------------------------------------------------------------
 // Verbs
 // ---------------------------------------------------------------------------
-
-#[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String]) -> Result<()> {
-    debug!(all, expand_len = expand.len(), "personnel list");
-    let base = append_expand("/personnel", expand);
-    if all {
-        let mut stdout = io::stdout();
-        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
-    } else {
-        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
 
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, personnel_id: &str, expand: &[String]) -> Result<()> {
@@ -90,30 +83,22 @@ async fn get(client: &DrataClient, config: &Config, personnel_id: &str, expand: 
     Ok(())
 }
 
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     personnel_id: &str,
-    employment_status: Option<&EmploymentStatus>,
-    started_at: Option<&str>,
-    separated_at: Option<&str>,
-    not_human_reason: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(personnel_id, "personnel update");
     let path = path::build("/personnel/{personnelId}", &[&personnel_id])?;
     client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-    let mut body = json!({});
-    if let Some(es) = employment_status {
-        body["employmentStatus"] = json!(employment_status_str(es));
-    }
-    set_opt(&mut body, "startedAt", started_at);
-    set_opt(&mut body, "separatedAt", separated_at);
-    set_opt(&mut body, "notHumanReason", not_human_reason);
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
@@ -122,12 +107,6 @@ async fn update(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
-}
 
 fn employment_status_str(es: &EmploymentStatus) -> &'static str {
     match es {

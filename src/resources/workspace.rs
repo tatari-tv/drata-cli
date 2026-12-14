@@ -3,17 +3,16 @@
 //! Path: GET `/workspaces`. Response is a paginated list of workspace objects.
 //! Confirmed camelCase fields: `numInScopeControls`, `numInScopeRequirements`.
 
-use crate::cli::WorkspaceAction;
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::cli::{ListArgs, WorkspaceAction};
+use crate::client::DrataClient;
 use crate::config::Config;
-use crate::output::print_value;
+use crate::resources::list::print_list;
 use eyre::Result;
-use serde_json::json;
 use tracing::{debug, instrument};
 
 pub async fn handle(action: &WorkspaceAction, client: &DrataClient, config: &Config) -> Result<()> {
     match action {
-        WorkspaceAction::List => list(client, config).await,
+        WorkspaceAction::List { list: args } => list(client, config, args).await,
     }
 }
 
@@ -21,13 +20,10 @@ pub async fn handle(action: &WorkspaceAction, client: &DrataClient, config: &Con
 // Verbs
 // ---------------------------------------------------------------------------
 
-#[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config) -> Result<()> {
+#[instrument(skip_all)]
+async fn list(client: &DrataClient, config: &Config, args: &ListArgs) -> Result<()> {
     debug!("workspace list");
-    let all = client.get_all("/workspaces", CURSOR_SIZE_MAX).await?;
-    let result = json!({ "data": all });
-    print_value(&result, &config.output_format);
-    Ok(())
+    print_list(client, config, "/workspaces", args).await
 }
 
 #[cfg(test)]

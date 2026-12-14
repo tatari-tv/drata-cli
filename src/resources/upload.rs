@@ -13,11 +13,13 @@ use crate::client::DrataClient;
 use crate::client::presigned::put_presigned;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::query::wire_name;
+use clap::ValueEnum;
 use eyre::{Context, Result, bail, eyre};
 use reqwest::Method;
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::Path;
 use tracing::{debug, instrument};
 
@@ -34,7 +36,19 @@ pub async fn handle(
             purpose,
             workspace,
             file,
-        } => create(client, config, confirm, *purpose, *workspace, file.as_deref()).await,
+            data,
+        } => {
+            create(
+                client,
+                config,
+                confirm,
+                *purpose,
+                *workspace,
+                file.as_deref(),
+                data.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -65,19 +79,32 @@ pub fn load_file(path: &Path) -> Result<UploadFile> {
     })
 }
 
-/// The `POST /upload-urls` body. Fails when a workspace-scoped purpose has no
-/// workspace, before any request.
-pub fn build_request_body(purpose: UploadPurpose, workspace: Option<u64>, file: Option<&UploadFile>) -> Result<Value> {
-    if purpose.workspace_scoped() && workspace.is_none() {
-        bail!("--purpose {} requires --workspace", wire_name(&purpose));
-    }
-    let mut body = json!({ "purpose": wire_name(&purpose) });
-    if let Some(id) = workspace {
-        body["workspaceId"] = json!(id);
-    }
-    if let Some(f) = file {
-        body["fileName"] = json!(f.name);
-        body["contentType"] = json!(f.content_type);
+/// The `POST /upload-urls` body: `--data` merged with the given flags. Fails
+/// when it has no `purpose`, or a workspace-scoped purpose has no workspace,
+/// before any request.
+pub fn build_request_body(
+    purpose: Option<UploadPurpose>,
+    workspace: Option<u64>,
+    file: Option<&UploadFile>,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("purpose", purpose.as_ref().map(wire_name))
+        .set_opt("workspaceId", workspace)
+        .set_opt("fileName", file.map(|f| f.name.clone()))
+        .set_opt("contentType", file.map(|f| f.content_type.clone()));
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "purpose", "--purpose")?;
+    let scoped = body["purpose"]
+        .as_str()
+        .and_then(|p| <UploadPurpose as ValueEnum>::from_str(p, true).ok())
+        .is_some_and(UploadPurpose::workspace_scoped);
+    if scoped && body.get("workspaceId").is_none_or(Value::is_null) {
+        bail!(
+            "--purpose {} requires --workspace",
+            body["purpose"].as_str().unwrap_or_default()
+        );
     }
     Ok(body)
 }
@@ -89,21 +116,22 @@ fn response_str<'a>(resp: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| eyre!("POST {UPLOAD_URLS_PATH} response has no `{field}` string"))
 }
 
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
-    purpose: UploadPurpose,
+    purpose: Option<UploadPurpose>,
     workspace: Option<u64>,
     file: Option<&Path>,
+    data: Option<&str>,
 ) -> Result<()> {
     client.require_writes("POST", UPLOAD_URLS_PATH)?;
     debug!(?purpose, ?workspace, has_file = file.is_some(), "upload-url create");
 
     // Read the file before any request: an unreadable file fails before the mutation.
     let upload = file.map(load_file).transpose()?;
-    let body = build_request_body(purpose, workspace, upload.as_ref())?;
+    let body = build_request_body(purpose, workspace, upload.as_ref(), data)?;
 
     if !confirm("POST", UPLOAD_URLS_PATH)? {
         bail!("aborted");

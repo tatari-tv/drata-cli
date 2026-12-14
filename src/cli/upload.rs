@@ -8,15 +8,18 @@ pub enum UploadUrlAction {
     /// Request a presigned upload URL. With --file, upload the file through it
     /// and print the objectKey to pass to --file-key
     Create {
-        /// What the uploaded file will be attached to
-        #[arg(long, value_enum, ignore_case = true)]
-        purpose: UploadPurpose,
+        /// What the uploaded file will be attached to (required unless --data carries `purpose`)
+        #[arg(long, value_enum, ignore_case = true, required_unless_present = "data")]
+        purpose: Option<UploadPurpose>,
         /// Workspace ID (required for workspace-scoped purposes: evidence)
         #[arg(long)]
         workspace: Option<u64>,
         /// File to upload; its name and MIME type go into the URL request
         #[arg(long)]
         file: Option<PathBuf>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
 }
 

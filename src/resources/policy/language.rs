@@ -11,13 +11,13 @@
 //! representation is never requested.
 
 use crate::cli::PolicyLanguageAction;
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use eyre::Result;
-use serde_json::json;
 use tracing::{debug, instrument};
 
 /// `GET .../languages` with `statuses[]`. Pure.
@@ -62,11 +62,11 @@ pub async fn handle(action: &PolicyLanguageAction, client: &DrataClient, config:
             policy_id,
             version_id,
             status,
+            list,
         } => {
             let path = list_path(policy_id, version_id, status)?;
             debug!(path, "policy-language list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
         PolicyLanguageAction::Settings => {
             debug!("policy-language settings");
@@ -77,11 +77,11 @@ pub async fn handle(action: &PolicyLanguageAction, client: &DrataClient, config:
             policy_id,
             status,
             expand,
+            list,
         } => {
             let path = versions_path(*policy_version_id, *policy_id, status, expand);
             debug!(path, "policy-language versions");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
         PolicyLanguageAction::Get { id, expand } => {
             let path = get_path(id, expand)?;

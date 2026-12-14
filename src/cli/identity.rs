@@ -3,6 +3,7 @@
 //! structs; only the `--action` enum differs, because the two specs list
 //! different actions.
 
+use super::ListArgs;
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Sub-collections an identity read can expand (spec `UserIdentityExpandEnum`).
@@ -80,6 +81,8 @@ pub struct IdentityListArgs {
     /// Sub-collections to expand (space-separated)
     #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
     pub expand: Vec<IdentityExpand>,
+    #[command(flatten)]
+    pub list: ListArgs,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -95,12 +98,12 @@ pub struct IdentityGetArgs {
 #[derive(Args, Clone, Debug)]
 pub struct IdentityBodyArgs {
     /// Drata user ID to link (linkUser only)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub user_id: Option<u64>,
     /// Why this identity is a service account (markServiceAccount only, max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub reason: Option<String>,
-    /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+    /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
     #[arg(long)]
     pub data: Option<String>,
     /// Print the request body skeleton from the spec and exit
@@ -133,7 +136,7 @@ pub enum InfrastructureIdentityAction {
         #[command(flatten)]
         target: ExampleIdentityRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<InfrastructureIdentityActionKind>,
         #[command(flatten)]
         body: IdentityBodyArgs,
@@ -153,7 +156,7 @@ pub enum VersionControlIdentityAction {
         #[command(flatten)]
         target: ExampleIdentityRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<VersionControlIdentityActionKind>,
         #[command(flatten)]
         body: IdentityBodyArgs,

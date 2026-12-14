@@ -5,7 +5,7 @@
 //! `version` command keeps those two positionals and gains subcommands beside
 //! them (`PolicyAction::Version` in `src/cli.rs`); the first token decides.
 
-use super::PolicySourceType;
+use super::{ListArgs, PolicySourceType};
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -54,18 +54,21 @@ pub fn policy_language(raw: &str) -> Result<String, String> {
 pub enum PolicyVersionAction {
     /// Create a policy version (multipart with --file for UPLOADED, JSON for EXTERNAL)
     Create(PolicyVersionCreateArgs),
-    /// Replace a policy version's file, or one language variant of it (multipart)
+    /// Replace a policy version's file, or one language variant of it (multipart with --file, JSON with --data)
     ReplaceFile {
         /// Policy ID
         policy_id: String,
         /// Policy version ID
         version_id: String,
-        /// Replacement file
-        #[arg(long)]
-        file: PathBuf,
+        /// Replacement file (sent multipart; required unless --data)
+        #[arg(long, required_unless_present = "data", conflicts_with = "data")]
+        file: Option<PathBuf>,
         /// Replace only this language variant (BCP-47 code from `policy-language settings`)
         #[arg(long, value_parser = policy_language)]
         language: Option<String>,
+        /// JSON request body: inline JSON, @file, or - for stdin; --language, when given, overwrites its `language`
+        #[arg(long)]
+        data: Option<String>,
     },
 }
 
@@ -75,42 +78,43 @@ pub struct PolicyVersionCreateArgs {
     #[arg(required_unless_present = "example")]
     pub policy_id: Option<String>,
     /// Where the content comes from: UPLOADED needs --file, EXTERNAL needs --external-file-id
-    #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+    #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
     pub source_type: Option<PolicySourceType>,
     /// Owner user ID
-    #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+    #[arg(long, required_unless_present_any = ["data", "example"])]
     pub owner_id: Option<u64>,
     /// Substantive change: bumps the major version and always needs approval (true|false)
-    #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+    #[arg(long, required_unless_present_any = ["data", "example"])]
     pub material_change: Option<bool>,
     /// Review/renewal date, YYYY-MM-DD, today or later
-    #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+    #[arg(long, required_unless_present_any = ["data", "example"])]
     pub renewal_date: Option<String>,
     /// A non-material version needs approval before it publishes (true|false)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub requires_approval: Option<bool>,
     /// Existing external file ID (EXTERNAL source)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub external_file_id: Option<u64>,
     /// File to upload (UPLOADED source)
     #[arg(long, conflicts_with = "data")]
     pub file: Option<PathBuf>,
     /// Display name for the file (max 191 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub file_name: Option<String>,
     /// Short description (max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub description: Option<String>,
     /// Short summary of the changes (max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub change_summary: Option<String>,
     /// Detailed explanation of the changes (max 768 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub changes_explanation: Option<String>,
     /// Users must acknowledge the version once published (true|false)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub requires_acknowledgement: Option<bool>,
-    /// Full JSON body: inline, @file or - for stdin (no file part; EXTERNAL source)
+    /// JSON request body (no file part; EXTERNAL source): inline JSON, @file, or - for stdin;
+    /// flags given with it overwrite its keys
     #[arg(long)]
     pub data: Option<String>,
     /// Print a JSON skeleton and exit (no API call)
@@ -129,6 +133,8 @@ pub enum PolicyLanguageAction {
         /// Only variants whose version has these statuses (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         status: Vec<PolicyVersionStatus>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// List the organization's configured policy languages
     Settings,
@@ -146,6 +152,8 @@ pub enum PolicyLanguageAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<PolicyLanguageVersionListExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get one policy language version (JSON; the HTML representation is not curated)
     Get {

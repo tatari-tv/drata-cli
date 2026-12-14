@@ -492,7 +492,7 @@ fn evidence_item_enum_flags_take_spec_values_case_insensitively() {
 }
 
 #[test]
-fn evidence_item_artifact_flags_need_filed_at_and_ids_are_numeric() {
+fn evidence_item_artifact_flags_need_filed_at_ids_are_numeric_and_flags_merge_with_data() {
     assert!(!parses(&[
         "evidence-item",
         "create",
@@ -503,15 +503,8 @@ fn evidence_item_artifact_flags_need_filed_at_and_ids_are_numeric() {
         "https://example.com"
     ]));
     assert!(!parses(&["evidence-item", "get", "1", "abc"]));
-    assert!(!parses(&[
-        "evidence-item",
-        "create",
-        "1",
-        "--name",
-        "x",
-        "--data",
-        "{}"
-    ]));
+    // --data is the starting body and --name overwrites its `name`: they parse together.
+    assert!(parses(&["evidence-item", "create", "1", "--name", "x", "--data", "{}"]));
 }
 
 #[test]
@@ -606,8 +599,8 @@ fn dcf_suggestion_enums_match_the_spec() {
     let list = "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions";
     same::<DcfSuggestionStatus>(list, "status[]");
     same::<DcfConfidenceLevel>(list, "confidenceLevel[]");
-    same::<DcfSuggestionSort>(list, "sort");
-    same::<DcfSortDirection>(list, "sortDir");
+    same::<SortTypeLimited>(list, "sort");
+    same::<SortDirection>(list, "sortDir");
     assert_eq!(
         flag_values::<DcfSuggestionDecision>(),
         body_values(

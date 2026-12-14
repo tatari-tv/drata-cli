@@ -23,11 +23,13 @@ use crate::cli::{
 use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::filter;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{listed, print_count, print_list, push_order};
 use crate::resources::search;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -70,6 +72,7 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             sub_processor,
             action_required,
             review_deadline_status,
+            list: list_args,
         } => {
             let path = build_list_path(
                 expand,
@@ -82,7 +85,15 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
                 *action_required,
                 review_deadline_status,
             );
-            list(client, config, patterns, *all, &path).await
+            if list_args.count {
+                if !patterns.is_empty() {
+                    bail!(
+                        "--count counts every vendor the filters match; name patterns are applied after fetching, so drop them"
+                    );
+                }
+                return print_count(client, config, &listed(path, list_args)).await;
+            }
+            list(client, config, patterns, *all, &listed(path, list_args)).await
         }
         VendorAction::Get { id, expand } => get(client, config, id, expand).await,
         VendorAction::Create {
@@ -92,20 +103,18 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             status,
             url,
             notes,
+            data,
             example: _,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                name.as_deref(),
-                category.as_deref(),
-                risk.as_deref(),
-                status.as_deref(),
-                url.as_deref(),
-                notes.as_deref(),
-            )
-            .await
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("category", category.as_deref())
+                .set_opt("risk", risk.as_deref())
+                .set_opt("status", status.as_deref())
+                .set_opt("url", url.as_deref())
+                .set_opt("notes", notes.as_deref());
+            create(client, config, confirm, flags, data.as_deref()).await
         }
         VendorAction::Update {
             id,
@@ -116,21 +125,18 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             url,
             notes,
             vendor_type_id,
+            data,
         } => {
-            update(
-                client,
-                config,
-                confirm,
-                id,
-                name.as_deref(),
-                category.as_deref(),
-                risk.as_deref(),
-                status.as_deref(),
-                url.as_deref(),
-                notes.as_deref(),
-                *vendor_type_id,
-            )
-            .await
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("category", category.as_deref())
+                .set_opt("risk", risk.as_deref())
+                .set_opt("status", status.as_deref())
+                .set_opt("url", url.as_deref())
+                .set_opt("notes", notes.as_deref())
+                .set_opt("vendorTypeId", *vendor_type_id);
+            update(client, config, confirm, id, flags, data.as_deref()).await
         }
         VendorAction::Remove { id } => remove(client, config, confirm, id).await,
         VendorAction::Upload {
@@ -152,7 +158,7 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
         }
         VendorAction::Search(args) => {
             let (query, facets) = build_search(args);
-            search::run(client, config, query, &facets).await
+            search::run(client, config, query, &facets, args.list.count).await
         }
         VendorAction::TrustOverview { vendor_id } => {
             let resp = client.get(&build_trust_overview_path(vendor_id)?).await?;
@@ -226,6 +232,7 @@ fn build_search(args: &VendorSearchArgs) -> (QueryPath, Vec<String>) {
             args.security_review_decision.iter().map(wire_name),
         )
         .push_each("expand[]", args.expand.iter().map(wire_name));
+    push_order(&mut q, &args.list.order);
     let facets = args.facet.iter().map(wire_name).collect();
     (q, facets)
 }
@@ -277,69 +284,42 @@ async fn get(client: &DrataClient, config: &Config, id: &str, expand: &[String])
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
-    name: Option<&str>,
-    category: Option<&str>,
-    risk: Option<&str>,
-    status: Option<&str>,
-    url: Option<&str>,
-    notes: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     client.require_writes("POST", "/vendors")?;
-    let name = name.ok_or_else(|| eyre::eyre!("`drata vendor create` requires --name (or use --example)"))?;
-    debug!(name, "vendor create");
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "name", "--name")?;
+    debug!(name = ?body.get("name"), "vendor create");
     if !confirm("POST", "/vendors")? {
         bail!("aborted");
     }
-    let mut body = json!({ "name": name });
-    set_opt(&mut body, "category", category);
-    set_opt(&mut body, "risk", risk);
-    set_opt(&mut body, "status", status);
-    set_opt(&mut body, "url", url);
-    set_opt(&mut body, "notes", notes);
-
     let result = client.post("/vendors", body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     id: &str,
-    name: Option<&str>,
-    category: Option<&str>,
-    risk: Option<&str>,
-    status: Option<&str>,
-    url: Option<&str>,
-    notes: Option<&str>,
-    vendor_type_id: Option<u64>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
-    debug!(id, ?vendor_type_id, "vendor update");
+    debug!(id, "vendor update");
     let path = path::build("/vendors/{vendorId}", &[&id])?;
     client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-    let mut body = json!({});
-    set_opt(&mut body, "name", name);
-    set_opt(&mut body, "category", category);
-    set_opt(&mut body, "risk", risk);
-    set_opt(&mut body, "status", status);
-    set_opt(&mut body, "url", url);
-    set_opt(&mut body, "notes", notes);
-    if let Some(v) = vendor_type_id {
-        body["vendorTypeId"] = json!(v);
-    }
-
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
@@ -395,17 +375,10 @@ async fn questionnaire(
     action: &VendorQuestionnaireAction,
 ) -> Result<()> {
     match action {
-        VendorQuestionnaireAction::List { vendor_id } => {
+        VendorQuestionnaireAction::List { vendor_id, list } => {
             debug!(vendor_id, "questionnaire list");
-            let all = client
-                .get_all(
-                    &path::build("/vendors/{vendorId}/questionnaires", &[&vendor_id])?,
-                    CURSOR_SIZE_MAX,
-                )
-                .await?;
-            let result = json!({ "data": all });
-            print_value(&result, &config.output_format);
-            Ok(())
+            let path = path::build("/vendors/{vendorId}/questionnaires", &[&vendor_id])?;
+            print_list(client, config, &path, list).await
         }
         VendorQuestionnaireAction::Get {
             vendor_id,
@@ -424,13 +397,16 @@ async fn questionnaire(
         VendorQuestionnaireAction::Questions {
             vendor_id,
             questionnaire_id,
+            list,
         } => {
             debug!(vendor_id, questionnaire_id, "questionnaire questions");
-            let items = client
-                .get_all(&build_questions_path(vendor_id, questionnaire_id)?, CURSOR_SIZE_MAX)
-                .await?;
-            print_value(&json!({ "data": items }), &config.output_format);
-            Ok(())
+            print_list(
+                client,
+                config,
+                &build_questions_path(vendor_id, questionnaire_id)?,
+                list,
+            )
+            .await
         }
         VendorQuestionnaireAction::Send {
             vendor_id,
@@ -439,21 +415,29 @@ async fn questionnaire(
             security_review_id,
             email_content,
             email_subject,
+            data,
         } => {
             debug!(vendor_id, questionnaire_id, "questionnaire send");
             let path = path::build("/vendors/{vendorId}/questionnaires", &[&vendor_id])?;
+            let mut flags = Flags::new();
+            flags
+                .set_opt("email", email.as_deref())
+                .set_opt("questionnaireId", *questionnaire_id)
+                .set_opt("securityReviewId", *security_review_id)
+                .set_opt("emailContent", email_content.as_deref())
+                .set_opt("emailSubject", email_subject.as_deref());
+            let body = data::merge(data.as_deref(), DataSource::Any, flags)?;
+            for (key, flag) in [
+                ("email", "--email"),
+                ("questionnaireId", "--questionnaire-id"),
+                ("securityReviewId", "--security-review-id"),
+                ("emailContent", "--email-content"),
+            ] {
+                data::require(&body, key, flag)?;
+            }
             client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
-            }
-            let mut body = json!({
-                "email": email,
-                "questionnaireId": questionnaire_id,
-                "securityReviewId": security_review_id,
-                "emailContent": email_content,
-            });
-            if let Some(subject) = email_subject {
-                body["emailSubject"] = json!(subject);
             }
             let result = client.post(&path, body).await?;
             print_value(&result, &config.output_format);
@@ -465,14 +449,6 @@ async fn questionnaire(
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/// Insert `key: value` into `body` only when `value` is `Some`. Keeps update
-/// bodies sparse so unset fields are not overwritten.
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
-}
 
 fn vendor_name(value: &Value) -> &str {
     value.get("name").and_then(|v| v.as_str()).unwrap_or("")

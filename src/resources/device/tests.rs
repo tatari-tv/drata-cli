@@ -10,6 +10,7 @@ fn device_action_variants_are_exhaustive() {
     // to the enum without a corresponding handle arm).
     let actions = [
         DeviceAction::List {
+            list: Default::default(),
             all: false,
             expand: vec![],
         },
@@ -18,10 +19,12 @@ fn device_action_variants_are_exhaustive() {
             expand: vec![],
         },
         DeviceAction::ForPersonnel {
+            list: Default::default(),
             personnel_id: "2".to_string(),
             expand: vec![],
         },
         DeviceAction::Apps {
+            list: Default::default(),
             device_id: "3".to_string(),
         },
     ];

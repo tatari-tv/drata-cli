@@ -15,6 +15,7 @@ mod custom;
 mod evidence;
 mod exclusion;
 mod identity;
+mod list;
 mod monitor;
 mod personnel;
 mod policy;
@@ -30,6 +31,7 @@ pub use custom::*;
 pub use evidence::*;
 pub use exclusion::*;
 pub use identity::*;
+pub use list::*;
 pub use monitor::*;
 pub use personnel::*;
 pub use policy::*;
@@ -386,11 +388,13 @@ pub enum RiskAction {
         /// Risk register ID
         register_id: String,
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a single risk by ID
     Get {
@@ -428,6 +432,9 @@ pub enum RiskAction {
         /// Vendor this risk relates to (makes it an external risk)
         #[arg(long)]
         vendor_id: Option<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -453,6 +460,9 @@ pub enum RiskAction {
         /// Vendor this risk relates to (makes it an external risk)
         #[arg(long)]
         vendor_id: Option<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Get risk insights for a register
     Insights {
@@ -508,7 +518,7 @@ pub enum ControlAction {
         /// Workspace ID
         workspace_id: String,
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
@@ -516,6 +526,8 @@ pub enum ControlAction {
         /// Filter by approval state (spec param `requiredApprovals`)
         #[arg(long, value_enum, ignore_case = true)]
         required_approvals: Option<RequiredApprovals>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a control by ID
     Get {
@@ -549,12 +561,15 @@ pub enum ControlAction {
         activity: Option<String>,
         /// External evidence metadata: a JSON array, sent as the string field
         /// `externalEvidenceMetadata` (default `[]`: no evidence)
-        #[arg(long, default_value = "[]")]
-        external_evidence_metadata: String,
+        #[arg(long)]
+        external_evidence_metadata: Option<String>,
         /// Base64 evidence files: a JSON array, sent as the string field
         /// `base64Files` (default `[]`: no evidence)
-        #[arg(long, default_value = "[]")]
-        base64_files: String,
+        #[arg(long)]
+        base64_files: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -573,6 +588,9 @@ pub enum ControlAction {
         question: Option<String>,
         #[arg(long)]
         activity: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// List requirements mapped to a control
     Requirements {
@@ -580,6 +598,8 @@ pub enum ControlAction {
         workspace_id: String,
         /// Control ID
         control_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Compare control-requirement mappings in a workspace
     Compare {
@@ -616,11 +636,13 @@ pub enum DeviceAction {
     /// List all devices
     List {
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a device by ID
     Get {
@@ -637,22 +659,30 @@ pub enum DeviceAction {
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// List apps installed on a device
     Apps {
         /// Device ID
         device_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
-    /// Upload a document for a device (multipart)
+    /// Upload a document for a device (multipart with --file, JSON with --data)
     Upload {
         /// Device ID
         device_id: String,
-        /// Path to the file to upload
+        /// Path to the file to upload (sent multipart; required unless --data)
+        #[arg(long, required_unless_present = "data", conflicts_with = "data")]
+        file: Option<std::path::PathBuf>,
+        /// Document type (required by the spec, unless --data carries `type`)
+        #[arg(long = "type", value_enum, ignore_case = true, required_unless_present = "data")]
+        doc_type: Option<DeviceDocumentType>,
+        /// JSON request body (e.g. `base64File` and `type`): inline JSON, @file, or - for stdin;
+        /// --type, when given, overwrites its `type`
         #[arg(long)]
-        file: std::path::PathBuf,
-        /// Document type (required by the spec)
-        #[arg(long = "type", value_enum, ignore_case = true)]
-        doc_type: DeviceDocumentType,
+        data: Option<String>,
     },
 }
 
@@ -672,11 +702,13 @@ pub enum PolicyAction {
     /// List all policies
     List {
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a policy by ID
     Get {
@@ -704,8 +736,11 @@ pub enum PolicyAction {
         #[arg(long)]
         renewal_date: Option<String>,
         /// Path to a file to upload (for UPLOADED source type; multipart)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "data")]
         file: Option<std::path::PathBuf>,
+        /// JSON request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -722,6 +757,9 @@ pub enum PolicyAction {
         description: Option<String>,
         #[arg(long)]
         renewal_date: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// List available actions on a policy
     Actions {
@@ -735,6 +773,8 @@ pub enum PolicyAction {
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a specific policy version, or create one / replace its file
     #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
@@ -773,11 +813,13 @@ pub enum EvidenceAction {
         /// Workspace ID
         workspace_id: String,
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get an evidence library item by ID
     Get {
@@ -826,6 +868,9 @@ pub enum EvidenceAction {
             requires = "renewal_schedule_type"
         )]
         file_key: Option<String>,
+        /// JSON request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long, conflicts_with = "file")]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -845,6 +890,9 @@ pub enum EvidenceAction {
         /// Path to a file to upload (multipart)
         #[arg(long)]
         file: Option<std::path::PathBuf>,
+        /// JSON request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long, conflicts_with = "file")]
+        data: Option<String>,
     },
     /// Remove an evidence library item
     Remove {
@@ -877,6 +925,8 @@ pub enum FrameworkAction {
     List {
         /// Workspace ID
         workspace_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Create a framework
     Create {
@@ -892,6 +942,9 @@ pub enum FrameworkAction {
         /// Description
         #[arg(long)]
         description: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -906,6 +959,9 @@ pub enum FrameworkAction {
         name: Option<String>,
         #[arg(long)]
         description: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// List requirements for a framework
     Requirements {
@@ -913,6 +969,8 @@ pub enum FrameworkAction {
         workspace_id: String,
         /// Framework ID
         framework_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// A single framework requirement
     Requirement {
@@ -953,14 +1011,16 @@ pub enum AssetAction {
     /// List all assets
     List {
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Stop after this many items (pages stop as soon as it is reached)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "count")]
         limit: Option<u64>,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get an asset by ID
     Get {
@@ -991,6 +1051,9 @@ pub enum AssetAction {
         /// Free-form notes
         #[arg(long)]
         notes: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -1007,6 +1070,9 @@ pub enum AssetAction {
         asset_type: Option<AssetType>,
         #[arg(long)]
         notes: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Delete an asset by ID
     Remove {
@@ -1032,7 +1098,10 @@ pub enum CompanyAction {
 #[derive(Subcommand, Debug)]
 pub enum WorkspaceAction {
     /// List all workspaces
-    List,
+    List {
+        #[command(flatten)]
+        list: ListArgs,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -1042,7 +1111,10 @@ pub enum WorkspaceAction {
 #[derive(Subcommand, Debug)]
 pub enum RegisterAction {
     /// List all risk registers
-    List,
+    List {
+        #[command(flatten)]
+        list: ListArgs,
+    },
     /// Get a risk register by ID
     Get {
         /// Risk register ID
@@ -1064,6 +1136,9 @@ pub enum RegisterAction {
         /// Omit to leave unset; pass with no values (`--workspace-ids`) to clear.
         #[arg(long, num_args = 0..)]
         workspace_ids: Option<Vec<u64>>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
@@ -1084,6 +1159,9 @@ pub enum RegisterAction {
         /// Omit to leave unset; pass with no values (`--workspace-ids`) to clear all.
         #[arg(long, num_args = 0..)]
         workspace_ids: Option<Vec<u64>>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Delete a risk register by ID
     Remove {
@@ -1101,8 +1179,10 @@ pub enum UserAction {
     /// List all users
     List {
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a user by ID
     Get {
@@ -1110,7 +1190,10 @@ pub enum UserAction {
         user_id: String,
     },
     /// List all roles
-    Roles,
+    Roles {
+        #[command(flatten)]
+        list: ListArgs,
+    },
     /// Get a role by ID
     Role {
         /// Role ID
@@ -1121,8 +1204,10 @@ pub enum UserAction {
         /// Role ID
         role_id: String,
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }
 
@@ -1135,11 +1220,13 @@ pub enum EventAction {
     /// List all events
     List {
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Stop after this many items (pages stop as soon as it is reached)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
+        #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "count")]
         limit: Option<u64>,
+        #[command(flatten)]
+        list: ListArgs<CreatedAtSort>,
     },
     /// Get an event by ID
     Get {
@@ -1158,5 +1245,7 @@ pub enum FrameworkRequirementAction {
         framework_id: String,
         /// Requirement ID
         requirement_id: String,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }

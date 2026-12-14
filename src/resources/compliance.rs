@@ -12,17 +12,16 @@
 
 pub mod exclusion;
 
-use crate::cli::ComplianceCheckExclusionAction;
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::cli::{ComplianceCheckExclusionAction, CreatedAtSort, SortArgs};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
-use crate::output::print_value;
 use crate::path;
 use crate::resources::bulk;
+use crate::resources::list::print_sorted;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use tracing::{debug, instrument};
 
 const TEMPLATE: &str = "/workspaces/{workspaceId}/compliance-check-exclusions";
@@ -47,27 +46,27 @@ pub fn collection_path(workspace_id: &str) -> Result<String> {
 
 /// One verb resolved to its request.
 #[derive(Debug)]
-pub enum Call {
+pub enum Call<'a> {
     List {
         path: String,
+        order: &'a SortArgs<CreatedAtSort>,
     },
     /// A confirmed POST answered with per-target results.
-    Bulk {
-        path: String,
-        body: Value,
-    },
+    Bulk { path: String, body: Value },
 }
 
 /// Resolve a verb to its request. Reads `--data` (file or stdin) but sends nothing.
-pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call> {
+pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call<'_>> {
     use ComplianceCheckExclusionAction as A;
     Ok(match action {
         A::List {
             workspace_id,
             compliance_check,
             expand,
+            order,
         } => Call::List {
             path: exclusion::list_path(workspace_id, compliance_check.as_ref(), expand)?,
+            order,
         },
         A::Create {
             workspace_id,
@@ -76,6 +75,7 @@ pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call> {
             reason,
             start_date,
             end_date,
+            clear_end_date,
             data,
             example: _,
         } => {
@@ -86,28 +86,30 @@ pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call> {
             };
             Call::Bulk {
                 path: collection_path(workspace_id)?,
-                body: match data {
-                    Some(raw) => read_data(raw, DataSource::Any)?,
-                    None => exclusion::build_create_body(
-                        target_id,
-                        compliance_check,
-                        reason.as_deref(),
-                        start_date.as_deref(),
-                        end_date.as_deref(),
-                    )?,
-                },
+                body: exclusion::build_create_body(
+                    &exclusion::CreateFlags {
+                        target_ids: target_id,
+                        checks: compliance_check,
+                        reason: reason.as_deref(),
+                        start_date: start_date.as_deref(),
+                        end_date: end_date.as_deref(),
+                        clear_end_date: *clear_end_date,
+                    },
+                    data.as_deref(),
+                )?,
             }
         }
         A::Remove {
             workspace_id,
             target_id,
             compliance_check,
+            data,
         } => Call::Bulk {
             path: path::build(
                 "/workspaces/{workspaceId}/compliance-check-exclusions/action-delete",
                 &[&workspace_id],
             )?,
-            body: exclusion::build_delete_body(target_id, compliance_check)?,
+            body: exclusion::build_delete_body(target_id, compliance_check, data.as_deref())?,
         },
     })
 }
@@ -120,10 +122,9 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match plan(action)? {
-        Call::List { path } => {
+        Call::List { path, order } => {
             debug!(path, "compliance-check-exclusion list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_sorted(client, config, &path, order).await?;
         }
         Call::Bulk { path, body } => {
             debug!(path, "compliance-check-exclusion bulk");

@@ -9,18 +9,18 @@
 //! document upload (multipart POST).
 
 use crate::cli::{RiskAction, RiskSearchArgs, RiskSearchFacet, RiskStatus, RiskTicketAction, RiskTreatmentPlan};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
+use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{Output, print_list_as, push_order};
 use crate::resources::{search, ticket};
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
-use std::io;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &RiskAction) -> Option<Result<String>> {
@@ -46,7 +46,15 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             register_id,
             all,
             expand,
-        } => list(client, config, register_id, *all, expand).await,
+            list,
+        } => {
+            debug!(register_id, all, expand_len = expand.len(), "risk list");
+            let path = append_expand(
+                &path::build("/risk-registers/{riskRegisterId}/risks", &[&register_id])?,
+                expand,
+            );
+            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+        }
         RiskAction::Get {
             register_id,
             risk_id,
@@ -61,13 +69,13 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             likelihood,
             status,
             vendor_id,
+            data,
             example: _,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                register_id.as_deref(),
+            let register_id = register_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("`drata risk create` requires <register_id> (or use --example)"))?;
+            let flags = risk_flags(
                 title.as_deref(),
                 description.as_deref(),
                 treatment_plan.as_ref(),
@@ -75,8 +83,8 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
                 *likelihood,
                 status.as_ref(),
                 *vendor_id,
-            )
-            .await
+            );
+            create(client, config, confirm, register_id, flags, data.as_deref()).await
         }
         RiskAction::Update {
             register_id,
@@ -88,13 +96,9 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             likelihood,
             status,
             vendor_id,
+            data,
         } => {
-            update(
-                client,
-                config,
-                confirm,
-                register_id,
-                risk_id,
+            let flags = risk_flags(
                 title.as_deref(),
                 description.as_deref(),
                 treatment_plan.as_ref(),
@@ -102,8 +106,8 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
                 *likelihood,
                 status.as_ref(),
                 *vendor_id,
-            )
-            .await
+            );
+            update(client, config, confirm, register_id, risk_id, flags, data.as_deref()).await
         }
         RiskAction::Insights { register_id } => insights(client, config, register_id).await,
         RiskAction::Upload {
@@ -114,11 +118,11 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
         RiskAction::Remove { register_id, risk_id } => remove(client, config, confirm, register_id, risk_id).await,
         RiskAction::Search(args) => {
             let (query, facets) = build_search(args)?;
-            search::run(client, config, query, &facets).await
+            search::run(client, config, query, &facets, args.list.count).await
         }
         RiskAction::Ticket { action } => {
             let (parent, op) = ticket::risk_target(action)?;
-            ticket::handle(client, config, confirm, &parent, op).await
+            ticket::handle(client, config, confirm, parent, op).await
         }
     }
 }
@@ -126,24 +130,6 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
 // ---------------------------------------------------------------------------
 // Verbs
 // ---------------------------------------------------------------------------
-
-#[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, register_id: &str, all: bool, expand: &[String]) -> Result<()> {
-    debug!(register_id, all, expand_len = expand.len(), "risk list");
-    let base = append_expand(
-        &path::build("/risk-registers/{riskRegisterId}/risks", &[&register_id])?,
-        expand,
-    );
-    if all {
-        let mut stdout = io::stdout();
-        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
-    } else {
-        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
 
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, register_id: &str, risk_id: &str, expand: &[String]) -> Result<()> {
@@ -160,13 +146,8 @@ async fn get(client: &DrataClient, config: &Config, register_id: &str, risk_id: 
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
-async fn create(
-    client: &DrataClient,
-    config: &Config,
-    confirm: &ConfirmFn,
-    register_id: Option<&str>,
+/// The risk body flags the user gave, as body keys. Pure.
+fn risk_flags(
     title: Option<&str>,
     description: Option<&str>,
     treatment_plan: Option<&RiskTreatmentPlan>,
@@ -174,83 +155,62 @@ async fn create(
     likelihood: Option<f64>,
     status: Option<&RiskStatus>,
     vendor_id: Option<u64>,
+) -> Flags {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("title", title)
+        .set_opt("description", description)
+        .set_opt("treatmentPlan", treatment_plan.map(treatment_plan_str))
+        .set_opt("impact", impact)
+        .set_opt("likelihood", likelihood)
+        .set_opt("status", status.map(risk_status_str))
+        .set_opt("vendorId", vendor_id);
+    flags
+}
+
+#[instrument(skip(client, config, confirm, flags, data))]
+async fn create(
+    client: &DrataClient,
+    config: &Config,
+    confirm: &ConfirmFn,
+    register_id: &str,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
-    // register_id is clap-required unless --example (which never reaches here).
-    let register_id =
-        register_id.ok_or_else(|| eyre::eyre!("`drata risk create` requires <register_id> (or use --example)"))?;
     debug!(register_id, "risk create");
-    // Spec requires title and description.
-    let title = title.ok_or_else(|| eyre::eyre!("`drata risk create` requires --title (or use --example)"))?;
-    let description =
-        description.ok_or_else(|| eyre::eyre!("`drata risk create` requires --description (or use --example)"))?;
     let path = path::build("/risk-registers/{riskRegisterId}/risks", &[&register_id])?;
     client.require_writes("POST", &path)?;
+    // Spec requires title and description.
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "title", "--title")?;
+    data::require(&body, "description", "--description")?;
     if !confirm("POST", &path)? {
         bail!("aborted");
-    }
-    let mut body = json!({ "title": title, "description": description });
-    if let Some(tp) = treatment_plan {
-        body["treatmentPlan"] = json!(treatment_plan_str(tp));
-    }
-    if let Some(v) = impact {
-        body["impact"] = json!(v);
-    }
-    if let Some(v) = likelihood {
-        body["likelihood"] = json!(v);
-    }
-    if let Some(s) = status {
-        body["status"] = json!(risk_status_str(s));
-    }
-    if let Some(v) = vendor_id {
-        body["vendorId"] = json!(v);
     }
     let result = client.post(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     register_id: &str,
     risk_id: &str,
-    title: Option<&str>,
-    description: Option<&str>,
-    treatment_plan: Option<&RiskTreatmentPlan>,
-    impact: Option<f64>,
-    likelihood: Option<f64>,
-    status: Option<&RiskStatus>,
-    vendor_id: Option<u64>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
-    debug!(register_id, risk_id, ?vendor_id, "risk update");
+    debug!(register_id, risk_id, "risk update");
     let path = path::build(
         "/risk-registers/{riskRegisterId}/risks/{riskId}",
         &[&register_id, &risk_id],
     )?;
     client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
-    }
-    let mut body = json!({});
-    set_opt(&mut body, "title", title);
-    set_opt(&mut body, "description", description);
-    if let Some(tp) = treatment_plan {
-        body["treatmentPlan"] = json!(treatment_plan_str(tp));
-    }
-    if let Some(v) = impact {
-        body["impact"] = json!(v);
-    }
-    if let Some(v) = likelihood {
-        body["likelihood"] = json!(v);
-    }
-    if let Some(s) = status {
-        body["status"] = json!(risk_status_str(s));
-    }
-    if let Some(v) = vendor_id {
-        body["vendorId"] = json!(v);
     }
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
@@ -356,14 +316,9 @@ fn build_search(args: &RiskSearchArgs) -> Result<(QueryPath, Vec<String>)> {
         .push_each("reviewerEmails[]", &args.reviewer_emails)
         .push_each("vendorNames[]", &args.vendor_names)
         .push_each("expand[]", args.expand.iter().map(wire_name));
+    push_order(&mut q, &args.list.order);
     let facets = args.facet.iter().map(wire_name).collect();
     Ok((q, facets))
-}
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
 }
 
 fn treatment_plan_str(tp: &RiskTreatmentPlan) -> &'static str {

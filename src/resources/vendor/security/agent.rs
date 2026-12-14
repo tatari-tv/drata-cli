@@ -28,18 +28,19 @@
 //! `availableActions` print through the client's API error formatting.
 
 use crate::cli::{
-    ExampleReviewIds, ReviewIds, SecurityReviewAgentAction, SecurityReviewDecision, SecurityReviewDocumentType,
+    ExampleReviewIds, ReviewActionArgs, ReviewIds, SecurityReviewAgentAction, SecurityReviewDecision,
+    SecurityReviewDocumentType,
 };
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags, read_data};
 use crate::output::print_value;
 use crate::path;
 use crate::query::wire_name;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::path::PathBuf;
 use tracing::{debug, instrument};
 
@@ -119,39 +120,45 @@ fn get(path: String) -> Call {
     Call::Get { path }
 }
 
-fn empty_post(path: String) -> Call {
-    Call::Post { path, body: json!({}) }
+/// An action op's body: `--data`, or `{}` (the spec marks the body required).
+fn action_body(args: &ReviewActionArgs) -> Result<Value> {
+    data::merge(args.data.as_deref(), DataSource::Any, Flags::new())
 }
 
-/// `--data` when given, else the flag-built body.
-fn body_or_data(data: Option<&str>, build: impl FnOnce() -> Result<Value>) -> Result<Value> {
-    match data {
-        Some(raw) => read_data(raw, DataSource::Any),
-        None => build(),
+/// An action POST: the action ops' body is `{}` unless `--data` gives one.
+fn action_post(args: &ReviewActionArgs, segment: &str) -> Result<Call> {
+    Ok(Call::Post {
+        path: ids_path(&args.ids, segment)?,
+        body: action_body(args)?,
+    })
+}
+
+/// `confirm-criteria` body: `--data` merged with `criterionIds` when given;
+/// `{}` lets the server pick the default criteria.
+pub fn build_confirm_criteria_body(criterion_ids: &[u64], data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    if !criterion_ids.is_empty() {
+        flags.set("criterionIds", criterion_ids.to_vec());
     }
+    data::merge(data, DataSource::Any, flags)
 }
 
-/// `confirm-criteria` body: `{}` (the server picks the default criteria) or
-/// `{"criterionIds": [...]}`. Pure.
-pub fn build_confirm_criteria_body(criterion_ids: &[u64]) -> Value {
-    if criterion_ids.is_empty() {
-        json!({})
-    } else {
-        json!({ "criterionIds": criterion_ids })
-    }
-}
-
-/// `request-trust-center-access` body from the `--fields` object: `{}` when
-/// absent (the requirements list no fields), else `{"fields": {...}}`. Pure.
-pub fn build_access_request_body(fields: Option<Value>) -> Result<Value> {
+/// `request-trust-center-access` body: `--data` merged with the `--fields`
+/// object as `fields`; `{}` when neither is given (the requirements list no
+/// fields).
+pub fn build_access_request_body(fields: Option<Value>, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
     match fields {
-        None => Ok(json!({})),
-        Some(Value::Object(map)) => Ok(json!({ "fields": map })),
+        None => {}
+        Some(Value::Object(map)) => {
+            flags.set("fields", map);
+        }
         Some(other) => bail!(
             "--fields must be a JSON object keyed by form field name, got {}",
             json_kind(&other)
         ),
     }
+    data::merge(data, DataSource::Any, flags)
 }
 
 fn json_kind(v: &Value) -> &'static str {
@@ -197,47 +204,52 @@ pub fn build_documents_form(files: &[PathBuf], doc_type: Option<&SecurityReviewD
     Ok(form)
 }
 
-/// `send-follow-up-questionnaire` body. `email` is required (1 to 5), `cc` and
-/// `bcc` take 5 at most; the optional strings are sent only when given. Pure.
-pub fn build_follow_up_send_body(
-    email: &[String],
-    cc: &[String],
-    bcc: &[String],
-    email_subject: Option<&str>,
-    email_content: Option<&str>,
-) -> Result<Value> {
-    if email.is_empty() {
-        bail!("requires --email (or use --data/--example)");
-    }
-    for (flag, list) in [("--email", email), ("--cc", cc), ("--bcc", bcc)] {
-        if list.len() > MAX_RECIPIENTS {
-            bail!("{flag} takes {MAX_RECIPIENTS} addresses at most, got {}", list.len());
+/// The follow-up questionnaire's recipients and message, as given.
+#[derive(Debug, Default)]
+pub struct FollowUpSend<'a> {
+    pub email: &'a [String],
+    pub cc: &'a [String],
+    pub bcc: &'a [String],
+    pub email_subject: Option<&'a str>,
+    pub email_content: Option<&'a str>,
+}
+
+/// `send-follow-up-questionnaire` body: `--data` merged with the given flags.
+/// `email` is required (1 to 5), `cc` and `bcc` take 5 at most.
+pub fn build_follow_up_send_body(send: &FollowUpSend<'_>, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    for (key, list) in [("email", send.email), ("cc", send.cc), ("bcc", send.bcc)] {
+        if !list.is_empty() {
+            flags.set(key, list.to_vec());
         }
     }
-    let mut body = json!({ "email": email });
-    if !cc.is_empty() {
-        body["cc"] = json!(cc);
+    flags
+        .set_opt("emailSubject", send.email_subject)
+        .set_opt("emailContent", send.email_content);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    if body.get("email").and_then(Value::as_array).is_none_or(Vec::is_empty) {
+        bail!("requires --email (or `email` in --data)");
     }
-    if !bcc.is_empty() {
-        body["bcc"] = json!(bcc);
-    }
-    if let Some(s) = email_subject {
-        body["emailSubject"] = json!(s);
-    }
-    if let Some(c) = email_content {
-        body["emailContent"] = json!(c);
+    for (flag, key) in [("--email", "email"), ("--cc", "cc"), ("--bcc", "bcc")] {
+        let count = body.get(key).and_then(Value::as_array).map_or(0, Vec::len);
+        if count > MAX_RECIPIENTS {
+            bail!("{flag} takes {MAX_RECIPIENTS} addresses at most, got {count}");
+        }
     }
     Ok(body)
 }
 
-/// `finalize` body. The decision is required: unlike `run-action`, the server
-/// has no default. Pure.
-pub fn build_finalize_body(decision: Option<&SecurityReviewDecision>, note: Option<&str>) -> Result<Value> {
-    let decision = decision.ok_or_else(|| eyre::eyre!("requires --decision (or use --data/--example)"))?;
-    let mut body = json!({ "decision": wire_name(decision) });
-    if let Some(n) = note {
-        body["note"] = json!(n);
-    }
+/// `finalize` body: `--data` merged with the given flags. The decision is
+/// required: unlike `run-action`, the server has no default.
+pub fn build_finalize_body(
+    decision: Option<&SecurityReviewDecision>,
+    note: Option<&str>,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("decision", decision.map(wire_name)).set_opt("note", note);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "decision", "--decision")?;
     Ok(body)
 }
 
@@ -246,7 +258,7 @@ pub fn build_finalize_body(decision: Option<&SecurityReviewDecision>, note: Opti
 pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
     use SecurityReviewAgentAction as A;
     Ok(match action {
-        A::StartAgent(ids) => empty_post(ids_path(ids, "agent")?),
+        A::StartAgent(args) => action_post(args, "agent")?,
         A::ConfirmCriteria {
             ids,
             criterion_id,
@@ -256,15 +268,15 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
             let (v, r) = required_ids(ids, "confirm-criteria")?;
             Call::Post {
                 path: review_path(&v, r, "criteria-confirmations")?,
-                body: body_or_data(data.as_deref(), || Ok(build_confirm_criteria_body(criterion_id)))?,
+                body: build_confirm_criteria_body(criterion_id, data.as_deref())?,
             }
         }
-        A::StartAssessment(ids) => empty_post(ids_path(ids, "assessment-runs")?),
-        A::StopAssessment(ids) => Call::Delete {
-            path: ids_path(ids, "assessment-runs/current")?,
-            body: json!({}),
+        A::StartAssessment(args) => action_post(args, "assessment-runs")?,
+        A::StopAssessment(args) => Call::Delete {
+            path: ids_path(&args.ids, "assessment-runs/current")?,
+            body: action_body(args)?,
         },
-        A::CollectPublicDocuments(ids) => empty_post(ids_path(ids, "public-document-collections")?),
+        A::CollectPublicDocuments(args) => action_post(args, "public-document-collections")?,
         A::AccessRequestRequirements(ids) => get(ids_path(ids, "access-request-requirements")?),
         A::RequestTrustCenterAccess {
             ids,
@@ -275,10 +287,10 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
             let (v, r) = required_ids(ids, "request-trust-center-access")?;
             Call::Post {
                 path: review_path(&v, r, "access-requests")?,
-                body: body_or_data(data.as_deref(), || {
-                    let fields = fields.as_deref().map(|f| read_data(f, DataSource::Any)).transpose()?;
-                    build_access_request_body(fields)
-                })?,
+                body: build_access_request_body(
+                    fields.as_deref().map(|f| read_data(f, DataSource::Any)).transpose()?,
+                    data.as_deref(),
+                )?,
             }
         }
         A::ProvideTrustCenterAccessLink { ids, data, example: _ } => {
@@ -293,12 +305,12 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
                 body: check_access_link_body(read_data(data, DataSource::FileOrStdinOnly)?)?,
             }
         }
-        A::SkipTrustCenterAccessRequest(ids) => empty_post(ids_path(ids, "access-request-skips")?),
+        A::SkipTrustCenterAccessRequest(args) => action_post(args, "access-request-skips")?,
         A::AddDocuments { ids, file, doc_type } => Call::PostForm {
             path: ids_path(ids, "documents")?,
             form: build_documents_form(file, doc_type.as_ref())?,
         },
-        A::GenerateFollowUpQuestionnaire(ids) => empty_post(ids_path(ids, "follow-up-questionnaires")?),
+        A::GenerateFollowUpQuestionnaire(args) => action_post(args, "follow-up-questionnaires")?,
         A::FollowUpQuestionnaire(ids) => get(ids_path(ids, "follow-up-questionnaire")?),
         A::SendFollowUpQuestionnaire {
             ids,
@@ -313,9 +325,16 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
             let (v, r) = required_ids(ids, "send-follow-up-questionnaire")?;
             Call::Post {
                 path: review_path(&v, r, "follow-up-questionnaire-sends")?,
-                body: body_or_data(data.as_deref(), || {
-                    build_follow_up_send_body(email, cc, bcc, email_subject.as_deref(), email_content.as_deref())
-                })?,
+                body: build_follow_up_send_body(
+                    &FollowUpSend {
+                        email,
+                        cc,
+                        bcc,
+                        email_subject: email_subject.as_deref(),
+                        email_content: email_content.as_deref(),
+                    },
+                    data.as_deref(),
+                )?,
             }
         }
         A::ResidualRisk(ids) => get(ids_path(ids, "residual-risk")?),
@@ -329,9 +348,7 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
             let (v, r) = required_ids(ids, "finalize")?;
             Call::Post {
                 path: review_path(&v, r, "finalizations")?,
-                body: body_or_data(data.as_deref(), || {
-                    build_finalize_body(decision.as_ref(), note.as_deref())
-                })?,
+                body: build_finalize_body(decision.as_ref(), note.as_deref(), data.as_deref())?,
             }
         }
         A::Summary(ids) => get(ids_path(ids, "summary/status")?),

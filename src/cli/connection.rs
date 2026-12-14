@@ -2,6 +2,7 @@
 //! providers share one verb set and one argument shape; the provider is the
 //! subcommand above the verb.
 
+use super::ListArgs;
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Sub-collections a connection read can expand (spec `StandardConnectionExpandEnum`).
@@ -16,6 +17,8 @@ pub struct ConnectionListArgs {
     /// Sub-collections to expand (space-separated)
     #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
     pub expand: Vec<ConnectionExpand>,
+    #[command(flatten)]
+    pub list: ListArgs,
 }
 
 #[derive(Args, Clone, Debug)]

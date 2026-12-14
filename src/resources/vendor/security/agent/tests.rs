@@ -2,6 +2,7 @@
 use super::*;
 use crate::cli::Cli;
 use clap::Parser;
+use serde_json::json;
 
 /// Parse `vendor security-review <argv>` and return its agent action.
 fn action(argv: &[&str]) -> SecurityReviewAgentAction {
@@ -129,21 +130,23 @@ fn stop_assessment_is_a_delete_with_an_empty_object() {
 
 #[test]
 fn confirm_criteria_body_omits_ids_for_the_default_set() {
-    assert_eq!(build_confirm_criteria_body(&[]), json!({}));
+    assert_eq!(build_confirm_criteria_body(&[], None).unwrap(), json!({}));
     assert_eq!(
-        build_confirm_criteria_body(&[101, 102]),
+        build_confirm_criteria_body(&[101, 102], None).unwrap(),
         json!({"criterionIds": [101, 102]})
     );
 }
 
 #[test]
 fn access_request_body_wraps_the_fields_object() {
-    assert_eq!(build_access_request_body(None).unwrap(), json!({}));
+    assert_eq!(build_access_request_body(None, None).unwrap(), json!({}));
     assert_eq!(
-        build_access_request_body(Some(json!({"firstName": "Jane", "agreeToTerms": true}))).unwrap(),
+        build_access_request_body(Some(json!({"firstName": "Jane", "agreeToTerms": true})), None).unwrap(),
         json!({"fields": {"firstName": "Jane", "agreeToTerms": true}})
     );
-    let err = build_access_request_body(Some(json!(["x"]))).unwrap_err().to_string();
+    let err = build_access_request_body(Some(json!(["x"])), None)
+        .unwrap_err()
+        .to_string();
     assert!(err.contains("JSON object") && err.contains("an array"), "{err}");
 }
 
@@ -252,15 +255,33 @@ fn documents_form_rejects_more_than_ten_files() {
     assert!(build_documents_form(&[], None).is_err());
 }
 
+/// `build_follow_up_send_body` from flags alone, no `--data`.
+fn send(
+    email: &[String],
+    cc: &[String],
+    bcc: &[String],
+    email_subject: Option<&str>,
+    email_content: Option<&str>,
+) -> Result<Value> {
+    let send = FollowUpSend {
+        email,
+        cc,
+        bcc,
+        email_subject,
+        email_content,
+    };
+    build_follow_up_send_body(&send, None)
+}
+
 #[test]
 fn follow_up_send_body_carries_only_given_fields() {
     let email = vec!["sec@vendor.test".to_string()];
     assert_eq!(
-        build_follow_up_send_body(&email, &[], &[], None, None).unwrap(),
+        send(&email, &[], &[], None, None).unwrap(),
         json!({"email": ["sec@vendor.test"]})
     );
     assert_eq!(
-        build_follow_up_send_body(
+        send(
             &email,
             &["m@x.test".to_string()],
             &["a@x.test".to_string()],
@@ -280,34 +301,52 @@ fn follow_up_send_body_carries_only_given_fields() {
 
 #[test]
 fn follow_up_send_body_enforces_recipient_limits() {
-    assert!(build_follow_up_send_body(&[], &[], &[], None, None).is_err());
+    assert!(send(&[], &[], &[], None, None).is_err());
     let six: Vec<String> = (0..6).map(|i| format!("{i}@x.test")).collect();
-    let err = build_follow_up_send_body(&six[..1], &six, &[], None, None)
-        .unwrap_err()
-        .to_string();
+    let err = send(&six[..1], &six, &[], None, None).unwrap_err().to_string();
     assert!(err.contains("--cc") && err.contains("6"), "{err}");
-    assert!(build_follow_up_send_body(&six, &[], &[], None, None).is_err());
-    assert!(build_follow_up_send_body(&six[..5], &six[..5], &six[..5], None, None).is_ok());
+    assert!(send(&six, &[], &[], None, None).is_err());
+    assert!(send(&six[..5], &six[..5], &six[..5], None, None).is_ok());
 }
 
 #[test]
 fn finalize_body_requires_a_decision() {
     assert_eq!(
-        build_finalize_body(Some(&SecurityReviewDecision::ApprovedWithConditions), Some("ok")).unwrap(),
+        build_finalize_body(Some(&SecurityReviewDecision::ApprovedWithConditions), Some("ok"), None).unwrap(),
         json!({"decision": "APPROVED_WITH_CONDITIONS", "note": "ok"})
     );
     assert_eq!(
-        build_finalize_body(Some(&SecurityReviewDecision::Pending), None).unwrap(),
+        build_finalize_body(Some(&SecurityReviewDecision::Pending), None, None).unwrap(),
         json!({"decision": "PENDING"})
     );
-    let err = build_finalize_body(None, Some("ok")).unwrap_err().to_string();
+    let err = build_finalize_body(None, Some("ok"), None).unwrap_err().to_string();
     assert!(err.contains("--decision"), "{err}");
 }
 
 #[test]
-fn data_replaces_the_flag_body() {
+fn flags_overwrite_data_keys_and_data_fills_the_rest() {
     match planned(&["finalize", "1", "2", "--data", r#"{"decision":"REJECTED"}"#]) {
         Call::Post { body, .. } => assert_eq!(body, json!({"decision": "REJECTED"})),
+        other => panic!("{other:?}"),
+    }
+    match planned(&[
+        "finalize",
+        "1",
+        "2",
+        "--decision",
+        "APPROVED",
+        "--data",
+        r#"{"decision":"REJECTED","note":"n"}"#,
+    ]) {
+        Call::Post { body, .. } => assert_eq!(body, json!({"decision": "APPROVED", "note": "n"})),
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn action_ops_take_a_data_body() {
+    match planned(&["start-agent", "1", "2", "--data", r#"{"k":1}"#]) {
+        Call::Post { body, .. } => assert_eq!(body, json!({"k": 1})),
         other => panic!("{other:?}"),
     }
 }

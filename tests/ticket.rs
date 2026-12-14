@@ -195,8 +195,30 @@ async fn control_ticket_create_posts_to_the_controls_tickets() {
 }
 
 #[tokio::test]
-async fn ticket_create_data_is_the_whole_body() {
+async fn ticket_create_data_is_the_body_and_is_validated() {
     let req = sent(
+        &[
+            "risk",
+            "ticket",
+            "create",
+            "1",
+            "2",
+            "--data",
+            r#"{"connectionId":9,"fields":[{"field":"summary","type":"string","value":"s"}]}"#,
+        ],
+        201,
+        json!({"id": 1}),
+    )
+    .await;
+    assert_eq!(req.url.path(), "/risk-registers/1/risks/2/tickets");
+    assert_eq!(
+        body(&req),
+        json!({"connectionId": 9, "fields": [{"field": "summary", "type": "string", "value": "s"}]})
+    );
+    // Validation runs on the merged body: no field is refused before HTTP.
+    let server = MockServer::start().await;
+    let err = run(
+        &server,
         &[
             "risk",
             "ticket",
@@ -206,12 +228,11 @@ async fn ticket_create_data_is_the_whole_body() {
             "--data",
             r#"{"connectionId":9,"fields":[]}"#,
         ],
-        201,
-        json!({"id": 1}),
     )
-    .await;
-    assert_eq!(req.url.path(), "/risk-registers/1/risks/2/tickets");
-    assert_eq!(body(&req), json!({"connectionId": 9, "fields": []}));
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("--field"), "{err:#}");
+    assert!(server.received_requests().await.unwrap_or_default().is_empty());
 }
 
 #[test]

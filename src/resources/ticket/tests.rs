@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use serde_json::json;
 
 fn args() -> TicketCreateArgs {
     TicketCreateArgs {
@@ -15,42 +16,90 @@ fn args() -> TicketCreateArgs {
     }
 }
 
+fn control_parent() -> Parent<'static> {
+    control("1", "2")
+}
+
 #[test]
 fn parent_paths_are_distinct() {
-    assert_eq!(control_parent("1", "2").unwrap(), "/workspaces/1/controls/2");
-    assert_eq!(risk_parent("1", "2").unwrap(), "/risk-registers/1/risks/2");
-    assert_eq!(monitor_parent("1", "2").unwrap(), "/workspaces/1/monitoring-tests/2");
+    assert_eq!(control("1", "2").path("").unwrap(), "/workspaces/1/controls/2");
+    assert_eq!(risk("1", "2").path("").unwrap(), "/risk-registers/1/risks/2");
+    assert_eq!(monitor("1", "2").path("").unwrap(), "/workspaces/1/monitoring-tests/2");
 }
 
 #[test]
 fn list_path_adds_is_done_only_when_set() {
-    assert_eq!(build_list_path("/p", None), "/p/tickets");
-    assert_eq!(build_list_path("/p", Some(true)), "/p/tickets?isDone=true");
-    assert_eq!(build_list_path("/p", Some(false)), "/p/tickets?isDone=false");
+    let p = control_parent();
+    assert_eq!(build_list_path(&p, None).unwrap(), "/workspaces/1/controls/2/tickets");
+    assert_eq!(
+        build_list_path(&p, Some(true)).unwrap(),
+        "/workspaces/1/controls/2/tickets?isDone=true"
+    );
+    assert_eq!(
+        build_list_path(&p, Some(false)).unwrap(),
+        "/workspaces/1/controls/2/tickets?isDone=false"
+    );
 }
 
 #[test]
-fn link_body_is_ticket_url() {
+fn link_body_is_ticket_url_merged_over_data() {
     assert_eq!(
-        build_link_body("https://x.test/T-1"),
+        build_link_body(Some("https://x.test/T-1"), None).unwrap(),
         json!({"ticketUrl": "https://x.test/T-1"})
     );
+    assert_eq!(
+        build_link_body(None, Some(r#"{"ticketUrl": "https://x.test/T-2"}"#)).unwrap(),
+        json!({"ticketUrl": "https://x.test/T-2"})
+    );
+    assert_eq!(
+        build_link_body(
+            Some("https://x.test/T-3"),
+            Some(r#"{"ticketUrl": "https://x.test/T-2"}"#)
+        )
+        .unwrap(),
+        json!({"ticketUrl": "https://x.test/T-3"})
+    );
+    assert!(build_link_body(None, Some("{}")).is_err());
 }
 
 #[test]
 fn link_goes_to_ticket_links_and_create_to_tickets() {
-    assert_eq!(links_path("/p"), "/p/ticket-links");
-    assert_eq!(tickets_path("/p"), "/p/tickets");
+    assert_eq!(
+        control_parent().path("/ticket-links").unwrap(),
+        "/workspaces/1/controls/2/ticket-links"
+    );
+    assert_eq!(
+        control_parent().path("/tickets").unwrap(),
+        "/workspaces/1/controls/2/tickets"
+    );
 }
 
 #[test]
 fn ticket_path_keeps_external_ticket_ids_one_segment() {
-    assert_eq!(ticket_path("/p", "9"), "/p/tickets/9");
+    let m = monitor("1", "2");
     assert_eq!(
-        ticket_path("/p", "externalTicketId:ENG-42"),
-        "/p/tickets/externalTicketId:ENG-42"
+        m.ticket_path("9").unwrap(),
+        "/workspaces/1/monitoring-tests/2/tickets/9"
     );
-    assert_eq!(ticket_path("/p", "a/b?c"), "/p/tickets/a%2Fb%3Fc");
+    assert_eq!(
+        m.ticket_path("externalTicketId:ENG-42").unwrap(),
+        "/workspaces/1/monitoring-tests/2/tickets/externalTicketId:ENG-42"
+    );
+    assert_eq!(
+        m.ticket_path("a/b?c").unwrap(),
+        "/workspaces/1/monitoring-tests/2/tickets/a%2Fb%3Fc"
+    );
+}
+
+#[test]
+fn control_and_risk_ticket_ids_are_numbers() {
+    // The ticket ops type these as numbers, wider than the parent op's
+    // `controlId` (which also takes `code:`): the ticket template decides.
+    for bad in ["a/b?c", "x", "0"] {
+        assert!(control_parent().ticket_path(bad).is_err(), "{bad}");
+        assert!(risk("1", "2").ticket_path(bad).is_err(), "{bad}");
+    }
+    assert!(control("1", "code:DCF-37").path("/tickets").is_err());
 }
 
 #[test]
@@ -78,6 +127,23 @@ fn create_body_carries_every_option() {
     assert_eq!(body["teamId"], json!("T"));
     assert_eq!(body["useRichContent"], json!(true));
     assert_eq!(body["fields"].as_array().unwrap().len(), 2);
+}
+
+#[test]
+fn create_body_merges_data_and_lets_flags_win() {
+    let mut a = args();
+    a.data = Some(
+        r#"{"connectionId": 9, "projectId": "D", "fields": [{"field": "x", "type": "text", "value": "y"}]}"#.into(),
+    );
+    let body = build_create_body(&a).unwrap();
+    assert_eq!(body["connectionId"], json!(3));
+    assert_eq!(body["projectId"], json!("D"));
+    assert_eq!(body["fields"][0]["field"], json!("summary"));
+    let mut a = args();
+    a.connection_id = None;
+    a.fields.clear();
+    a.data = Some(r#"{"connectionId": 9, "fields": [{"field": "x", "type": "text", "value": "y"}]}"#.into());
+    assert_eq!(build_create_body(&a).unwrap()["connectionId"], json!(9));
 }
 
 #[test]
@@ -123,8 +189,8 @@ fn control_target_resolves_create_and_unlink() {
         control_id: "2".into(),
         ticket_id: "3".into(),
     };
-    let (path, op) = control_target(&action).unwrap();
-    assert_eq!(path, "/workspaces/1/controls/2");
+    let (parent, op) = control_target(&action).unwrap();
+    assert_eq!(parent, control("1", "2"));
     assert!(matches!(op, TicketOp::Unlink { ticket_id: "3" }));
     let action = ControlTicketAction::Create {
         workspace_id: Some("1".into()),
@@ -157,8 +223,8 @@ fn monitor_target_resolves_create_and_get() {
         test_id: Some("2".into()),
         args: args(),
     };
-    let (path, op) = monitor_target(&action).unwrap();
-    assert_eq!(path, "/workspaces/1/monitoring-tests/2");
+    let (parent, op) = monitor_target(&action).unwrap();
+    assert_eq!(parent, monitor("1", "2"));
     assert!(matches!(op, TicketOp::Create(_)));
     let action = MonitorTicketAction::Get {
         workspace_id: "1".into(),
@@ -183,8 +249,23 @@ fn verb_names_the_op_without_its_body() {
         format!("{op:?}").contains("private-text"),
         "the op itself carries the body"
     );
-    assert_eq!(TicketOp::List { done: None }.verb(), "list");
+    let list = crate::cli::ListArgs::default();
+    assert_eq!(
+        TicketOp::List {
+            done: None,
+            list: &list
+        }
+        .verb(),
+        "list"
+    );
     assert_eq!(TicketOp::Get { ticket_id: "1" }.verb(), "get");
-    assert_eq!(TicketOp::Link { ticket_url: "u" }.verb(), "link");
+    assert_eq!(
+        TicketOp::Link {
+            ticket_url: Some("u"),
+            data: None
+        }
+        .verb(),
+        "link"
+    );
     assert_eq!(TicketOp::Unlink { ticket_id: "1" }.verb(), "unlink");
 }

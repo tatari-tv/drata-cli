@@ -9,18 +9,19 @@
 //! `base64Files`, both JSON arrays carried as strings; they default to `"[]"`.
 
 use crate::cli::{ControlAction, ControlTicketAction, RequiredApprovals};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient, encode_query};
+use crate::client::{DrataClient, encode_query};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{Output, print_list, print_list_as};
 use crate::resources::ticket;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
-use std::io;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &ControlAction) -> Option<Result<String>> {
@@ -47,9 +48,10 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             all,
             expand,
             required_approvals,
+            list,
         } => {
             let path = build_list_path(workspace_id, required_approvals.as_ref(), expand)?;
-            list(client, config, &path, *all).await
+            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
         }
         ControlAction::Get {
             workspace_id,
@@ -65,22 +67,22 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             activity,
             external_evidence_metadata,
             base64_files,
+            data,
             example: _,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                workspace_id.as_deref(),
+            let workspace_id = workspace_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("`drata control create` requires <workspace_id> (or use --example)"))?;
+            let flags = create_flags(
                 name.as_deref(),
                 description.as_deref(),
                 code.as_deref(),
                 question.as_deref(),
                 activity.as_deref(),
-                external_evidence_metadata,
-                base64_files,
-            )
-            .await
+                external_evidence_metadata.as_deref(),
+                base64_files.as_deref(),
+            )?;
+            create(client, config, confirm, workspace_id, flags, data.as_deref()).await
         }
         ControlAction::Update {
             workspace_id,
@@ -89,31 +91,43 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             description,
             question,
             activity,
+            data,
         } => {
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("description", description.as_deref())
+                .set_opt("question", question.as_deref())
+                .set_opt("activity", activity.as_deref());
             update(
                 client,
                 config,
                 confirm,
                 workspace_id,
                 control_id,
-                name.as_deref(),
-                description.as_deref(),
-                question.as_deref(),
-                activity.as_deref(),
+                flags,
+                data.as_deref(),
             )
             .await
         }
         ControlAction::Requirements {
             workspace_id,
             control_id,
-        } => requirements(client, config, workspace_id, control_id).await,
+            list,
+        } => {
+            let path = path::build(
+                "/workspaces/{workspaceId}/controls/{controlId}/requirements",
+                &[&workspace_id, &control_id],
+            )?;
+            print_list(client, config, &path, list).await
+        }
         ControlAction::Compare {
             workspace_id,
             control_ids,
         } => compare(client, config, workspace_id, control_ids).await,
         ControlAction::Ticket { action } => {
             let (parent, op) = ticket::control_target(action)?;
-            ticket::handle(client, config, confirm, &parent, op).await
+            ticket::handle(client, config, confirm, parent, op).await
         }
     }
 }
@@ -148,20 +162,6 @@ fn control_path(workspace_id: &str, control_id: &str) -> Result<String> {
 }
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> Result<()> {
-    debug!(path, all, "control list");
-    if all {
-        let mut stdout = io::stdout();
-        client.stream_all(path, CURSOR_SIZE_MAX, &mut stdout).await?;
-    } else {
-        let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
 async fn get(
     client: &DrataClient,
     config: &Config,
@@ -176,44 +176,21 @@ async fn get(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-// The two evidence args are request-body JSON (base64 file contents).
-#[instrument(skip(client, config, confirm, external_evidence_metadata, base64_files))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
-    workspace_id: Option<&str>,
-    name: Option<&str>,
-    description: Option<&str>,
-    code: Option<&str>,
-    question: Option<&str>,
-    activity: Option<&str>,
-    external_evidence_metadata: &str,
-    base64_files: &str,
+    workspace_id: &str,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
-    // Spec requires name, description, code, externalEvidenceMetadata and
-    // base64Files. Validate before confirming so we never prompt for a request
-    // the server would reject. workspace_id is clap-required unless --example
-    // (which never reaches this handler).
-    let workspace_id =
-        workspace_id.ok_or_else(|| eyre::eyre!("`drata control create` requires <workspace_id> (or use --example)"))?;
     debug!(workspace_id, "control create");
-    let name = name.ok_or_else(|| eyre::eyre!("`drata control create` requires --name (or use --example)"))?;
-    let description =
-        description.ok_or_else(|| eyre::eyre!("`drata control create` requires --description (or use --example)"))?;
-    let code = code.ok_or_else(|| eyre::eyre!("`drata control create` requires --code (or use --example)"))?;
-    let body = build_create_body(
-        name,
-        description,
-        code,
-        question,
-        activity,
-        external_evidence_metadata,
-        base64_files,
-    )?;
     let path = controls_path(workspace_id)?;
     client.require_writes("POST", &path)?;
+    // Validate before confirming so we never prompt for a request the server
+    // would reject.
+    let body = build_create_body(flags, data)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -222,48 +199,24 @@ async fn create(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     workspace_id: &str,
     control_id: &str,
-    name: Option<&str>,
-    description: Option<&str>,
-    question: Option<&str>,
-    activity: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(workspace_id, control_id, "control update");
     let path = control_path(workspace_id, control_id)?;
     client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-    let mut body = json!({});
-    set_opt(&mut body, "name", name);
-    set_opt(&mut body, "description", description);
-    set_opt(&mut body, "question", question);
-    set_opt(&mut body, "activity", activity);
     let result = client.put(&path, body).await?;
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn requirements(client: &DrataClient, config: &Config, workspace_id: &str, control_id: &str) -> Result<()> {
-    debug!(workspace_id, control_id, "control requirements");
-    let all = client
-        .get_all(
-            &path::build(
-                "/workspaces/{workspaceId}/controls/{controlId}/requirements",
-                &[&workspace_id, &control_id],
-            )?,
-            CURSOR_SIZE_MAX,
-        )
-        .await?;
-    let result = json!({ "data": all });
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -297,29 +250,50 @@ async fn compare(client: &DrataClient, config: &Config, workspace_id: &str, cont
 // Helpers
 // ---------------------------------------------------------------------------
 
-/// Build the control-create body. `externalEvidenceMetadata` and `base64Files`
-/// are string fields whose content is a JSON array: each flag value must parse
-/// as an array, and is then sent verbatim as a string. Pure.
-fn build_create_body(
-    name: &str,
-    description: &str,
-    code: &str,
+/// The create flags the user gave, as body keys. The two evidence flags must
+/// each be a JSON array; they are sent as strings, which is what the spec
+/// types them.
+fn create_flags(
+    name: Option<&str>,
+    description: Option<&str>,
+    code: Option<&str>,
     question: Option<&str>,
     activity: Option<&str>,
-    external_evidence_metadata: &str,
-    base64_files: &str,
-) -> Result<Value> {
-    require_json_array("--external-evidence-metadata", external_evidence_metadata)?;
-    require_json_array("--base64-files", base64_files)?;
-    let mut body = json!({
-        "name": name,
-        "description": description,
-        "code": code,
-        "externalEvidenceMetadata": external_evidence_metadata,
-        "base64Files": base64_files,
-    });
-    set_opt(&mut body, "question", question);
-    set_opt(&mut body, "activity", activity);
+    external_evidence_metadata: Option<&str>,
+    base64_files: Option<&str>,
+) -> Result<Flags> {
+    if let Some(meta) = external_evidence_metadata {
+        require_json_array("--external-evidence-metadata", meta)?;
+    }
+    if let Some(files) = base64_files {
+        require_json_array("--base64-files", files)?;
+    }
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", name)
+        .set_opt("description", description)
+        .set_opt("code", code)
+        .set_opt("question", question)
+        .set_opt("activity", activity)
+        .set_opt("externalEvidenceMetadata", external_evidence_metadata)
+        .set_opt("base64Files", base64_files);
+    Ok(flags)
+}
+
+/// The create body: `--data` merged with the given flags. The spec requires
+/// `name`, `description`, `code`, `externalEvidenceMetadata` and
+/// `base64Files`; the two evidence fields default to `"[]"` (no evidence) when
+/// neither a flag nor `--data` gives them.
+fn build_create_body(flags: Flags, data: Option<&str>) -> Result<Value> {
+    let mut body = data::merge(data, DataSource::Any, flags)?;
+    for (key, flag) in [("name", "--name"), ("description", "--description"), ("code", "--code")] {
+        data::require(&body, key, flag)?;
+    }
+    if let Some(object) = body.as_object_mut() {
+        for key in ["externalEvidenceMetadata", "base64Files"] {
+            object.entry(key).or_insert_with(|| json!("[]"));
+        }
+    }
     Ok(body)
 }
 
@@ -328,12 +302,6 @@ fn require_json_array(flag: &str, raw: &str) -> Result<()> {
         Ok(Value::Array(_)) => Ok(()),
         Ok(_) => bail!("{} must be a JSON array, got: {}", flag, raw),
         Err(e) => bail!("{} is not valid JSON: {}", flag, e),
-    }
-}
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
     }
 }
 

@@ -13,20 +13,21 @@
 //! | `run-action` | POST | `/workspaces/{w}/audits/{a}/requests/{r}/dcf-suggestions/{s}/actions` |
 
 use crate::cli::{
-    AuditRequestRef, DcfConfidenceLevel, DcfSortDirection, DcfSuggestionAction, DcfSuggestionDecision,
-    DcfSuggestionRef, DcfSuggestionSort, DcfSuggestionStatus, ExampleAuditRef, ExampleDcfSuggestionRef,
+    AuditRequestRef, DcfConfidenceLevel, DcfSuggestionAction, DcfSuggestionDecision, DcfSuggestionRef,
+    DcfSuggestionStatus, ExampleAuditRef, ExampleDcfSuggestionRef, SortArgs,
 };
 use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::bulk;
+use crate::resources::list::push_order;
 use crate::spec;
 use eyre::{Result, bail, eyre};
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use std::collections::HashSet;
 use tracing::{debug, instrument};
 
@@ -60,8 +61,7 @@ pub fn list_path(
     target: &AuditRequestRef,
     status: &[DcfSuggestionStatus],
     confidence: &[DcfConfidenceLevel],
-    sort: Option<&DcfSuggestionSort>,
-    sort_dir: Option<&DcfSortDirection>,
+    order: &SortArgs,
 ) -> Result<String> {
     let mut q = QueryPath::new(path::build(
         "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions",
@@ -69,8 +69,7 @@ pub fn list_path(
     )?);
     q.push_each("status[]", status.iter().map(wire_name));
     q.push_each("confidenceLevel[]", confidence.iter().map(wire_name));
-    q.push_opt("sort", sort.map(wire_name));
-    q.push_opt("sortDir", sort_dir.map(wire_name));
+    push_order(&mut q, order);
     Ok(q.finish())
 }
 
@@ -117,34 +116,49 @@ fn request_ids_checked(ids: &[u64], max: usize, verb: &str) -> Result<()> {
     Ok(())
 }
 
-/// The `generate` body: one entry per request id, 1 to 100, no repeats. Pure.
-pub fn build_generate_body(request_ids: &[u64]) -> Result<Value> {
-    request_ids_checked(request_ids, GENERATE_MAX, "generate")?;
-    Ok(json!({ "requestIds": request_ids }))
+/// The merged body's `requestIds`, as numbers; `None` when absent.
+fn body_request_ids(body: &Value) -> Result<Option<Vec<u64>>> {
+    let Some(ids) = body.get("requestIds").filter(|v| !v.is_null()) else {
+        return Ok(None);
+    };
+    let ids = ids
+        .as_array()
+        .ok_or_else(|| eyre!("`requestIds` must be an array of request ids"))?;
+    ids.iter()
+        .map(|v| {
+            v.as_u64()
+                .ok_or_else(|| eyre!("`requestIds` holds a non-id value: {v}"))
+        })
+        .collect::<Result<Vec<_>>>()
+        .map(Some)
 }
 
-/// The `accept` body: `requestIds` or `allRequests`, never both and never
-/// neither, plus `confidenceLevels` only when given (leaving it out accepts
-/// every level). Pure.
+/// The `generate` body: `--data` merged with `--request-id`; one entry per
+/// request id, 1 to 100, no repeats.
+pub fn build_generate_body(request_ids: &[u64], data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    if !request_ids.is_empty() {
+        flags.set("requestIds", request_ids.to_vec());
+    }
+    let body = data::merge(data, DataSource::Any, flags)?;
+    request_ids_checked(&body_request_ids(&body)?.unwrap_or_default(), GENERATE_MAX, "generate")?;
+    Ok(body)
+}
+
+/// The `accept` body: `--data` merged with the given flags. `requestIds` or
+/// `allRequests`, never both and never neither, plus `confidenceLevels` only
+/// when given (leaving it out accepts every level).
 pub fn build_accept_body(
     request_ids: &[u64],
     all_requests: bool,
     confidence_levels: &[DcfConfidenceLevel],
+    data: Option<&str>,
 ) -> Result<Value> {
-    let mut body = Map::new();
-    match (request_ids.is_empty(), all_requests) {
-        (false, true) => bail!("--request-id and --all-requests cannot be sent together"),
-        (true, false) => {
-            bail!("`audit request dcf-suggestion accept` needs --request-id or --all-requests (or --data)")
-        }
-        (false, false) => {
-            request_ids_checked(request_ids, ACCEPT_MAX, "accept")?;
-            body.insert("requestIds".to_string(), json!(request_ids));
-        }
-        (true, true) => {
-            body.insert("allRequests".to_string(), json!(true));
-        }
+    let mut flags = Flags::new();
+    if !request_ids.is_empty() {
+        flags.set("requestIds", request_ids.to_vec());
     }
+    flags.set_if("allRequests", all_requests, true);
     if !confidence_levels.is_empty() {
         let mut seen = HashSet::new();
         let levels: Vec<String> = confidence_levels
@@ -152,14 +166,29 @@ pub fn build_accept_body(
             .map(wire_name)
             .filter(|l| seen.insert(l.clone()))
             .collect();
-        body.insert("confidenceLevels".to_string(), json!(levels));
+        flags.set("confidenceLevels", levels);
     }
-    Ok(Value::Object(body))
+    let body = data::merge(data, DataSource::Any, flags)?;
+    let all = body.get("allRequests") == Some(&Value::Bool(true));
+    match (body_request_ids(&body)?, all) {
+        (Some(_), true) => bail!("--request-id and --all-requests cannot be sent together"),
+        (None, false) => {
+            bail!("`audit request dcf-suggestion accept` needs --request-id or --all-requests (or --data)")
+        }
+        (Some(ids), false) => request_ids_checked(&ids, ACCEPT_MAX, "accept")?,
+        (None, true) => {}
+    }
+    Ok(body)
 }
 
-/// The `run-action` body. Pure.
-pub fn build_action_body(decision: &DcfSuggestionDecision) -> Value {
-    json!({ "action": wire_name(decision) })
+/// The `run-action` body: `--data` merged with `--action`, which is required
+/// in the merged body.
+pub fn build_action_body(decision: Option<&DcfSuggestionDecision>, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("action", decision.map(wire_name));
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "action", "--action")?;
+    Ok(body)
 }
 
 /// What the confirm prompt says for `accept`: `allRequests` maps controls onto
@@ -220,14 +249,6 @@ fn suggestion_ref(target: &ExampleDcfSuggestionRef) -> Result<DcfSuggestionRef> 
     })
 }
 
-/// `--data` when given, otherwise the body the flags build.
-fn body_or_data(data: Option<&str>, build: impl FnOnce() -> Result<Value>) -> Result<Value> {
-    match data {
-        Some(raw) => read_data(raw, DataSource::Any),
-        None => build(),
-    }
-}
-
 #[instrument(skip_all)]
 pub async fn handle(
     action: &DcfSuggestionAction,
@@ -244,7 +265,7 @@ pub async fn handle(
         } => {
             let (workspace_id, audit_id) = audit_ids(audit, "generate")?;
             let path = generate_path(workspace_id, audit_id)?;
-            let body = body_or_data(data.as_deref(), || build_generate_body(request_ids))?;
+            let body = build_generate_body(request_ids, data.as_deref())?;
             debug!(path, "audit request dcf-suggestion generate");
             client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
@@ -262,9 +283,7 @@ pub async fn handle(
         } => {
             let (workspace_id, audit_id) = audit_ids(audit, "accept")?;
             let path = accept_path(workspace_id, audit_id)?;
-            let body = body_or_data(data.as_deref(), || {
-                build_accept_body(request_ids, *all_requests, confidence_level)
-            })?;
+            let body = build_accept_body(request_ids, *all_requests, confidence_level, data.as_deref())?;
             debug!(path, "audit request dcf-suggestion accept");
             client.require_writes("POST", &path)?;
             if !confirm("POST", &accept_prompt(&path, &body))? {
@@ -276,10 +295,9 @@ pub async fn handle(
             request,
             status,
             confidence_level,
-            sort,
-            sort_dir,
+            order,
         } => {
-            let path = list_path(request, status, confidence_level, sort.as_ref(), sort_dir.as_ref())?;
+            let path = list_path(request, status, confidence_level, order)?;
             debug!(path, "audit request dcf-suggestion list");
             let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
@@ -297,12 +315,7 @@ pub async fn handle(
         } => {
             let target = suggestion_ref(target)?;
             let path = actions_path(&target)?;
-            let body = body_or_data(data.as_deref(), || {
-                let decision = action.as_ref().ok_or_else(|| {
-                    eyre!("`audit request dcf-suggestion run-action` requires --action (or --data/--example)")
-                })?;
-                Ok(build_action_body(decision))
-            })?;
+            let body = build_action_body(action.as_ref(), data.as_deref())?;
             debug!(path, "audit request dcf-suggestion run-action");
             client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {

@@ -4,6 +4,7 @@ use super::*;
 #[test]
 fn audit_actions_are_constructible() {
     let list = AuditAction::List {
+        order: Default::default(),
         workspace_id: "ws1".to_string(),
         all: false,
     };

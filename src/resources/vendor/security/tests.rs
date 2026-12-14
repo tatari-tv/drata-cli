@@ -161,6 +161,7 @@ fn example_none_when_update_flag_false() {
 #[test]
 fn example_none_for_non_create_non_update_actions() {
     let list = VendorSecurityReviewAction::List {
+        list: Default::default(),
         vendor_id: "v1".to_string(),
         status: vec![],
         review_type: vec![],
@@ -188,9 +189,10 @@ fn example_none_for_non_create_non_update_actions() {
     assert!(example_if_requested(&actions).is_none());
 
     let run_action = VendorSecurityReviewAction::RunAction {
+        data: None,
         vendor_id: "v1".to_string(),
         security_review_id: 42,
-        action: SecurityReviewAction::Finalize,
+        action: Some(SecurityReviewAction::Finalize),
         decision: None,
         note: None,
         reset_decision: false,
@@ -198,6 +200,7 @@ fn example_none_for_non_create_non_update_actions() {
     assert!(example_if_requested(&run_action).is_none());
 
     let questionnaires = VendorSecurityReviewAction::Questionnaires {
+        list: Default::default(),
         vendor_id: "v1".to_string(),
         security_review_id: 42,
     };
@@ -278,6 +281,7 @@ fn update_body_has_only_update_fields() {
         Some("Updated title"),
         Some(r#"{"reportOpinion": {}}"#),
         Some("2025-07-01T16:45:55.246Z"),
+        None,
     )
     .unwrap();
     assert_eq!(body["title"], serde_json::json!("Updated title"));
@@ -291,13 +295,13 @@ fn update_body_has_only_update_fields() {
 
 #[test]
 fn update_body_rejects_non_json_soc_form() {
-    let err = build_update_body(None, Some("SOC2_TYPE_II"), None).unwrap_err();
+    let err = build_update_body(None, Some("SOC2_TYPE_II"), None, None).unwrap_err();
     assert!(err.to_string().contains("--soc-form"), "{err}");
 }
 
 #[test]
 fn update_body_omits_unset_updated_at() {
-    let body = build_update_body(Some("t"), None, None).unwrap();
+    let body = build_update_body(Some("t"), None, None, None).unwrap();
     assert!(body.get("updatedAt").is_none());
 }
 

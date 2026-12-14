@@ -1,6 +1,7 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::cli::VendorAction;
+use serde_json::json;
 
 #[test]
 fn vendor_name_reads_name() {
@@ -15,17 +16,9 @@ fn vendor_name_defaults_empty() {
 }
 
 #[test]
-fn set_opt_inserts_only_present_values() {
-    let mut body = json!({"name": "x"});
-    set_opt(&mut body, "category", Some("SECURITY"));
-    set_opt(&mut body, "risk", None);
-    assert_eq!(body["category"], json!("SECURITY"));
-    assert!(body.get("risk").is_none());
-}
-
-#[test]
 fn example_only_for_create_with_flag() {
     let create_example = VendorAction::Create {
+        data: None,
         name: None,
         category: None,
         risk: None,
@@ -37,6 +30,7 @@ fn example_only_for_create_with_flag() {
     assert!(example_if_requested(&create_example).is_some());
 
     let create_no_example = VendorAction::Create {
+        data: None,
         name: Some("x".to_string()),
         category: None,
         risk: None,
@@ -48,6 +42,7 @@ fn example_only_for_create_with_flag() {
     assert!(example_if_requested(&create_no_example).is_none());
 
     let list = VendorAction::List {
+        list: Default::default(),
         patterns: vec![],
         all: false,
         expand: vec![],

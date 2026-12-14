@@ -31,6 +31,21 @@ pub struct PathIdError {
     pub template: String,
 }
 
+/// A path id that is none of the forms the spec accepts at its position (a
+/// prefixed natural key without its prefix, a pre-encoded value). A usage
+/// error: nothing was sent.
+#[derive(Debug, Error, PartialEq, Eq)]
+#[error("{message}")]
+pub struct PathIdFormError {
+    pub message: String,
+}
+
+/// True when `err` is a usage error about a path id, which the binary maps to
+/// exit 2: nothing was sent.
+pub fn is_path_id_error(err: &eyre::Report) -> bool {
+    err.chain().any(|e| e.is::<PathIdError>() || e.is::<PathIdFormError>())
+}
+
 /// `template` with each `{param}` replaced by the matching id, percent-encoded
 /// as one segment. `Err(PathIdError)` when a numeric position gets a non-digit
 /// or zero value; any other `Err` is a caller bug (a template no spec has, or

@@ -13,13 +13,14 @@ use crate::cli::{
     IdentityBodyArgs, IdentityGetArgs, IdentityListArgs, IdentityRef, InfrastructureIdentityAction,
     VersionControlIdentityAction,
 };
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::output::{Table, print_value, print_value_as};
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -204,8 +205,7 @@ async fn handle(kind: Kind, verb: Verb<'_>, client: &DrataClient, config: &Confi
         Verb::List(args) => {
             let path = list_path(kind, args)?;
             debug!(path, noun = kind.noun(), "identity list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, &args.list).await?;
         }
         Verb::Get(args) => {
             let path = get_path(kind, args)?;
@@ -231,13 +231,21 @@ async fn handle(kind: Kind, verb: Verb<'_>, client: &DrataClient, config: &Confi
                     identity_id: identity_id.to_string(),
                 },
             )?;
-            let payload = match (&body.data, action) {
-                (Some(raw), _) => read_data(raw, DataSource::Any)?,
-                (None, Some(action)) => build_run_action_body(&action, body.user_id, body.reason.as_deref())?,
-                (None, None) => bail!("requires --action (or use --data/--example)"),
-            };
-            debug!(path, noun = kind.noun(), "identity run-action");
             client.require_writes("POST", &path)?;
+            let flags = match action {
+                Some(action) => build_run_action_body(&action, body.user_id, body.reason.as_deref())?,
+                None if body.user_id.is_some() || body.reason.is_some() => {
+                    bail!("--user-id and --reason need --action")
+                }
+                None => json!({}),
+            };
+            let payload = data::merge(
+                body.data.as_deref(),
+                DataSource::Any,
+                Flags::from(flags.as_object().cloned().unwrap_or_default()),
+            )?;
+            data::require(&payload, "action", "--action")?;
+            debug!(path, noun = kind.noun(), "identity run-action");
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }

@@ -1,6 +1,6 @@
 //! clap types for `drata risk search`.
 
-use super::{RiskStatus, RiskTreatmentPlan};
+use super::{ListArgs, RiskSort, RiskStatus, RiskTreatmentPlan};
 use clap::{Args, ValueEnum};
 
 /// Risk kind filter (spec `RiskVersionTypeEnum`).
@@ -94,6 +94,8 @@ pub struct RiskSearchArgs {
     pub expand: Vec<RiskSearchExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// {data, pagination, facets} envelope as JSON (space-separated)
-    #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with = "count")]
     pub facet: Vec<RiskSearchFacet>,
+    #[command(flatten)]
+    pub list: ListArgs<RiskSort>,
 }

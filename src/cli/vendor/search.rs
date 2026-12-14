@@ -1,5 +1,6 @@
 //! clap types for `drata vendor search` (`GET /vendors-search`).
 
+use super::super::{ListArgs, VendorSort};
 use super::{ReviewDeadlineStatus, SecurityReviewDecision, SecurityReviewStatus, VendorCategory};
 use clap::{Args, ValueEnum};
 
@@ -117,6 +118,8 @@ pub struct VendorSearchArgs {
     pub expand: Vec<VendorSearchExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// `{data, pagination, facets}` envelope as JSON (space-separated)
-    #[arg(long, value_enum, num_args = 1..)]
+    #[arg(long, value_enum, num_args = 1.., conflicts_with = "count")]
     pub facet: Vec<VendorSearchFacet>,
+    #[command(flatten)]
+    pub list: ListArgs<VendorSort>,
 }

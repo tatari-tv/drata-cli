@@ -40,17 +40,18 @@
 //! points the user at the `raw` JSON fallback (Q1b).
 
 use crate::cli::{
-    SecurityReviewAction, SecurityReviewDecision, SecurityReviewDocumentType, SecurityReviewStatus, SecurityReviewType,
-    VendorSecurityReviewAction,
+    ListArgs, SecurityReviewAction, SecurityReviewDecision, SecurityReviewDocumentType, SecurityReviewStatus,
+    SecurityReviewType, VendorSecurityReviewAction,
 };
 use crate::client::{ApiError, CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{listed, print_count, print_list};
 use eyre::{Result, bail};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
@@ -176,6 +177,7 @@ pub async fn handle(
             updated_to,
             expand,
             all,
+            list: list_args,
         } => {
             let path = build_list_path(
                 vendor_id,
@@ -188,6 +190,10 @@ pub async fn handle(
                 updated_to.as_deref(),
                 expand,
             )?;
+            let path = listed(path, list_args);
+            if list_args.count {
+                return print_count(client, config, &path).await;
+            }
             list(client, config, &path, *all).await
         }
         VendorSecurityReviewAction::Create {
@@ -256,14 +262,25 @@ pub async fn handle(
             decision,
             note,
             reset_decision,
+            data,
         } => {
-            let body = build_run_action_body(action, decision.as_ref(), note.as_deref(), *reset_decision)?;
+            let flags = match action {
+                Some(action) => build_run_action_body(action, decision.as_ref(), note.as_deref(), *reset_decision)?,
+                None if decision.is_some() || note.is_some() || *reset_decision => {
+                    bail!("--decision, --note and --reset-decision need --action")
+                }
+                None => json!({}),
+            };
+            let flags = Flags::from(flags.as_object().cloned().unwrap_or_default());
+            let body = data::merge(data.as_deref(), DataSource::Any, flags)?;
+            data::require(&body, "action", "--action")?;
             run_action(client, config, confirm, vendor_id, *security_review_id, body).await
         }
         VendorSecurityReviewAction::Questionnaires {
             vendor_id,
             security_review_id,
-        } => questionnaires(client, config, vendor_id, *security_review_id).await,
+            list,
+        } => questionnaires(client, config, vendor_id, *security_review_id, list).await,
         VendorSecurityReviewAction::CreateWithFile {
             vendor_id,
             file,
@@ -364,36 +381,24 @@ async fn create(
     let path = path::build("/vendors/{vendorId}/security-reviews", &[&vendor_id])?;
 
     client.require_writes("POST", &path)?;
+    // The status and type flags translate to the body keys
+    // `securityReviewStatus` / `securityReviewType`.
+    let mut flags = Flags::new();
+    flags
+        .set_opt("securityReviewStatus", status.map(status_str))
+        .set_opt("securityReviewType", review_type.map(type_str))
+        .set_opt("reviewDeadlineAt", review_deadline_at)
+        .set_opt("title", title)
+        .set_opt("note", note)
+        .set_opt("requestedAt", requested_at)
+        .set_opt("requesterUserId", requester_user_id);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "reviewDeadlineAt", "--review-deadline-at")?;
+    data::require(&body, "securityReviewStatus", "--status")?;
+    data::require(&body, "securityReviewType", "--type")?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
-
-    let body: Value = if let Some(raw) = data {
-        read_data(raw, DataSource::Any)?
-    } else {
-        // The trio is required unless --data (or --example) supplies the body.
-        let review_deadline_at = review_deadline_at.ok_or_else(|| {
-            eyre::eyre!("`vendor security-review create` requires --review-deadline-at (or use --data/--example)")
-        })?;
-        let status = status.ok_or_else(|| {
-            eyre::eyre!("`vendor security-review create` requires --status (or use --data/--example)")
-        })?;
-        let review_type = review_type
-            .ok_or_else(|| eyre::eyre!("`vendor security-review create` requires --type (or use --data/--example)"))?;
-        // Required fields with translated body keys (securityReviewStatus / securityReviewType).
-        let mut b = json!({
-            "securityReviewStatus": status_str(status),
-            "securityReviewType": type_str(review_type),
-            "reviewDeadlineAt": review_deadline_at,
-        });
-        set_opt_str(&mut b, "title", title);
-        set_opt_str(&mut b, "note", note);
-        set_opt_str(&mut b, "requestedAt", requested_at);
-        if let Some(id) = requester_user_id {
-            b["requesterUserId"] = json!(id);
-        }
-        b
-    };
 
     let result = client.post(&path, body).await?;
     print_value(&result, &config.output_format);
@@ -452,15 +457,10 @@ async fn update(
     )?;
 
     client.require_writes("PUT", &path)?;
+    let body = build_update_body(title, soc_form, updated_at, data)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-
-    let body: Value = if let Some(raw) = data {
-        read_data(raw, DataSource::Any)?
-    } else {
-        build_update_body(title, soc_form, updated_at)?
-    };
 
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
@@ -484,16 +484,20 @@ async fn actions(client: &DrataClient, config: &Config, vendor_id: &str, securit
 /// create's fields. `socForm` is a nested object
 /// (`SocReviewFormSaveRequestPublicV2Dto`), so `--soc-form` is parsed as JSON
 /// rather than sent as a bare string. Pure.
-fn build_update_body(title: Option<&str>, soc_form: Option<&str>, updated_at: Option<&str>) -> Result<Value> {
-    let mut b = json!({});
-    set_opt_str(&mut b, "title", title);
+fn build_update_body(
+    title: Option<&str>,
+    soc_form: Option<&str>,
+    updated_at: Option<&str>,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("title", title).set_opt("updatedAt", updated_at);
     if let Some(sf) = soc_form {
         let parsed: Value =
             serde_json::from_str(sf).map_err(|e| eyre::eyre!("--soc-form must be a JSON object: {}", e))?;
-        b["socForm"] = parsed;
+        flags.set("socForm", parsed);
     }
-    set_opt_str(&mut b, "updatedAt", updated_at);
-    Ok(b)
+    data::merge(data, DataSource::Any, flags)
 }
 
 /// Build the `run-action` body. The spec accepts `decision` and `note` only
@@ -554,20 +558,20 @@ async fn run_action(
     Ok(())
 }
 
-async fn questionnaires(client: &DrataClient, config: &Config, vendor_id: &str, security_review_id: u64) -> Result<()> {
+async fn questionnaires(
+    client: &DrataClient,
+    config: &Config,
+    vendor_id: &str,
+    security_review_id: u64,
+    list: &ListArgs,
+) -> Result<()> {
     debug!(vendor_id, security_review_id, "security_review questionnaires");
     let path = path::build(
         "/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires",
         &[&vendor_id, &security_review_id],
     )?;
-    let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-    let count = items.len();
-    let result = json!({ "data": items });
-    print_value(&result, &config.output_format);
-    debug!(
-        vendor_id,
-        security_review_id, count, "security_review questionnaires complete"
-    );
+    print_list(client, config, &path, list).await?;
+    debug!(vendor_id, security_review_id, "security_review questionnaires complete");
     Ok(())
 }
 

@@ -11,6 +11,7 @@ use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
 use crate::query::QueryPath;
+use crate::resources::list::print_count;
 use eyre::Result;
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
@@ -37,9 +38,18 @@ pub async fn fetch(client: &DrataClient, query: QueryPath, facets: &[String]) ->
 }
 
 /// Run a search and print it: rows in the configured format, or (with facets)
-/// the whole envelope as JSON.
+/// the whole envelope as JSON. `count` prints only the total (`--count`).
 #[instrument(skip(client, config, query))]
-pub async fn run(client: &DrataClient, config: &Config, query: QueryPath, facets: &[String]) -> Result<()> {
+pub async fn run(
+    client: &DrataClient,
+    config: &Config,
+    query: QueryPath,
+    facets: &[String],
+    count: bool,
+) -> Result<()> {
+    if count {
+        return print_count(client, config, &query.finish()).await;
+    }
     let value = fetch(client, query, facets).await?;
     let format = if facets.is_empty() { &config.output_format } else { &OutputFormat::Json };
     print_value(&value, format);

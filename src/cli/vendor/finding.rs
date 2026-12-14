@@ -2,6 +2,7 @@
 //! (all beta). Notes and observations share one shape and one implementation,
 //! so each verb carries the same flags under a different name.
 
+use super::super::ListArgs;
 use super::Severity;
 use clap::{Subcommand, ValueEnum};
 
@@ -38,6 +39,8 @@ pub enum SecurityReviewNoteAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, value_enum, num_args = 1..)]
         expand: Vec<FindingExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get one note (beta)
     Get {
@@ -68,7 +71,7 @@ pub enum SecurityReviewNoteAction {
         /// Relate the note to this assessment of the review
         #[arg(long)]
         assessment_id: Option<u64>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -95,7 +98,7 @@ pub enum SecurityReviewNoteAction {
         /// Clear the source (sends null)
         #[arg(long)]
         clear_source: bool,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -127,6 +130,8 @@ pub enum SecurityReviewObservationAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, value_enum, num_args = 1..)]
         expand: Vec<FindingExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get one observation (beta)
     Get {
@@ -157,7 +162,7 @@ pub enum SecurityReviewObservationAction {
         /// Relate the observation to this assessment of the review
         #[arg(long)]
         assessment_id: Option<u64>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -184,7 +189,7 @@ pub enum SecurityReviewObservationAction {
         /// Clear the source (sends null)
         #[arg(long)]
         clear_source: bool,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -219,6 +224,8 @@ pub enum SecurityReviewAssessmentAction {
         /// Severities to match (space-separated)
         #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
         severity: Vec<Severity>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get one assessment with its sources and requirements (beta)
     Get {

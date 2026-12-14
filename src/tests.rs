@@ -28,6 +28,7 @@ fn is_auth_command_detects_onboarding() {
     })));
     assert!(!is_auth_command(&cli_with(Commands::Vendor {
         action: VendorAction::List {
+            list: Default::default(),
             patterns: vec![],
             all: false,
             expand: vec![],
@@ -47,6 +48,7 @@ fn is_auth_command_detects_onboarding() {
 fn example_if_requested_for_vendor_create() {
     let cli = cli_with(Commands::Vendor {
         action: VendorAction::Create {
+            data: None,
             name: None,
             category: None,
             risk: None,
@@ -63,6 +65,7 @@ fn example_if_requested_for_vendor_create() {
 fn example_if_requested_none_for_list() {
     let cli = cli_with(Commands::Vendor {
         action: VendorAction::List {
+            list: Default::default(),
             patterns: vec![],
             all: false,
             expand: vec![],

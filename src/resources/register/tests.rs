@@ -3,7 +3,9 @@ use super::*;
 
 #[test]
 fn example_not_requested_for_list() {
-    let action = RegisterAction::List;
+    let action = RegisterAction::List {
+        list: Default::default(),
+    };
     assert!(example_if_requested(&action).is_none());
 }
 
@@ -18,6 +20,7 @@ fn example_not_requested_for_get() {
 #[test]
 fn example_requested_for_create_with_example_flag() {
     let action = RegisterAction::Create {
+        data: None,
         name: None,
         description: None,
         owner_ids: None,
@@ -33,6 +36,7 @@ fn example_requested_for_create_with_example_flag() {
 #[test]
 fn example_not_requested_when_example_false() {
     let action = RegisterAction::Create {
+        data: None,
         name: Some("test".to_string()),
         description: None,
         owner_ids: None,

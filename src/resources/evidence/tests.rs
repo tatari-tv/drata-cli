@@ -1,10 +1,12 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use crate::cli::{EvidenceAction, RenewalScheduleType};
+use serde_json::json;
 
 #[test]
 fn example_only_for_create_with_flag() {
     let create_example = EvidenceAction::Create {
+        data: None,
         workspace_id: Some("w1".to_string()),
         name: None,
         description: None,
@@ -18,6 +20,7 @@ fn example_only_for_create_with_flag() {
     assert!(example_if_requested(&create_example).is_some());
 
     let create_no_example = EvidenceAction::Create {
+        data: None,
         workspace_id: Some("w1".to_string()),
         name: Some("e".to_string()),
         description: None,
@@ -31,6 +34,7 @@ fn example_only_for_create_with_flag() {
     assert!(example_if_requested(&create_no_example).is_none());
 
     let list = EvidenceAction::List {
+        list: Default::default(),
         workspace_id: "w1".to_string(),
         all: false,
         expand: vec![],
@@ -44,15 +48,6 @@ fn renewal_schedule_type_str_roundtrips() {
     assert_eq!(renewal_schedule_type_str(&RenewalScheduleType::OneYear), "ONE_YEAR");
     assert_eq!(renewal_schedule_type_str(&RenewalScheduleType::None), "NONE");
     assert_eq!(renewal_schedule_type_str(&RenewalScheduleType::Custom), "CUSTOM");
-}
-
-#[test]
-fn set_opt_inserts_only_present_values() {
-    let mut body = json!({});
-    set_opt(&mut body, "name", Some("Ev"));
-    set_opt(&mut body, "description", None);
-    assert_eq!(body["name"], json!("Ev"));
-    assert!(body.get("description").is_none());
 }
 
 fn parse(args: &[&str]) -> Result<crate::cli::Cli, clap::Error> {
@@ -138,7 +133,7 @@ fn evidence_create_body_carries_file_key_source() {
         filed_at: Some("2026-11-01"),
         owner_id: Some(7),
     };
-    let body = build_create_body("n", &fields, Some("acct/evidence-library/1/x/f.txt"));
+    let body = build_create_body(Some("n"), &fields, Some("acct/evidence-library/1/x/f.txt"), None).unwrap();
     assert_eq!(
         body,
         json!({

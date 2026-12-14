@@ -7,17 +7,18 @@
 //!
 //! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation.
 
-use crate::cli::{AssetAction, AssetClassType, AssetType};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::cli::{AssetAction, AssetClassType, AssetType, ListArgs};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
 use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
+use crate::resources::list::{Output, print_list_as};
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::{Value, json};
-use std::io;
+use serde_json::Value;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &AssetAction) -> Option<Result<String>> {
@@ -34,7 +35,12 @@ fn example_skeleton(method: &str, path: &str) -> Result<String> {
 
 pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        AssetAction::List { all, limit, expand } => list(client, config, *all, *limit, expand).await,
+        AssetAction::List {
+            all,
+            limit,
+            expand,
+            list: list_args,
+        } => list(client, config, *all, *limit, expand, list_args).await,
         AssetAction::Get { asset_id, expand } => get(client, config, asset_id, expand).await,
         AssetAction::Create {
             name,
@@ -43,20 +49,21 @@ pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config,
             asset_class_types,
             owner_id,
             notes,
+            data,
             example: _,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                name.as_deref(),
-                description.as_deref(),
-                asset_type.as_ref(),
-                asset_class_types,
-                *owner_id,
-                notes.as_deref(),
-            )
-            .await
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("description", description.as_deref())
+                .set_opt("assetType", asset_type.as_ref().map(asset_type_str))
+                .set_opt("ownerId", *owner_id)
+                .set_opt("notes", notes.as_deref());
+            if !asset_class_types.is_empty() {
+                let class_types: Vec<&str> = asset_class_types.iter().map(asset_class_type_str).collect();
+                flags.set("assetClassTypes", class_types);
+            }
+            create(client, config, confirm, flags, data.as_deref()).await
         }
         AssetAction::Update {
             asset_id,
@@ -64,18 +71,15 @@ pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config,
             description,
             asset_type,
             notes,
+            data,
         } => {
-            update(
-                client,
-                config,
-                confirm,
-                asset_id,
-                name.as_deref(),
-                description.as_deref(),
-                asset_type.as_ref(),
-                notes.as_deref(),
-            )
-            .await
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("description", description.as_deref())
+                .set_opt("notes", notes.as_deref())
+                .set_opt("assetType", asset_type.as_ref().map(asset_type_str));
+            update(client, config, confirm, asset_id, flags, data.as_deref()).await
         }
         AssetAction::Remove { asset_id } => remove(client, config, confirm, asset_id).await,
     }
@@ -86,21 +90,20 @@ pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config,
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, all: bool, limit: Option<u64>, expand: &[String]) -> Result<()> {
+async fn list(
+    client: &DrataClient,
+    config: &Config,
+    all: bool,
+    limit: Option<u64>,
+    expand: &[String],
+    list: &ListArgs,
+) -> Result<()> {
     debug!(all, ?limit, expand_len = expand.len(), "asset list");
-    let limit = limit.map(|n| n as usize);
-    let base = append_expand("/assets", expand);
-    if all {
-        let mut stdout = io::stdout();
-        client
-            .stream_all_limited(&base, CURSOR_SIZE_MAX, limit, &mut stdout)
-            .await?;
-    } else {
-        let items = client.get_all_limited(&base, CURSOR_SIZE_MAX, limit).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
+    let output = Output {
+        all,
+        limit: limit.map(|n| n as usize),
+    };
+    print_list_as(client, config, &append_expand("/assets", expand), list, output).await
 }
 
 #[instrument(skip(client, config))]
@@ -112,74 +115,56 @@ async fn get(client: &DrataClient, config: &Config, asset_id: &str, expand: &[St
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
-    name: Option<&str>,
-    description: Option<&str>,
-    asset_type: Option<&AssetType>,
-    asset_class_types: &[AssetClassType],
-    owner_id: Option<u64>,
-    notes: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     client.require_writes("POST", "/assets")?;
     debug!("asset create");
     // Spec requires name, description, assetType, assetClassTypes, ownerId.
-    let name = name.ok_or_else(|| eyre::eyre!("`drata asset create` requires --name (or use --example)"))?;
-    let description =
-        description.ok_or_else(|| eyre::eyre!("`drata asset create` requires --description (or use --example)"))?;
-    let asset_type =
-        asset_type.ok_or_else(|| eyre::eyre!("`drata asset create` requires --asset-type (or use --example)"))?;
-    let owner_id =
-        owner_id.ok_or_else(|| eyre::eyre!("`drata asset create` requires --owner-id (or use --example)"))?;
-    if asset_class_types.is_empty() {
-        bail!("`drata asset create` requires at least one --asset-class-types (or use --example)");
+    let body = data::merge(data, DataSource::Any, flags)?;
+    for (key, flag) in [
+        ("name", "--name"),
+        ("description", "--description"),
+        ("assetType", "--asset-type"),
+        ("ownerId", "--owner-id"),
+    ] {
+        data::require(&body, key, flag)?;
     }
-    let class_types: Vec<&str> = asset_class_types.iter().map(asset_class_type_str).collect();
-
+    if body
+        .get("assetClassTypes")
+        .and_then(Value::as_array)
+        .is_none_or(Vec::is_empty)
+    {
+        bail!("`drata asset create` requires at least one --asset-class-types (or `assetClassTypes` in --data)");
+    }
     if !confirm("POST", "/assets")? {
         bail!("aborted");
     }
-    let mut body = json!({
-        "name": name,
-        "description": description,
-        "assetType": asset_type_str(asset_type),
-        "assetClassTypes": class_types,
-        "ownerId": owner_id,
-    });
-    set_opt(&mut body, "notes", notes);
     let result = client.post("/assets", body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     asset_id: &str,
-    name: Option<&str>,
-    description: Option<&str>,
-    asset_type: Option<&AssetType>,
-    notes: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(asset_id, "asset update");
     let path = path::build("/assets/{assetId}", &[&asset_id])?;
     client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
-    }
-    let mut body = json!({});
-    set_opt(&mut body, "name", name);
-    set_opt(&mut body, "description", description);
-    set_opt(&mut body, "notes", notes);
-    if let Some(at) = asset_type {
-        body["assetType"] = json!(asset_type_str(at));
     }
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
@@ -202,12 +187,6 @@ async fn remove(client: &DrataClient, config: &Config, confirm: &ConfirmFn, asse
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
-}
 
 fn asset_type_str(at: &AssetType) -> &'static str {
     match at {

@@ -4,6 +4,7 @@
 use crate::cli::{ComplianceCheckStatus, PersonnelSearchArgs};
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::push_order;
 use eyre::{Result, bail};
 
 /// The spec's `maxLength` on `q`, `firstName` and `lastName`.
@@ -58,6 +59,7 @@ pub fn build_search(args: &PersonnelSearchArgs) -> Result<(QueryPath, Vec<String
         }
     }
     q.push_each("expand[]", args.expand.iter().map(wire_name));
+    push_order(&mut q, &args.list.order);
     let facets = args.facet.iter().map(wire_name).collect();
     Ok((q, facets))
 }

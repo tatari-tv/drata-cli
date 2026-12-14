@@ -18,15 +18,14 @@ use crate::cli::{
     VendorCriteriaCreationAction, VendorQuestionnaireTemplateAction, VendorRisk, VendorRiskLevelAction,
     VendorSecurityReviewsAction,
 };
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
-use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use crate::resources::vendor::security::{decision_str, status_str, type_str};
 use eyre::Result;
-use serde_json::json;
-use tracing::{debug, instrument};
+use tracing::instrument;
 
 /// `GET /vendor-criteria` path. Pure.
 #[allow(clippy::too_many_arguments)]
@@ -113,13 +112,6 @@ pub fn build_security_reviews_path(
     q.finish()
 }
 
-async fn print_all(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
-    debug!(path, "vendor reference list");
-    let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
-    print_value(&json!({ "data": items }), &config.output_format);
-    Ok(())
-}
-
 #[instrument(skip_all)]
 pub async fn criteria(action: &VendorCriteriaAction, client: &DrataClient, config: &Config) -> Result<()> {
     let VendorCriteriaAction::List {
@@ -132,6 +124,7 @@ pub async fn criteria(action: &VendorCriteriaAction, client: &DrataClient, confi
         criterion_type,
         severity,
         expand,
+        list,
     } = action;
     let path = build_criteria_path(
         name.as_deref(),
@@ -144,7 +137,7 @@ pub async fn criteria(action: &VendorCriteriaAction, client: &DrataClient, confi
         severity,
         expand,
     );
-    print_all(client, config, &path).await
+    print_list(client, config, &path, list).await
 }
 
 #[instrument(skip_all)]
@@ -153,30 +146,44 @@ pub async fn criteria_creation(
     client: &DrataClient,
     config: &Config,
 ) -> Result<()> {
-    let VendorCriteriaCreationAction::List { workspace_id, status } = action;
-    print_all(client, config, &build_criteria_creation_path(workspace_id, status)?).await
+    let VendorCriteriaCreationAction::List {
+        workspace_id,
+        status,
+        list,
+    } = action;
+    print_list(
+        client,
+        config,
+        &build_criteria_creation_path(workspace_id, status)?,
+        list,
+    )
+    .await
 }
 
 #[instrument(skip_all)]
 pub async fn template(action: &VendorQuestionnaireTemplateAction, client: &DrataClient, config: &Config) -> Result<()> {
-    let path = match action {
+    let (path, list) = match action {
         VendorQuestionnaireTemplateAction::List {
             title,
             status,
             risk_level,
             category,
-        } => build_template_path(title.as_deref(), status.as_ref(), risk_level, category),
-        VendorQuestionnaireTemplateAction::Questions { questionnaire_id } => {
-            build_template_questions_path(questionnaire_id)?
+            list,
+        } => (
+            build_template_path(title.as_deref(), status.as_ref(), risk_level, category),
+            list,
+        ),
+        VendorQuestionnaireTemplateAction::Questions { questionnaire_id, list } => {
+            (build_template_questions_path(questionnaire_id)?, list)
         }
     };
-    print_all(client, config, &path).await
+    print_list(client, config, &path, list).await
 }
 
 #[instrument(skip_all)]
 pub async fn risk_level(action: &VendorRiskLevelAction, client: &DrataClient, config: &Config) -> Result<()> {
-    let VendorRiskLevelAction::List = action;
-    print_all(client, config, "/vendor-risk-levels").await
+    let VendorRiskLevelAction::List { list } = action;
+    print_list(client, config, "/vendor-risk-levels", list).await
 }
 
 #[instrument(skip_all)]
@@ -195,6 +202,7 @@ pub async fn security_reviews(
         updated_to,
         vendor_id,
         expand,
+        list,
     } = action;
     let path = build_security_reviews_path(
         status,
@@ -207,7 +215,7 @@ pub async fn security_reviews(
         vendor_id,
         expand,
     );
-    print_all(client, config, &path).await
+    print_list(client, config, &path, list).await
 }
 
 #[cfg(test)]

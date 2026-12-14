@@ -11,14 +11,13 @@ pub mod connection;
 pub mod field;
 
 use crate::cli::{CustomConnectionAction, CustomFieldAction};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::resources::list::print_sorted;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::json;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &CustomFieldAction) -> Option<Result<String>> {
@@ -40,11 +39,14 @@ pub async fn handle_field(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        CustomFieldAction::List { entity_type, hidden } => {
+        CustomFieldAction::List {
+            entity_type,
+            hidden,
+            order,
+        } => {
             let path = field::list_path(entity_type.as_ref(), *hidden);
             debug!(path, "custom-field list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_sorted(client, config, &path, order).await?;
         }
         CustomFieldAction::Get { custom_field_id } => {
             let path = field::get_path(custom_field_id)?;
@@ -62,17 +64,15 @@ pub async fn handle_field(
             example: _,
         } => {
             client.require_writes("POST", field::COLLECTION)?;
-            let body = match data {
-                Some(raw) => read_data(raw, DataSource::Any)?,
-                None => field::build_create_body(
-                    name.as_deref(),
-                    description.as_deref(),
-                    field_type.as_ref(),
-                    *hidden,
-                    *required,
-                    option,
-                )?,
+            let flags = field::CreateFlags {
+                name: name.as_deref(),
+                description: description.as_deref(),
+                field_type: field_type.as_ref(),
+                hidden: *hidden,
+                required: *required,
+                options: option,
             };
+            let body = field::build_create_body(&flags, data.as_deref())?;
             debug!("custom-field create");
             if !confirm("POST", field::COLLECTION)? {
                 bail!("aborted");

@@ -4,18 +4,20 @@
 //! package is a short-lived signed URL in a JSON body, printed and never
 //! downloaded.
 
-use super::{body_or_data, example, require};
+use super::{example, merged, require};
 use crate::cli::{
     AccessReviewActionKind, AccessReviewPeriodAction, AccessReviewPeriodAppAction, AccessReviewPeriodStatus,
     PeriodAppRef, ReviewedApplication,
 };
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
+use crate::data;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use eyre::{Result, bail, eyre};
+use crate::resources::list::print_list;
+use eyre::{Result, bail};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
 use tracing::{debug, instrument};
@@ -68,47 +70,83 @@ pub fn list_path(status: Option<&AccessReviewPeriodStatus>) -> String {
 
 /// The `create` body: the dates and one entry per `--application`, each with
 /// its reviewers. An application given twice is rejected: it would be scoped
-/// in twice with competing reviewers. Pure.
+/// in twice with competing reviewers. `--data` is the starting body; the
+/// dates and applications are required in the merged body.
 pub fn build_create_body(
-    starting_date: &str,
-    ending_date: &str,
+    starting_date: Option<&str>,
+    ending_date: Option<&str>,
     applications: &[ReviewedApplication],
+    data: Option<&str>,
 ) -> Result<Value> {
     let mut seen = HashSet::new();
     if let Some(dup) = applications.iter().find(|a| !seen.insert(a.application_id)) {
         bail!("application {} is given twice in --application", dup.application_id);
     }
-    let applications: Vec<Value> = applications
-        .iter()
-        .map(|a| json!({ "applicationId": a.application_id, "reviewersIds": a.reviewer_ids }))
-        .collect();
-    Ok(json!({
-        "startingDate": starting_date,
-        "endingDate": ending_date,
-        "applications": applications,
-    }))
+    let mut built = Map::new();
+    if let Some(start) = starting_date {
+        built.insert("startingDate".to_string(), json!(start));
+    }
+    if let Some(end) = ending_date {
+        built.insert("endingDate".to_string(), json!(end));
+    }
+    if !applications.is_empty() {
+        let applications: Vec<Value> = applications
+            .iter()
+            .map(|a| json!({ "applicationId": a.application_id, "reviewersIds": a.reviewer_ids }))
+            .collect();
+        built.insert("applications".to_string(), json!(applications));
+    }
+    let body = merged(data, Value::Object(built))?;
+    data::require(&body, "startingDate", "--starting-date")?;
+    data::require(&body, "endingDate", "--ending-date")?;
+    data::require(&body, "applications", "--application")?;
+    Ok(body)
 }
 
-/// The period `run-action` body (`POST .../{p}/actions`). Pure.
-pub fn build_action_body(action: &AccessReviewActionKind) -> Value {
-    json!({ "action": wire_name(action) })
+/// The period `run-action` body (`POST .../{p}/actions`): `--data` merged with
+/// `--action`, which is required in the merged body.
+pub fn build_action_body(action: Option<&AccessReviewActionKind>, data: Option<&str>) -> Result<Value> {
+    let built = match action {
+        Some(action) => json!({ "action": wire_name(action) }),
+        None => json!({}),
+    };
+    let body = merged(data, built)?;
+    data::require(&body, "action", "--action")?;
+    Ok(body)
 }
 
 /// The application `run-action` body (`POST .../applications/{r}/actions`):
-/// `markUnreviewedUsersOutOfScope` is sent only when the flag is set; leaving
-/// it out is the spec's "reject with 409 while unreviewed users remain". Pure.
-pub fn build_app_action_body(action: &AccessReviewActionKind, mark_unreviewed_out_of_scope: bool) -> Value {
-    let mut body = Map::new();
-    body.insert("action".to_string(), json!(wire_name(action)));
-    if mark_unreviewed_out_of_scope {
-        body.insert("markUnreviewedUsersOutOfScope".to_string(), json!(true));
+/// `--data` merged with the given flags. `markUnreviewedUsersOutOfScope` is
+/// sent only when the flag is set (or `--data` has it); leaving it out is the
+/// spec's "reject with 409 while unreviewed users remain".
+pub fn build_app_action_body(
+    action: Option<&AccessReviewActionKind>,
+    mark_unreviewed_out_of_scope: bool,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut built = Map::new();
+    if let Some(action) = action {
+        built.insert("action".to_string(), json!(wire_name(action)));
     }
-    Value::Object(body)
+    if mark_unreviewed_out_of_scope {
+        built.insert("markUnreviewedUsersOutOfScope".to_string(), json!(true));
+    }
+    let body = merged(data, Value::Object(built))?;
+    data::require(&body, "action", "--action")?;
+    Ok(body)
 }
 
-/// The application `update` body: the reviewers that replace the current ones. Pure.
-pub fn build_app_update_body(reviewer_ids: &[u64]) -> Value {
-    json!({ "reviewersIds": reviewer_ids })
+/// The application `update` body: `--data` merged with the reviewers that
+/// replace the current ones, which are required in the merged body.
+pub fn build_app_update_body(reviewer_ids: &[u64], data: Option<&str>) -> Result<Value> {
+    let built = if reviewer_ids.is_empty() {
+        json!({})
+    } else {
+        json!({ "reviewersIds": reviewer_ids })
+    };
+    let body = merged(data, built)?;
+    data::require(&body, "reviewersIds", "--reviewer-id")?;
+    Ok(body)
 }
 
 /// What the confirm prompt says for `create`. Pure.
@@ -150,10 +188,6 @@ fn period_app_ref(period_id: Option<u64>, review_app_id: Option<u64>, verb: &str
     })
 }
 
-fn required_action<'a>(action: Option<&'a AccessReviewActionKind>, verb: &str) -> Result<&'a AccessReviewActionKind> {
-    action.ok_or_else(|| eyre!("`access-review {verb}` requires --action (or --data/--example)"))
-}
-
 #[instrument(skip_all)]
 pub async fn handle(
     action: &AccessReviewPeriodAction,
@@ -162,11 +196,10 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        AccessReviewPeriodAction::List { status } => {
+        AccessReviewPeriodAction::List { status, list } => {
             let path = list_path(status.as_ref());
             debug!(path, "access-review period list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
         AccessReviewPeriodAction::Get { period_id } => {
             let path = item_path(*period_id)?;
@@ -181,12 +214,12 @@ pub async fn handle(
             example: _,
         } => {
             client.require_writes("POST", COLLECTION)?;
-            let body = body_or_data(data.as_deref(), || {
-                let (Some(start), Some(end)) = (starting_date.as_deref(), ending_date.as_deref()) else {
-                    bail!("`access-review period create` requires --starting-date and --ending-date (or --data)");
-                };
-                build_create_body(start, end, applications)
-            })?;
+            let body = build_create_body(
+                starting_date.as_deref(),
+                ending_date.as_deref(),
+                applications,
+                data.as_deref(),
+            )?;
             debug!(path = COLLECTION, "access-review period create");
             if !confirm("POST", &create_prompt())? {
                 bail!("aborted");
@@ -200,14 +233,9 @@ pub async fn handle(
             example: _,
         } => {
             let path = actions_path(require(target.period_id, "<period_id>", "period run-action")?)?;
-            let body = body_or_data(data.as_deref(), || {
-                Ok(build_action_body(required_action(
-                    action.as_ref(),
-                    "period run-action",
-                )?))
-            })?;
             debug!(path, "access-review period run-action");
             client.require_writes("POST", &path)?;
+            let body = build_action_body(action.as_ref(), data.as_deref())?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -243,9 +271,9 @@ async fn handle_app(
         } => {
             let target = period_app_ref(target.period_id, target.review_app_id, "period app update")?;
             let path = app_path(&target)?;
-            let body = body_or_data(data.as_deref(), || Ok(build_app_update_body(reviewer_ids)))?;
             debug!(path, "access-review period app update");
             client.require_writes("PUT", &path)?;
+            let body = build_app_update_body(reviewer_ids, data.as_deref())?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
@@ -260,22 +288,18 @@ async fn handle_app(
         } => {
             let target = period_app_ref(target.period_id, target.review_app_id, "period app run-action")?;
             let path = app_actions_path(&target)?;
-            let body = body_or_data(data.as_deref(), || {
-                let action = required_action(action.as_ref(), "period app run-action")?;
-                Ok(build_app_action_body(action, *mark_unreviewed_out_of_scope))
-            })?;
             debug!(path, "access-review period app run-action");
             client.require_writes("POST", &path)?;
+            let body = build_app_action_body(action.as_ref(), *mark_unreviewed_out_of_scope, data.as_deref())?;
             if !confirm("POST", &app_action_prompt(&path, &body))? {
                 bail!("aborted");
             }
             print_value(&client.post(&path, body).await?, &config.output_format);
         }
-        AccessReviewPeriodAppAction::Users(target) => {
+        AccessReviewPeriodAppAction::Users { target, list } => {
             let path = app_users_path(target)?;
             debug!(path, "access-review period app users");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
     }
     Ok(())

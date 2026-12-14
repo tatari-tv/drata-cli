@@ -84,3 +84,59 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - Should Phase 2 fold the remaining suffix-joining builders (`ticket.rs`, `finding::build_item_path`, `verify.rs`) into `path::build` templates, so the "one path builder" statement holds literally? Each already encodes or types its ids
+
+## Orchestrator decisions after Phase 1
+
+### Design decisions
+- Phase 1 open question (suffix-joining builders outside `path::build`: `src/resources/ticket.rs`, `finding::build_item_path`, `src/verify.rs`): Phase 2 moves them onto `path::build` templates. The doc's Architecture says `path::build` is "the one path builder", so leaving three exceptions would contradict it.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- Move now vs. leave because they already encode: move, so the one-builder rule holds by construction and a later edit cannot reintroduce raw interpolation there.
+
+### Open questions
+- None.
+
+## Phase 2: Shared CLI args and the conformance harness
+
+### Design decisions
+- Shared list flags: `src/cli/list.rs`. `SortArgs<S>` carries `--sort` and `--sort-dir`; `ListArgs<S>` flattens it and adds `--count`, so `--count` exists only on lists whose op declares `includeTotalCount`. `S` is the op's own spec sort enum: `SortTypeLimited` (default), `CreatedAtSort` (events, compliance-check exclusions), `PersonnelSort`, `RiskSort`, `VendorSort`; `SortDirection` is `ASC|DESC`. Every curated cursor list takes one of them, the three search verbs included; `--all`, `--limit` and `--facet` conflict with `--count` in clap
+- List running: `src/resources/list.rs`. `push_order | ordered | listed` append the sort params; `count_path` + `total_of` + `print_count` make `--count` one request (`size=1&includeTotalCount=true`) and fail closed when the page has no numeric `pagination.totalCount`; `print_list_as | print_sorted_as` (with `Output { all, limit }`) replace the per-handler buffered/streamed drains
+- `--data` merge: `src/data.rs` `Flags` (only given flags: `set_opt` skips `None`, `set_if` skips `false`) and `merge | merge_value`: start from `--data` (object; none is `{}`), every given flag overwrites its key, an explicit `null` survives, a non-object `--data` is taken whole only when no flag was given (the top-level-array rule). `require` / `require_any` validate the merged body. Every handler builds its body this way and validates, prompts and confirms on the merged body (`personnel group replace` prompt, `dcf-suggestion accept` prompt, `access-review period app run-action` prompt all read it)
+- Clap defaults that fed a body are gone so they cannot overwrite `--data`: `control create` `--external-evidence-metadata` / `--base64-files` default to `"[]"` after the merge (`control::build_create_body`), `custom-field create` `isHidden` / `isRequired` default to `false` after the merge (`custom::field::build_create_body`)
+- `--data` added to every JSON-body command that lacked it (vendor create/update, `security-review run-action`, the six agent action verbs via `ReviewActionArgs`, `questionnaire send`, `ticket link`, risk/control/framework/asset/register/policy/evidence-library create and update, personnel update, `personnel group add | replace`, `monitor update`, both exclusion `remove`s, `compliance-check-exclusion remove`, `upload-url create`, `device upload`, `policy version replace-file`); every existing `--data` that excluded the flags now merges with them
+- Dual-transport ops (`device upload`, `policy create`, `policy version create | replace-file`, `evidence create | update`): `--file` sends multipart and conflicts with `--data`; `--data` is the JSON transport
+- New `--clear-*` flags for the in-domain nullable fields: `evidence-item create | update` `--clear-description | --clear-implementation-guidance | --clear-steps-to-reproduce | --clear-renewal-date | --clear-renewal-schedule-type`, `compliance-check-exclusion create --clear-end-date`
+- One path builder (orchestrator decision after Phase 1): `ticket.rs` now holds a `Parent { kind, ids }` whose `path(suffix)` and `ticket_path(id)` fill full spec templates through `path::build`, so each id is typed by the ticket op itself; `finding::item_path` fills the note/observation item templates; `verify.rs` builds `/vendors/{vendorId}` once with `path::build`
+- `path::PathIdFormError` (`src/path.rs`) plus `path::is_path_id_error`: a path id in none of its position's forms is a usage error, exit 2 (`connection::check_connection_id` uses it)
+- Conformance harness: `tests/conformance.rs` (the ten tests and `CONFORMANCE_DOMAIN`), `tests/conformance/harness.rs` (domain rows, clap leaf lookup, flag mapping, one shared `MockServer` reset per run), `tests/conformance/spec.rs` (op lookup, `$ref`/`allOf`/`oneOf` resolution, enums, nullable, numeric positions, prefixes, beta/superseded rules), `tests/conformance/renames.rs` (the one rename table)
+- `CONFORMANCE_DOMAIN`: every spec tag with no open Appendix B row after Phases 1-2: Audit Requests, Background Checks, Company, Compliance Check Exclusions, Control Notes, Control Owners, Control Tickets, Custom Connections, Custom Data Records, Evidence, Groups, HRIS User Identities, Monitoring Test Tickets, Policy Languages, Procurement Connection Mappings, Risk Documents, Risk Library, Risk Notes, Risk Tickets, Standard Connections, Tasks, Ticketing Connections, User Documents, User's Assigned Policies, Vendor Agent Reviews, Vendor Criteria, Vendor Questionnaires, Vendor Risk Levels, Vendor Security Review Assessments, Vendor Security Review Notes, Vendor Security Review Observations, Vendor Types. Tags with no curated row yet are inert (the tests iterate command-table rows)
+- Appendix B: `tests/appendix_b.rs` `b1_07` (15 lists), `b2_01` (14), `b3_02` (19), `b4_28` (19) drive every command-table list of the area (a GET that declares `sort` and answers 200 with `pagination`) with `--sort createdAt --sort-dir DESC` and, where the op declares `includeTotalCount`, `--count`. Bite check: with `push_order` made a no-op all four fail; restored, all pass
+- Wire tests for the merge rules: `tests/data.rs` (flags overwrite `--data`, `null` survives, defaults never overwrite, validation and the confirm prompt read the merged body, credential bodies still refuse inline JSON, `--count` is one request and a missing total errors, `--count` conflicts with `--all`/`--limit`/`--facet`, each list offers its op's sort enum)
+- README: the stale "From-file input (--from-file)" section (no such flag exists) is replaced by "Request bodies (--data)" with the merge rules; new "Sorting and counting" section
+
+### Deviations
+- The doc's `ListArgs { --sort, --sort-dir, --count }` is two structs (`SortArgs<S>`, `ListArgs<S>`) generic over the op's sort enum: the spec has five sort enums and three lists with sort but no `includeTotalCount`; one fixed enum would fail `enum_flags_match_spec`. Same effect, correct seam
+- The merge rule's "clap `value_source` = command line" is implemented as `data::Flags` holding only given values (plus removing the two body-feeding clap defaults), not `ArgMatches::value_source`: handlers receive the derived structs, and threading `ArgMatches` through `dispatch` would change every handler. Same effect, correct seam
+- `vendor security-review create-with-file` has no `--data`: its op is JSON in the spec but the CLI sends multipart, and B1-01 (Phase 5) owns its transport and JSON retry. It is the one JSON-body command without `--data` (verified by running the harness over every tag)
+- Behavior changes, tests inverted by name: `evidence_item_artifact_flags_need_filed_at_ids_are_numeric_and_flags_merge_with_data` (`--name` with `--data` now parses), agent `flags_overwrite_data_keys_and_data_fills_the_rest` (was `data_replaces_the_flag_body`), `tests/ticket.rs` `ticket_create_data_is_the_body_and_is_validated` (was `ticket_create_data_is_the_whole_body`: `--data` no longer bypasses validation, an empty `fields` is refused before HTTP), `control_create_evidence_defaults_never_overwrite_data` (was `control_create_evidence_flags_default_to_empty_arrays`), `tests/logging.rs` control case now expects the command span (the evidence check runs before `create`'s span), ticket unit tests rewritten for `Parent` (`control_and_risk_ticket_ids_are_numbers` new: `control ticket ... code:DCF-37` is refused, the ticket ops type `controlId` as a number)
+- `ticket link <TICKET_URL>` and `personnel group add <GROUP_ID>` positionals are optional when `--data` carries `ticketUrl` / `groupId`
+- `connection gitlab get x` exits 2 (was 1): the form check is a `PathIdFormError`
+- `every_path_id_is_encoded` samples a string position with the spec's named prefix (`roleArn:`, `code:`) and accepts a `%`-bearing id being refused as a usage error (exit 2, no request) when the same id without `%` arrives encoded: the connection id check refuses `%` on purpose (a pre-encoded `/` would be encoded twice)
+- Eight unit tests `set_opt_inserts_only_present_values` removed with the per-module `set_opt` helpers they tested; `data::tests::merge_skips_flags_not_given` covers the rule now
+- DCF `DcfSuggestionSort` / `DcfSortDirection` replaced by the shared `SortArgs` (`tests/enums.rs` pin updated)
+- Command-table rows changed so each path id is a distinct argv token (compliance `--target-id 5`, dcf `--request-id 3`, scope replace `--group-id 3 4`, policy version `--owner-id 9`, monitor exclusion `--failure sg-1 7`), and the AWS/GCP/GitLab connection rows use per-provider fixtures (`tests/fixtures/connection-{aws,gcp,gitlab}.json`): `sent_body_keys_are_in_schema` found the shared fixture sending Azure's `applicationSecret` to the other three
+- Span fields: `evidence create | update` and `upload-url create` now skip `data` in `#[instrument]`, so a `--data` body never lands in the log
+
+### Tradeoffs
+- `Flags` builders vs `ArgMatches::value_source`: builders keep handlers on the typed structs and make "only given flags" visible at the call site; the cost is that a future clap default on a body flag would bypass the rule, so body flags carry no clap defaults
+- One shared server reset per run in the harness vs a fresh server per run: same choice as `tests/guard.rs` (wiremock `Drop` blocking seen there)
+- `--file` conflicting with `--data` vs merging `--data` into multipart fields: the two are different transports in the spec; merging JSON into form fields would invent a third
+- `CONFORMANCE_DOMAIN` includes tags with no curated row (literal reading of the doc) vs only curated tags: identical behavior, and the list is the doc's definition verbatim
+
+### Open questions
+- Three single-object GETs declare `cursor`, `sort` and `sortDir` in the spec (`GET /events/{eventId}`, `/workspaces/{workspaceId}/controls/{controlId}`, `/workspaces/{workspaceId}/monitoring-tests/{testId}`). When Phases 3-4 add those tags, `every_query_param_is_sent` will require `--sort` / `--sort-dir` on `event get`, `control get` and `monitor get`. Add the flags as the rule says, or is this spec noise the doc should rule on (the doc forbids exemption lists)?
+- B3-19 names the flag `risk update --clear-vendor`; `nullable_fields_can_be_cleared` requires `--clear-<field>`, i.e. `--clear-vendor-id`. Phase 4 must pick one; the test's rule gives `--clear-vendor-id` unless a rename row is added
+- Running the harness over every tag (informational, not committed) leaves failures only in tags owned by Phases 3-6; none are path-encoding regressions

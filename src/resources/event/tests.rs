@@ -4,6 +4,7 @@ use super::*;
 #[test]
 fn event_actions_are_constructible() {
     let list = EventAction::List {
+        list: Default::default(),
         all: false,
         limit: None,
     };

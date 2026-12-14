@@ -1,6 +1,7 @@
 //! clap types for `drata audit ...`: audits, and under `audit request` the
 //! beta DCF suggestions the spec tags "Audit Requests".
 
+use super::SortArgs;
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Confidence levels a suggestion carries and a list or accept can narrow to
@@ -20,22 +21,6 @@ pub enum DcfConfidenceLevel {
 pub enum DcfSuggestionStatus {
     Pending,
     Accepted,
-}
-
-/// Fields a suggestion list sorts by (spec `SortTypeLimitedEnum`).
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "camelCase")]
-pub enum DcfSuggestionSort {
-    CreatedAt,
-    UpdatedAt,
-}
-
-/// Sort directions (spec `SortDirectionEnum`).
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DcfSortDirection {
-    Asc,
-    Desc,
 }
 
 /// Decisions on one suggestion (spec `AuditRequestDcfSuggestionActionEnum`).
@@ -116,6 +101,8 @@ pub enum AuditAction {
         /// Stream all pages as NDJSON instead of buffering
         #[arg(long)]
         all: bool,
+        #[command(flatten)]
+        order: SortArgs,
     },
     /// Get an audit by ID
     Get {
@@ -150,9 +137,9 @@ pub enum DcfSuggestionAction {
         #[command(flatten)]
         audit: ExampleAuditRef,
         /// Audit request IDs to generate for, 1 to 100 (space-separated)
-        #[arg(long = "request-id", num_args = 1.., conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long = "request-id", num_args = 1.., required_unless_present_any = ["data", "example"])]
         request_ids: Vec<u64>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -164,15 +151,15 @@ pub enum DcfSuggestionAction {
         #[command(flatten)]
         audit: ExampleAuditRef,
         /// Audit request IDs whose pending suggestions to accept, 1 to 500 (space-separated)
-        #[arg(long = "request-id", num_args = 1.., conflicts_with_all = ["all_requests", "data"])]
+        #[arg(long = "request-id", num_args = 1.., conflicts_with = "all_requests")]
         request_ids: Vec<u64>,
         /// Accept on every request in the audit with a matching pending suggestion (up to 500)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         all_requests: bool,
         /// Accept only suggestions at these confidence levels (space-separated; default: every level)
-        #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with = "data")]
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         confidence_level: Vec<DcfConfidenceLevel>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -189,12 +176,8 @@ pub enum DcfSuggestionAction {
         /// Only suggestions at these confidence levels (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         confidence_level: Vec<DcfConfidenceLevel>,
-        /// Field to sort by
-        #[arg(long, value_enum, ignore_case = true)]
-        sort: Option<DcfSuggestionSort>,
-        /// Sort direction
-        #[arg(long, value_enum, ignore_case = true)]
-        sort_dir: Option<DcfSortDirection>,
+        #[command(flatten)]
+        order: SortArgs,
     },
     /// Get one suggestion (beta)
     Get(DcfSuggestionRef),
@@ -203,9 +186,9 @@ pub enum DcfSuggestionAction {
         #[command(flatten)]
         target: ExampleDcfSuggestionRef,
         /// Decision to make (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<DcfSuggestionDecision>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)

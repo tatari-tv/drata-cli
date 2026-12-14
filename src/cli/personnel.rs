@@ -1,6 +1,7 @@
 //! clap types for `drata personnel ...` (records, search, scoped groups) and
 //! `drata group ...` (the account's personnel groups).
 
+use super::{ListArgs, PersonnelSort, SortArgs};
 use clap::{Args, Subcommand, ValueEnum};
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -158,8 +159,10 @@ pub struct PersonnelSearchArgs {
     pub expand: Vec<PersonnelSearchExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// {data, pagination, facets} envelope as JSON (space-separated)
-    #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with = "count")]
     pub facet: Vec<PersonnelSearchFacet>,
+    #[command(flatten)]
+    pub list: ListArgs<PersonnelSort>,
 }
 
 #[derive(Subcommand, Debug)]
@@ -167,11 +170,13 @@ pub enum PersonnelAction {
     /// List all personnel
     List {
         /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
+        #[arg(long, conflicts_with = "count")]
         all: bool,
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, num_args = 1..)]
         expand: Vec<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a personnel record by ID
     Get {
@@ -197,6 +202,9 @@ pub enum PersonnelAction {
         /// Reason if not a human (e.g. SERVICE_ACCOUNT)
         #[arg(long)]
         not_human_reason: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Search personnel (all pages as rows; --facet counts facets on one page)
     Search(Box<PersonnelSearchArgs>),
@@ -213,6 +221,8 @@ pub enum PersonnelGroupAction {
     List {
         /// Workspace ID
         workspace_id: String,
+        #[command(flatten)]
+        order: SortArgs,
     },
     /// Count the personnel the workspace's scoped groups reach, and the tenant total (beta)
     Counts {
@@ -223,19 +233,26 @@ pub enum PersonnelGroupAction {
     Add {
         /// Workspace ID
         workspace_id: String,
-        /// Group ID from `group list`
-        group_id: u64,
+        /// Group ID from `group list` (required unless --data carries `groupId`)
+        #[arg(required_unless_present = "data")]
+        group_id: Option<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Replace a workspace's whole scope with exactly these groups; groups not listed are removed (beta)
     Replace {
         /// Workspace ID
         workspace_id: String,
         /// The groups the scope holds afterwards (space-separated)
-        #[arg(long, num_args = 1.., required_unless_present = "clear", conflicts_with = "clear")]
+        #[arg(long, num_args = 1.., required_unless_present_any = ["clear", "data"], conflicts_with = "clear")]
         group_id: Vec<u64>,
         /// Clear the scope entirely (sends an empty group list)
         #[arg(long)]
         clear: bool,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Remove one personnel group from a workspace's scope (beta)
     Remove {
@@ -253,5 +270,7 @@ pub enum GroupAction {
         /// Case-insensitive name substring (max 191 chars)
         #[arg(long)]
         name: Option<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }

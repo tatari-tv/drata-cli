@@ -23,7 +23,8 @@ fn asset_and_event_list_take_a_limit() {
         Commands::Event {
             action: EventAction::List {
                 all: true,
-                limit: Some(5)
+                limit: Some(5),
+                ..
             }
         }
     ));
@@ -43,7 +44,8 @@ fn list_without_limit_still_fetches_everything() {
         Commands::Event {
             action: EventAction::List {
                 all: false,
-                limit: None
+                limit: None,
+                ..
             }
         }
     ));

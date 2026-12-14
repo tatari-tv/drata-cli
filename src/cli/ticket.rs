@@ -8,6 +8,7 @@
 //! connections, projects, issue types, fields, lists and teams a `ticket
 //! create` names.
 
+use super::ListArgs;
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Where `ticket create` finds the field names and types it takes.
@@ -15,32 +16,32 @@ const FIELD_HELP: &str = "Field names, types and which are required come from \
     `drata ticketing-connection issue-type-fields <CONNECTION_ID> <ISSUE_TYPE_ID>`; \
     the connection, project, list and team ids from the other `ticketing-connection` verbs.";
 
-/// Flags for `ticket create`. `--data` carries the whole body and excludes the
-/// field flags.
+/// Flags for `ticket create`. `--data` is the starting body; each flag given
+/// overwrites its key.
 #[derive(Args, Debug)]
 pub struct TicketCreateArgs {
     /// Connected ticketing-system connection ID (`drata ticketing-connection list`)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub connection_id: Option<u64>,
     /// Project ID in the ticketing system (`drata ticketing-connection projects`)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub project_id: Option<String>,
     /// Issue type ID in the ticketing system (`drata ticketing-connection issue-types`)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub issue_type_id: Option<String>,
     /// List ID in the ticketing system (`drata ticketing-connection lists`)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub list_id: Option<String>,
     /// Team ID in the ticketing system (`drata ticketing-connection teams`)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub team_id: Option<String>,
     /// A ticket field as three values: <field> <type> <value>. Repeatable
-    #[arg(long = "field", num_args = 3, value_names = ["FIELD", "TYPE", "VALUE"], action = clap::ArgAction::Append, conflicts_with = "data")]
+    #[arg(long = "field", num_args = 3, value_names = ["FIELD", "TYPE", "VALUE"], action = clap::ArgAction::Append)]
     pub fields: Vec<String>,
     /// Monitoring tests only: fill the ticket body from the failing test result
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub use_rich_content: bool,
-    /// Full JSON body: inline, @file or - for stdin
+    /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
     #[arg(long)]
     pub data: Option<String>,
     /// Print a JSON skeleton and exit (no API call)
@@ -59,6 +60,8 @@ pub enum ControlTicketAction {
         /// Filter on completion state (true or false)
         #[arg(long)]
         done: Option<bool>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Link an existing ticket to a control by URL
     Link {
@@ -67,8 +70,12 @@ pub enum ControlTicketAction {
         /// Control ID
         control_id: String,
         /// URL of an existing ticket in the connected ticketing system; Drata
-        /// resolves the provider from the URL
-        ticket_url: String,
+        /// resolves the provider from the URL (required unless --data carries `ticketUrl`)
+        #[arg(required_unless_present = "data")]
+        ticket_url: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; the URL, when given, overwrites its `ticketUrl`
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Unlink a ticket from a control
     Unlink {
@@ -104,6 +111,8 @@ pub enum RiskTicketAction {
         /// Filter on completion state (true or false)
         #[arg(long)]
         done: Option<bool>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Link an existing ticket to a risk by URL
     Link {
@@ -112,8 +121,12 @@ pub enum RiskTicketAction {
         /// Risk ID
         risk_id: String,
         /// URL of an existing ticket in the connected ticketing system; Drata
-        /// resolves the provider from the URL
-        ticket_url: String,
+        /// resolves the provider from the URL (required unless --data carries `ticketUrl`)
+        #[arg(required_unless_present = "data")]
+        ticket_url: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; the URL, when given, overwrites its `ticketUrl`
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Unlink a ticket from a risk
     Unlink {
@@ -149,6 +162,8 @@ pub enum MonitorTicketAction {
         /// Filter on completion state (true or false)
         #[arg(long)]
         done: Option<bool>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get one ticket linked to a monitoring test
     Get {
@@ -167,8 +182,12 @@ pub enum MonitorTicketAction {
         /// Test ID
         test_id: String,
         /// URL of an existing ticket in the connected ticketing system; Drata
-        /// resolves the provider from the URL
-        ticket_url: String,
+        /// resolves the provider from the URL (required unless --data carries `ticketUrl`)
+        #[arg(required_unless_present = "data")]
+        ticket_url: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; the URL, when given, overwrites its `ticketUrl`
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Unlink a ticket from a monitoring test
     Unlink {

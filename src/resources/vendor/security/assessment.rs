@@ -7,13 +7,13 @@
 //! | `stats` | GET | `.../assessments-stats` |
 
 use crate::cli::{AssessmentStatus, SecurityReviewAssessmentAction};
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use eyre::Result;
-use serde_json::json;
 use tracing::{debug, instrument};
 
 /// `GET .../assessments` path with its filters: one bracketed key per value,
@@ -60,6 +60,7 @@ pub async fn handle(action: &SecurityReviewAssessmentAction, client: &DrataClien
             criteria_name,
             status,
             severity,
+            list,
         } => {
             let path = build_list_path(
                 vendor_id,
@@ -69,8 +70,7 @@ pub async fn handle(action: &SecurityReviewAssessmentAction, client: &DrataClien
                 severity,
             )?;
             debug!(path, "assessment list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_list(client, config, &path, list).await?;
         }
         SecurityReviewAssessmentAction::Get {
             vendor_id,
