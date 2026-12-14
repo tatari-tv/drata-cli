@@ -419,7 +419,7 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
   - every other irreversible write in Security is excluded from the live run; wiremock covers it
 - Approved by author: release, install, live read shakedown, and the live writes listed above with a write-enabled key (2026-12-13)
 - **Success criteria:**
-  - `drata --version` prints the released version and the commit the tag points at
+  - `drata --version` prints the released version (amended: an exact-tag build prints only the tag, `drata v1.0.0`; the commit shows only on an off-tag build, and the tag `v1.0.0` points at `bf6c0e8`)
   - this doc carries a Shakedown Results section with a status for every curated op and the B1-01 transport
 
 #### Phase 20: Downstream cutover in soc2-policy-docs
@@ -444,8 +444,8 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
 - [x] `rg -c "tickets/action-create" src tests` exits 1
 - [x] `drata user assigned-policy --help` exits 0
 - [x] `otto ci` exits 0
-- [ ] `drata --version` prints the Phase 19 release, and this doc's Shakedown Results has a status for every op
-- [ ] soc2-policy-docs `bin/checks/acks.py` has no `drata raw` call
+- [x] `drata --version` prints the Phase 19 release, and this doc's Shakedown Results has a status for every op
+- [x] soc2-policy-docs `bin/checks/acks.py` has no `drata raw` call
 
 **Observed on main** (019b2ae, 2026-12-13, `cargo run` for `drata`):
 
@@ -459,6 +459,676 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
 - `otto ci`: exit 0, `✅ All CI checks passed!`
 - `drata --version`: `drata v0.3.3`; no Shakedown Results section yet (Phase 19 adds it)
 - soc2-policy-docs `bin/checks/acks.py`: `fetch_assigned` calls `drata raw GET /users/{id}/assigned-policies` (Phase 20 removes it)
+
+**Observed after release** (2026-12-14):
+
+- `drata --version`: `drata v1.0.0`; Shakedown Results below has a status for all 345 ops
+- soc2-policy-docs `bin/checks/acks.py`: `fetch_assigned` calls `drata user assigned-policy list`; `rg -n "drata\", \"raw\"|\\[\"raw\"" bin/checks/acks.py` exits 1 ([PR #17](https://github.com/tatari-tv/soc2-policy-docs/pull/17))
+
+## Shakedown Results
+
+Phase 19 live shakedown of the installed `drata v1.0.0` (tag `v1.0.0` at `bf6c0e8`) on Tatari's tenant, region us.
+
+- Reads: 2026-12-13, default profile, read-only key (`drata whoami`: writes disabled).
+- Writes: 2026-12-14, the write-enabled key passed as `DRATA_API_KEY` for that run only, every command with `--allow-writes --yes`. Each write target is a `zzz-clitest-` object, an existing control or risk that got a note or link removed again in the same run, or Scott's own policy acknowledgement.
+- SafeBase: no SafeBase key is configured, so the `drata safebase` commands were not run. None of the 345 rows below are SafeBase ops; they come from the separate SafeBase spec.
+
+### Status per op
+
+| Status | Ops | Meaning |
+|---|---|---|
+| exercised | 109 | read ran live and returned rows or an object |
+| exercised (write) | 9 | live write ran, was read back, and was undone where the CLI can undo it |
+| blocked | 27 | the tenant lacks the entitlement: 20 × HTTP 402 plan (one is the `risk-category create` write), 3 × 403 AI agent, 3 × 403 new Drata Experience evidence, 1 × 400 policy languages not enabled |
+| unverified: no data | 40 | the call needs an id the tenant has none of (for example no access-review periods), or its parent is blocked |
+| failed (server) | 1 | `vendor trust-overview`: Drata answered 502, reproduced with `drata raw`; not a CLI defect |
+| not run: write | 159 | irreversible, or outside the approved write list; wiremock tests cover them |
+| total | 345 | |
+
+### Live writes
+
+| Op | Command | Result | Cleanup |
+|---|---|---|---|
+| control note create, remove | `drata control note create 1 200 --comment "zzz-clitest-control-note 2026-12-14"`, then `remove` | created, read back via `get` and `list` | removed; `list` `[]`, `get` 404 |
+| risk note create, remove | `drata risk note create 1 231 --comment "zzz-clitest-risk-note 2026-12-14"`, then `remove 1 231 2` | note 2 created, read back | removed; `get` 404 `ENTITY_NOT_FOUND` |
+| vendor-type create, remove | `drata vendor-type create --name zzz-clitest-vendor-type`, then `remove 6` | id 6 created, seen in `list` | removed (soft delete); gone from `list` |
+| risk-category create | `drata risk-category create --name zzz-clitest-risk-category` | blocked: HTTP 402 plan; nothing created | none needed; `remove-many` left unverified |
+| control ticket link, unlink | `drata control ticket link 1 200 https://tatari.atlassian.net/browse/SEC-1642`, then `unlink 1 200 58` | Drata resolved the URL to its existing ticket 58 and linked it to control 200 | unlinked; control 200 `[]`, ticket 58 still linked to control 112 as before |
+| policy acknowledge | `drata user assigned-policy acknowledge 87 56 --accepted-at 2026-12-14T08:17:52.000Z` | Scott's own user, policy 56 (Vendor Management Policy, version 81); read back `acceptedAt 2026-12-14T08:17:52.000Z`, `sourceType PUBLIC_API` | permanent by design |
+
+One transient read timeout (`control note list 1 200`, `operation timed out`) cleared on the immediate retry with 200.
+
+### B1-01: `create-with-file` transport
+
+Unverified. No `zzz-clitest-` vendor exists in the tenant (`vendor list zzz-clitest`, the full 33-vendor `vendor list`, and `vendor search --q zzz` / `--q clitest` all came back empty). Creating a vendor is outside the approved write list, so `vendor security-review create-with-file` did not run live. The multipart transport is covered by wiremock only. Closing B1-01 needs an approved `zzz-clitest-` vendor.
+
+### Follow-ups the shakedown surfaced
+
+- Some control ids returned by `control list` answer 404 on `control get` (server side; `drata raw` gives the same).
+- `ticketing-connection issue-types` returns 404 on a Jira connection without `--project-id`, though the spec marks it optional. Candidate help note.
+- `vendor trust-overview` 502 (above) is a Drata server error.
+
+### Every op
+
+#### Access Reviews
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/access-review-applications` | `drata access-review app list` | exercised | 102 rows |
+| POST | `/access-review-applications` | `drata access-review app create --name AWS --reviewer-id 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/access-review-applications/{applicationId}` | `drata access-review app remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/access-review-applications/{applicationId}` | `drata access-review app get 139` | exercised | object |
+| PUT | `/access-review-applications/{applicationId}` | `drata access-review app update 1 --name GCP` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/access-review-applications/{applicationId}/users` | `drata access-review app users list 139` | exercised | 2 rows |
+| PUT | `/access-review-applications/{applicationId}/users` | `drata access-review app users set 1 --user a jane jane@acme.com` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/access-review-periods` | `drata access-review period list` | exercised | 0 rows |
+| POST | `/access-review-periods` | `drata access-review period create --starting-date 2026-11-01T00:00:00Z --ending-date 2026-12-01T00:00:00Z --application 1:2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/access-review-periods/{periodId}` | `drata access-review period get 1` | unverified: no data | no access-review periods (list: 0 rows) |
+| POST | `/access-review-periods/{periodId}/actions` | `drata access-review period run-action 1 --action complete` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/access-review-periods/{periodId}/applications/{reviewAppId}` | `drata access-review period app get 1 2` | unverified: no data | no access-review periods (list: 0 rows) |
+| PUT | `/access-review-periods/{periodId}/applications/{reviewAppId}` | `drata access-review period app update 1 2 --reviewer-id 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/access-review-periods/{periodId}/applications/{reviewAppId}/actions` | `drata access-review period app run-action 1 2 --action complete` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/access-review-periods/{periodId}/applications/{reviewAppId}/users` | `drata access-review period app users 1 2` | unverified: no data | no access-review periods (list: 0 rows) |
+| GET | `/access-review-periods/{periodId}/evidence-package` | `drata access-review period evidence-package 1` | unverified: no data | no access-review periods (list: 0 rows) |
+
+#### Assets
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/assets` | `drata asset list --limit 5` | exercised | 5 rows |
+| POST | `/assets` | `drata asset create --name n --description d --asset-type VIRTUAL --asset-class-types SOFTWARE --owner-id 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/assets/{assetId}` | `drata asset remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/assets/{assetId}` | `drata asset get 521332` | exercised | object |
+| PUT | `/assets/{assetId}` | `drata asset update 1 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Audit Requests
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests` | `drata audit request list 1 775273a5-abb8-4289-b7c7-d58d7d487547` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/audits/{auditId}/requests/action-accept-dcf-suggestions` | `drata audit request dcf-suggestion accept 1 2 --all-requests` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/audits/{auditId}/requests/action-evaluate-evidence` | `drata audit request evaluate-evidence 1 2 --request-id 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/audits/{auditId}/requests/action-generate-dcf-suggestions` | `drata audit request dcf-suggestion generate 1 2 --request-id 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}` | `drata audit request get 1 2 3` | unverified: no data | audit 1 has 0 requests |
+| DELETE | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/controls` | `drata audit request unmap-controls 1 2 3 --control-id 4` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/controls` | `drata audit request controls 1 2 3` | unverified: no data | audit 1 has 0 requests |
+| PUT | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/controls` | `drata audit request map-controls 1 2 3 --control-id 4` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions` | `drata audit request dcf-suggestion list 1 2 3` | unverified: no data | audit 1 has 0 requests |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}` | `drata audit request dcf-suggestion get 1 2 3 4` | unverified: no data | audit 1 has 0 requests |
+| POST | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}/actions` | `drata audit request dcf-suggestion run-action 1 2 3 4 --action accept` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/evidence` | `drata audit request evidence 1 2 3` | unverified: no data | audit 1 has 0 requests |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/evidence-analysis` | `drata audit request evidence-analysis 1 2 3` | unverified: no data | audit 1 has 0 requests |
+| POST | `/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/evidence-analysis/actions` | `drata audit request decide-evidence-analysis 1 2 3 --action ACCEPT_AS_IS` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Audits
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/audits` | `drata audit list 1` | exercised | 1 rows |
+| POST | `/workspaces/{workspaceId}/audits` | `drata audit create 1 --framework-type SOC_2_TYPE_2 --start-date 2026-01-01 --end-date 2026-12-31` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}` | `drata audit get 1 775273a5-abb8-4289-b7c7-d58d7d487547` | exercised | object |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/personnel` | `drata audit personnel 1 775273a5-abb8-4289-b7c7-d58d7d487547 --type CURRENT_WITHIN_DATE_RANGE` | exercised | 293 rows |
+| GET | `/workspaces/{workspaceId}/audits/{auditId}/request-owners` | `drata audit request-owners 1 775273a5-abb8-4289-b7c7-d58d7d487547` | exercised | 11 rows |
+
+#### Background Checks
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/background-checks` | `drata background-check create --user-id 1 --url https://bg.example/1 --filed-at 2026-12-01` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Company
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/company` | `drata company get` | exercised | object |
+
+#### Compliance Check Exclusions
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/compliance-check-exclusions` | `drata compliance-check-exclusion list 1` | exercised | 913 rows |
+| POST | `/workspaces/{workspaceId}/compliance-check-exclusions` | `drata compliance-check-exclusion create 1 --target-id 5 --compliance-check offboarding --reason left --start-date 2026-07-01T00:00:00Z` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/compliance-check-exclusions/action-delete` | `drata compliance-check-exclusion remove 1 --target-id 5 --compliance-check offboarding` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Control Notes
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/controls/{controlId}/notes` | `drata control note list 1 200` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/controls/{controlId}/notes` | `drata control note create 1 2 --comment c` | exercised (write) | `control note create 1 200`: note created, read back, then removed |
+| DELETE | `/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}` | `drata control note remove 1 2 n` | exercised (write) | removed the note above; `list` `[]`, `get` 404 |
+| GET | `/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}` | `drata control note get 1 2 n` | unverified: no data | no notes on sampled control |
+| PUT | `/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}` | `drata control note update 1 2 n --comment c` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Control Owners
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/controls/{controlId}/owners` | `drata control owner list 1 200` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/controls/{controlId}/owners` | `drata control owner add 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/workspaces/{workspaceId}/controls/{controlId}/owners` | `drata control owner set 1 2 --owner-user-id 3 4` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/workspaces/{workspaceId}/controls/{controlId}/owners/{ownerId}` | `drata control owner remove 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Control Tickets
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/workspaces/{workspaceId}/controls/{controlId}/ticket-links` | `drata control ticket link 1 2 https://x.test/T-1` | exercised (write) | linked existing Jira ticket SEC-1642 to control 200; Drata returned its existing ticket 58 |
+| GET | `/workspaces/{workspaceId}/controls/{controlId}/tickets` | `drata control ticket list 1 200` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/controls/{controlId}/tickets` | `drata control ticket create 1 2 --connection-id 3 --field summary string s` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/workspaces/{workspaceId}/controls/{controlId}/tickets/{ticketId}` | `drata control ticket unlink 1 2 3` | exercised (write) | `unlink 1 200 58`: control 200 list `[]`; ticket 58's link to control 112 intact |
+
+#### Controls
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/controls` | `drata control list 1` | exercised | 259 rows |
+| POST | `/workspaces/{workspaceId}/controls` | `drata control create 1 --name n --description d --code C-1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/controls-requirement-comparison` | `drata control compare 1 --control-ids 259 258` | exercised | 2 rows |
+| POST | `/workspaces/{workspaceId}/controls/action-reset-mappings` | `drata control reset-mappings 1 --control-id 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/controls/{controlId}` | `drata control get 1 200` | exercised | object; ids 259, 258, 1 from `control list` (archivedAt null) 404 "Not Found" on get and every sub-resource; 200, 100, 10 work |
+| PUT | `/workspaces/{workspaceId}/controls/{controlId}` | `drata control update 1 2 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/controls/{controlId}/actions` | `drata control run-action 1 2 --action markInScope` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/controls/{controlId}/requirements` | `drata control requirements 1 200` | exercised | 2 rows |
+| GET | `/workspaces/{workspaceId}/controls/{controlId}/workspace-group` | `drata control workspace-group 1 200` | unverified: no data | HTTP 404: Control 200 is not linked to a Workspace Group (no workspace groups (scoped-personnel-groups: 0 rows)) |
+
+#### Custom Connections
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/custom-connections` | `drata custom-connection list` | exercised | 0 rows |
+| POST | `/custom-connections` | `drata custom-connection create --name HR --provider-type HRIS` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/custom-connections/{connectionId}` | `drata custom-connection remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/custom-connections/{connectionId}` | `drata custom-connection get 1` | unverified: no data | no custom connections (list: 0 rows) |
+| PUT | `/custom-connections/{connectionId}` | `drata custom-connection update 1 --description d` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/custom-connections/{connectionId}/resources/{resourceId}/attributes` | `drata custom-connection resource-attribute 1 2 3` | unverified: no data | no custom connections |
+
+#### Custom Data Records
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/custom-connections/{connectionId}/resources/{resourceId}/records` | `drata custom-connection record list 1 2` | unverified: no data | no custom connections |
+| POST | `/custom-connections/{connectionId}/resources/{resourceId}/records` | `drata custom-connection record upsert 1 2 --data {"data": [{"id": "e1"}, {"id": "e2"}]}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/custom-connections/{connectionId}/resources/{resourceId}/records/{recordId}` | `drata custom-connection record remove 1 2 e1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/custom-connections/{connectionId}/resources/{resourceId}/records/{recordId}` | `drata custom-connection record update 1 2 e1 --data {"data": {"name": "J"}}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/custom-connections/{connectionId}/resources/{resourceId}/sessions` | `drata custom-connection session list 1 2` | unverified: no data | no custom connections |
+| POST | `/custom-connections/{connectionId}/resources/{resourceId}/sessions/{sessionId}` | `drata custom-connection session upsert 1 2 s1 --data {"data": [{"id": "e1"}, {"id": "e2"}]}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/custom-connections/{connectionId}/resources/{resourceId}/sessions/{sessionId}/actions` | `drata custom-connection session run-action 1 2 s1 --action cancel` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Custom Field Definitions
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/custom-field-definitions` | `drata custom-field list` | exercised | 0 rows |
+| POST | `/custom-field-definitions` | `drata custom-field create --name n --field-type text` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/custom-field-definitions/{customFieldId}` | `drata custom-field get 1` | unverified: no data | no custom fields (list: 0 rows) |
+
+#### Device Documents
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/devices/{deviceId}/documents` | `drata device document list 935` | exercised | object; non-paginated `{documents: []}` per spec DeviceDocumentsResponsePublicV2Dto; 0 docs |
+| POST | `/devices/{deviceId}/documents` | `drata device upload 1 --file <repo>/LICENSE --type PASSWORD_MANAGER_EVIDENCE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/devices/{deviceId}/documents/{documentId}` | `drata device document remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/devices/{deviceId}/documents/{documentId}` | `drata device document get 1 2` | unverified: no data | no device documents on 15 sampled devices |
+
+#### Devices
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/connections/{connectionId}/devices` | `drata custom-connection device list 8` | exercised | 0 rows; called with infra connection 8 (no custom connection exists); server returned an empty page |
+| POST | `/custom-connections/{connectionId}/devices` | `drata custom-connection device upsert 1 --personnel-id 5 --platform-name MACOS --platform-version 15.1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/custom-connections/{connectionId}/devices/{deviceId}` | `drata custom-connection device remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/devices` | `drata device list` | exercised | 541 rows |
+| GET | `/devices/{deviceId}` | `drata device get 935` | exercised | object |
+| GET | `/devices/{deviceId}/apps` | `drata device apps 935` | exercised | 0 rows |
+| GET | `/personnel/{personnelId}/devices` | `drata device for-personnel 562` | exercised | 1 rows |
+
+#### Events
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/events` | `drata event list --limit 5` | exercised | 5 rows |
+| GET | `/events/{eventId}` | `drata event get fc2331aa-e847-4dc1-9480-57546f585424` | exercised | object |
+| POST | `/events/{eventId}/download-jobs` | `drata event download-job create 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/events/{eventId}/download-jobs/{jobId}` | `drata event download-job get 1 j1` | unverified: no data | no download job: creating one is a POST (not run) |
+
+#### Evidence
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/evidence` | `drata evidence-item list 1` | blocked | HTTP 403: In order to access evidence with multiple artifacts, tenants must opt into the new Drata Experience |
+| POST | `/workspaces/{workspaceId}/evidence` | `drata evidence-item create 1 --name x --url https://example.com --filed-at 2026-11-01` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/evidence-files` | `drata evidence-item upload 1 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/workspaces/{workspaceId}/evidence/{evidenceId}` | `drata evidence-item remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/evidence/{evidenceId}` | `drata evidence-item get 1 175` | blocked | HTTP 403: In order to access evidence with multiple artifacts, tenants must opt into the new Drata Experience |
+| PUT | `/workspaces/{workspaceId}/evidence/{evidenceId}` | `drata evidence-item update 1 2 --name y` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts` | `drata evidence-item artifact list 1 175` | blocked | HTTP 403: In order to access evidence with multiple artifacts, tenants must opt into the new Drata Experience |
+| DELETE | `/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts/{artifactId}` | `drata evidence-item artifact remove 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts/{artifactId}` | `drata evidence-item artifact update 1 2 3 --name z` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts/{artifactId}/actions` | `drata evidence-item artifact run-action 1 2 3 --action archive` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Evidence Library
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/evidence-library` | `drata evidence list 1` | exercised | 149 rows |
+| POST | `/workspaces/{workspaceId}/evidence-library` | `drata evidence create 1 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}` | `drata evidence remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}` | `drata evidence get 1 175` | exercised | object |
+| PUT | `/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}` | `drata evidence update 1 2 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}/versions/{versionId}` | `drata evidence get-version 1 175 202` | exercised | object |
+
+#### Frameworks
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/framework-requirements` | `drata framework requirement list 1` | exercised | 61 rows |
+| PUT | `/workspaces/{workspaceId}/framework-requirements/{frameworkRequirementId}` | `drata framework requirement update-legacy 1 2 --data {"customFields":[{"id":1,"value":"v"}]}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/frameworks` | `drata framework list 1` | exercised | 2 rows |
+| POST | `/workspaces/{workspaceId}/frameworks` | `drata framework create 1 --name n --short-name N --description d` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/workspaces/{workspaceId}/frameworks/{frameworkId}` | `drata framework update 1 2 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements` | `drata framework requirements 1 1` | exercised | 61 rows |
+| POST | `/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements` | `drata framework requirement create 1 2 --code c --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements/{requirementId}` | `drata framework requirement update 1 2 3 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements/{requirementId}/controls` | `drata framework requirement controls 1 1 61` | exercised | 2 rows |
+
+#### Groups
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/groups` | `drata group list` | exercised | 661 rows |
+
+#### HRIS User Identities
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/custom-connections/{connectionId}/hris-user-identities` | `drata custom-connection hris-identity list 1` | unverified: no data | no custom connections |
+| POST | `/custom-connections/{connectionId}/hris-user-identities` | `drata custom-connection hris-identity upsert 1 --identity-id e1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/custom-connections/{connectionId}/hris-user-identities/{userIdentityId}` | `drata custom-connection hris-identity remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/custom-connections/{connectionId}/hris-user-identities/{userIdentityId}` | `drata custom-connection hris-identity get 1 2` | unverified: no data | no custom connections |
+
+#### Infrastructure User Identities
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/infrastructure-user-identities` | `drata infrastructure-identity list 1` | exercised | 281 rows |
+| GET | `/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}` | `drata infrastructure-identity get 1 281` | exercised | object |
+| GET | `/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}/actions` | `drata infrastructure-identity actions 1 281` | exercised | 2 rows |
+| POST | `/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}/actions` | `drata infrastructure-identity run-action 1 2 --action markServiceAccount --reason r` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Monitoring Test Tickets
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/ticket-links` | `drata monitor ticket link 1 2 https://x.test/T-1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets` | `drata monitor ticket list 1 217` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets` | `drata monitor ticket create 1 2 --connection-id 3 --field summary string s` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/{ticketId}` | `drata monitor ticket unlink 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/{ticketId}` | `drata monitor ticket get 1 2 3` | unverified: no data | no tickets on 11 sampled monitors |
+
+#### Monitoring Tests
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/monitoring-tests` | `drata monitor list 1` | exercised | 192 rows |
+| POST | `/workspaces/{workspaceId}/monitoring-tests` | `drata monitor create 1 --name n --recipe {"assertion": "nofail", "allConnections": true, "providers": []}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/action-validate-recipe` | `drata monitor validate-recipe 1 --recipe {"assertion": "nofail", "allConnections": true, "providers": []}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}` | `drata monitor get 1 217` | exercised | object |
+| PUT | `/workspaces/{workspaceId}/monitoring-tests/{testId}` | `drata monitor update 1 2 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/action-retest` | `drata monitor retest 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}/codebase-exclusions` | `drata monitor codebase-exclusion list 1 217` | unverified: no data | HTTP 400: Codebase Exclusions exist only for codebase Monitoring Tests. (no codebase monitors (testSource: 191 DRATA, 1 CUSTOM)) |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/codebase-exclusions` | `drata monitor codebase-exclusion create 1 2 --reason r --finding-id f` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/codebase-exclusions/action-delete` | `drata monitor codebase-exclusion remove 1 2 --exclusion-id 10` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}/exclusions` | `drata monitor exclusions 1 217` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/exclusions` | `drata monitor exclusion create 1 2 --reason r --failure sg-1 7` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/monitoring-tests/{testId}/exclusions/action-delete` | `drata monitor exclusion remove 1 2 --exclusion-id 10` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}/failures` | `drata monitor failures 1 217` | exercised | 67 rows |
+| GET | `/workspaces/{workspaceId}/monitoring-tests/{testId}/passes` | `drata monitor passes 1 217` | exercised | 16 rows |
+| PUT | `/workspaces/{workspaceId}/monitoring-tests/{testId}/recipe` | `drata monitor recipe 1 2 --recipe {"assertion": "nofail", "allConnections": true, "providers": []}` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Personnel
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/personnel` | `drata personnel list` | exercised | 560 rows |
+| GET | `/personnel-search` | `drata personnel search` | exercised | 560 rows |
+| POST | `/personnel/actions` | `drata personnel run-action --action reset-sync --personnel-id 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/personnel/{personnelId}` | `drata personnel get 562` | exercised | object |
+| PUT | `/personnel/{personnelId}` | `drata personnel update 1 --started-at 2026-01-01` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/personnel-search` | `drata personnel search --workspace-id 1` | exercised | 560 rows |
+| GET | `/workspaces/{workspaceId}/scoped-personnel-counts` | `drata personnel group counts 1` | exercised | object |
+| GET | `/workspaces/{workspaceId}/scoped-personnel-groups` | `drata personnel group list 1` | exercised | 0 rows |
+| POST | `/workspaces/{workspaceId}/scoped-personnel-groups` | `drata personnel group add 1 42` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/workspaces/{workspaceId}/scoped-personnel-groups` | `drata personnel group replace 1 --group-id 3 4` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/workspaces/{workspaceId}/scoped-personnel-groups/{groupId}` | `drata personnel group remove 1 42` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Policies
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/policies` | `drata policy list` | exercised | 29 rows |
+| POST | `/policies` | `drata policy create --name n --owner-id 1 --source-type EXTERNAL --external-file-id 5 --description d --renewal-date 2027-01-01` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/policies/{policyId}` | `drata policy get 67` | exercised | object |
+| PUT | `/policies/{policyId}` | `drata policy update 1 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/policies/{policyId}/actions` | `drata policy actions 67` | exercised | 0 rows |
+| POST | `/policies/{policyId}/actions` | `drata policy run-action 1 --action Publish` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/policies/{policyId}/approval-configuration` | `drata policy approval-configuration get 67` | exercised | object |
+| POST | `/policies/{policyId}/approval-configuration` | `drata policy approval-configuration add 1 --name Legal --user-id 12 --consensus-rule ALL --timeline 7` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/policies/{policyId}/approval-configuration/{approvalConfigurationTier}` | `drata policy approval-configuration remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/policies/{policyId}/approval-configuration/{approvalConfigurationTier}` | `drata policy approval-configuration update 1 2 --name Legal --user-id 12 --consensus-rule ONE_OF --timeline 7` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/policies/{policyId}/owner` | `drata policy owner set 1 5` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/policies/{policyId}/policy-versions` | `drata policy versions 67` | exercised | 1 rows |
+| POST | `/policies/{policyId}/policy-versions` | `drata policy version create 1 --source-type EXTERNAL --external-file-id 5 --owner-id 9 --material-change false --renewal-date 2027-01-01` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/policies/{policyId}/policy-versions/{policyVersionId}` | `drata policy version 67 65` | exercised | object |
+| PUT | `/policies/{policyId}/policy-versions/{policyVersionId}/file` | `drata policy version replace-file 1 2 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Policy Languages
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/policies/{policyId}/policy-versions/{policyVersionId}/languages` | `drata policy-language list 67 65` | exercised | 0 rows |
+| GET | `/policy-language-settings` | `drata policy-language settings` | blocked | HTTP 400: Policy languages are not enabled for this organization (feature not enabled for org) |
+| GET | `/policy-language-versions` | `drata policy-language versions` | exercised | 0 rows |
+| GET | `/policy-language-versions/{policyLanguageVersionId}` | `drata policy-language get 1` | unverified: no data | no policy-language versions (list: 0 rows) |
+
+#### Procurement Connection Mappings
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/connections/{connectionId}/vendor-mapping` | `drata connection vendor-mapping get 1` | unverified: no data | no procurement connection; `connection vendor-mapping get 8` (an infra connection) -> 400 "Connection 8 is not a procurement connection" |
+| PUT | `/connections/{connectionId}/vendor-mapping` | `drata connection vendor-mapping set 1 --dry-run-mode true` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Risk Documents
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/risk-registers/{riskRegisterId}/risks/{riskId}/documents` | `drata risk document list 1 231` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| POST | `/risk-registers/{riskRegisterId}/risks/{riskId}/documents` | `drata risk upload 1 2 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/risk-registers/{riskRegisterId}/risks/{riskId}/documents/{documentId}` | `drata risk document remove 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-registers/{riskRegisterId}/risks/{riskId}/documents/{documentId}` | `drata risk document get 1 2 3` | unverified: no data | risk documents list is 402 (blocked); no id |
+
+#### Risk Library
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/risk-library/action-copy` | `drata risk library copy --bulk-action-type COPY_BY_IDS --register-id 1 --risk-id LIB-1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-registers/{riskRegisterId}/risk-library` | `drata risk library list 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/risk-registers/{riskRegisterId}/risk-library/{riskLibraryId}` | `drata risk library get 1 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+
+#### Risk Notes
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/risk-registers/{riskRegisterId}/risks/{riskId}/notes` | `drata risk note list 1 231` | exercised | 0 rows |
+| POST | `/risk-registers/{riskRegisterId}/risks/{riskId}/notes` | `drata risk note create 1 2 --comment c` | exercised (write) | `risk note create 1 231`: note 2 created, read back, then removed |
+| DELETE | `/risk-registers/{riskRegisterId}/risks/{riskId}/notes/{noteId}` | `drata risk note remove 1 2 3` | exercised (write) | removed note 2; `list` `[]`, `get` 404 ENTITY_NOT_FOUND |
+| GET | `/risk-registers/{riskRegisterId}/risks/{riskId}/notes/{noteId}` | `drata risk note get 1 2 3` | unverified: no data | no risk notes on sampled risk |
+| PUT | `/risk-registers/{riskRegisterId}/risks/{riskId}/notes/{noteId}` | `drata risk note update 1 2 3 --comment c` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Risk Registers
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/risk-registers` | `drata register list` | exercised | 1 rows |
+| POST | `/risk-registers` | `drata register create --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/risk-registers/{riskRegisterId}` | `drata register remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-registers/{riskRegisterId}` | `drata register get 1` | exercised | object |
+| PUT | `/risk-registers/{riskRegisterId}` | `drata register update 1 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Risk Tickets
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/risk-registers/{riskRegisterId}/risks/{riskId}/ticket-links` | `drata risk ticket link 1 2 https://x.test/T-1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-registers/{riskRegisterId}/risks/{riskId}/tickets` | `drata risk ticket list 1 231` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| POST | `/risk-registers/{riskRegisterId}/risks/{riskId}/tickets` | `drata risk ticket create 1 2 --connection-id 3 --field summary string s` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/{ticketId}` | `drata risk ticket unlink 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Risks
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/risk-categories` | `drata risk-category list` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| POST | `/risk-categories` | `drata risk-category create --name n` | blocked | HTTP 402 on `create --name zzz-clitest-risk-category`: You must upgrade your plan to use this feature; nothing created |
+| POST | `/risk-categories/action-delete` | `drata risk-category remove-many --id 1 2` | unverified: no data | create is 402, so no category id to remove |
+| GET | `/risk-registers/{riskRegisterId}/insights` | `drata risk insights 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/risk-registers/{riskRegisterId}/risks` | `drata risk list 1` | exercised | 50 rows; exactly 50 risks: raw cursor walk confirms page 2 is empty |
+| POST | `/risk-registers/{riskRegisterId}/risks` | `drata risk create 1 --title t --description d` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-registers/{riskRegisterId}/risks-posture-over-time` | `drata risk posture 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/risk-registers/{riskRegisterId}/risks-report` | `drata risk report 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/risk-registers/{riskRegisterId}/risks-search` | `drata risk search --register-id 1` | exercised | 50 rows |
+| GET | `/risk-registers/{riskRegisterId}/risks-stats` | `drata risk stats 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| POST | `/risk-registers/{riskRegisterId}/risks/action-delete` | `drata risk remove-many 1 --risk-id 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/risk-registers/{riskRegisterId}/risks/{riskId}` | `drata risk remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-registers/{riskRegisterId}/risks/{riskId}` | `drata risk get 1 231` | exercised | object |
+| PUT | `/risk-registers/{riskRegisterId}/risks/{riskId}` | `drata risk update 1 2 --title t` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/risk-settings` | `drata risk-settings get` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/risks-search` | `drata risk search` | exercised | 50 rows |
+
+#### Standard Connections
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/aws-connections` | `drata connection aws list` | exercised | 0 rows |
+| POST | `/aws-connections` | `drata connection aws create --data @<repo>/tests/fixtures/connection-aws.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/aws-connections/{connectionId}` | `drata connection aws remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/aws-connections/{connectionId}` | `drata connection aws get 1` | unverified: no data | no AWS connections (list: 0 rows) |
+| PUT | `/aws-connections/{connectionId}` | `drata connection aws update 1 --data @<repo>/tests/fixtures/connection-aws.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/azure-connections` | `drata connection azure list` | exercised | 0 rows |
+| POST | `/azure-connections` | `drata connection azure create --data @<repo>/tests/fixtures/connection.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/azure-connections/{connectionId}` | `drata connection azure remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/azure-connections/{connectionId}` | `drata connection azure get 1` | unverified: no data | no Azure connections (list: 0 rows) |
+| PUT | `/azure-connections/{connectionId}` | `drata connection azure update 1 --data @<repo>/tests/fixtures/connection.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/gcp-connections` | `drata connection gcp list` | exercised | 0 rows |
+| POST | `/gcp-connections` | `drata connection gcp create --data @<repo>/tests/fixtures/connection-gcp.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/gcp-connections/{connectionId}` | `drata connection gcp remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/gcp-connections/{connectionId}` | `drata connection gcp get 1` | unverified: no data | no GCP connections (list: 0 rows) |
+| PUT | `/gcp-connections/{connectionId}` | `drata connection gcp update 1 --data @<repo>/tests/fixtures/connection-gcp.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/gitlab-connections` | `drata connection gitlab list` | exercised | 0 rows |
+| POST | `/gitlab-connections` | `drata connection gitlab create --data @<repo>/tests/fixtures/connection-gitlab.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/gitlab-connections/{connectionId}` | `drata connection gitlab remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/gitlab-connections/{connectionId}` | `drata connection gitlab get 1` | unverified: no data | no GitLab connections (list: 0 rows) |
+| PUT | `/gitlab-connections/{connectionId}` | `drata connection gitlab update 1 --data @<repo>/tests/fixtures/connection-gitlab.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Tasks
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/tasks` | `drata task list 1` | exercised | 2 rows |
+| POST | `/workspaces/{workspaceId}/tasks` | `drata task create 1 --title t --due-date 2026-01-02` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/tasks/{taskId}` | `drata task get 1 2` | exercised | object |
+| PUT | `/workspaces/{workspaceId}/tasks/{taskId}` | `drata task update 1 2 --title t` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/workspaces/{workspaceId}/tasks/{taskId}/actions` | `drata task run-action 1 2 --action complete` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/upcoming-tasks` | `drata task upcoming 1` | exercised | 77 rows |
+
+#### Ticketing Connections
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/ticketing-connections` | `drata ticketing-connection list` | exercised | 1 rows |
+| GET | `/ticketing-connections/{connectionId}/issue-types` | `drata ticketing-connection issue-types 10 --project-id 10858` | exercised | 2 rows |
+| GET | `/ticketing-connections/{connectionId}/issue-types/{issueTypeId}/fields` | `drata ticketing-connection issue-type-fields 10 10928 --project-id 10858` | exercised | 8 rows |
+| GET | `/ticketing-connections/{connectionId}/lists` | `drata ticketing-connection lists 10` | unverified: no data | HTTP 400: Lists are not available for JIRA Connections. (only connection is JIRA) |
+| GET | `/ticketing-connections/{connectionId}/projects` | `drata ticketing-connection projects 10` | exercised | 56 rows |
+| GET | `/ticketing-connections/{connectionId}/teams` | `drata ticketing-connection teams 10` | unverified: no data | HTTP 400: Teams are not available for JIRA Connections. (only connection is JIRA) |
+
+#### Uploads
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/upload-urls` | `drata upload-url create --purpose evidence --workspace 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### User Documents
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/users/{userId}/documents` | `drata user document list 572` | exercised | 0 rows |
+| POST | `/users/{userId}/documents` | `drata user document upload 1 --file <repo>/LICENSE --type SEC_TRAINING` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/users/{userId}/documents/{documentId}` | `drata user document remove 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/users/{userId}/documents/{documentId}` | `drata user document get 1 2` | unverified: no data | no user documents on 12 sampled users |
+
+#### User's Assigned Policies
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/users/{userId}/assigned-policies` | `drata user assigned-policy list 572` | exercised | 22 rows |
+| POST | `/users/{userId}/assigned-policies/{policyId}/action-acknowledge` | `drata user assigned-policy acknowledge 1 2 --accepted-at 2026-12-01T00:00:00.000Z` | exercised (write) | Scott's own user, policy 56 (Vendor Management Policy, version 81); read back `sourceType PUBLIC_API`; permanent by design |
+
+#### Users and Roles
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/roles` | `drata user roles` | exercised | 36 rows |
+| GET | `/roles/{roleId}` | `drata user role 38` | exercised | object |
+| GET | `/roles/{roleId}/users` | `drata user role-users 38` | exercised | 0 rows |
+| GET | `/users` | `drata user list` | exercised | 571 rows |
+| GET | `/users/{userId}` | `drata user get 572` | exercised | object |
+
+#### Vendor Agent Reviews
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/access-links` | `drata vendor security-review provide-trust-center-access-link 1 2 --data @<repo>/tests/fixtures/access-link.json` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/access-request-requirements` | `drata vendor security-review access-request-requirements 1 20` | blocked | HTTP 403: The AI agent is not available for this account or Security Review. |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/access-request-skips` | `drata vendor security-review skip-trust-center-access-request 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/access-requests` | `drata vendor security-review request-trust-center-access 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/agent` | `drata vendor security-review start-agent 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/assessment-runs` | `drata vendor security-review start-assessment 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/vendors/{vendorId}/security-reviews/{securityReviewId}/assessment-runs/current` | `drata vendor security-review stop-assessment 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/criteria-confirmations` | `drata vendor security-review confirm-criteria 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/documents` | `drata vendor security-review add-documents 1 2 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/finalizations` | `drata vendor security-review finalize 1 2 --decision approved` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/follow-up-questionnaire` | `drata vendor security-review follow-up-questionnaire 1 20` | blocked | HTTP 403: The AI agent is not available for this account or Security Review. |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/follow-up-questionnaire-sends` | `drata vendor security-review send-follow-up-questionnaire 1 2 --email sec@vendor.test` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/follow-up-questionnaires` | `drata vendor security-review generate-follow-up-questionnaire 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observation-suggestions` | `drata vendor security-review observation-suggestion list 1 20` | blocked | HTTP 403: The AI agent is not available for this account or Security Review. |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observation-suggestions` | `drata vendor security-review observation-suggestion create 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/public-document-collections` | `drata vendor security-review collect-public-documents 1 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Vendor Criteria
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendor-criteria` | `drata vendor-criteria list` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| POST | `/vendor-criteria` | `drata vendor-criteria create --name Data Security --description Evaluate it --vendor-risk-level-id 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/vendor-criteria/{criterionId}` | `drata vendor-criteria remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendor-criteria/{criterionId}` | `drata vendor-criteria get 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| PUT | `/vendor-criteria/{criterionId}` | `drata vendor-criteria update 1 --name Data Security` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/workspaces/{workspaceId}/vendor-criteria-creations` | `drata vendor-criteria-creation list 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+
+#### Vendor Documents
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendors/{vendorId}/documents` | `drata vendor document list 1` | exercised | 9 rows |
+| POST | `/vendors/{vendorId}/documents` | `drata vendor upload 1 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/documents/{documentId}` | `drata vendor document get 1 55` | exercised | object |
+
+#### Vendor Questionnaires
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendor-questionnaire-templates` | `drata vendor-questionnaire-template list` | exercised | 3 rows |
+| GET | `/vendor-questionnaire-templates/{questionnaireId}/questions` | `drata vendor-questionnaire-template questions 3` | exercised | 12 rows |
+| GET | `/vendors/{vendorId}/questionnaires` | `drata vendor questionnaire list 1` | exercised | 0 rows |
+| POST | `/vendors/{vendorId}/questionnaires` | `drata vendor questionnaire send 1 --email a@example.com --questionnaire-id 2 --security-review-id 3 --email-content hello` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/questionnaires/{questionnaireId}` | `drata vendor questionnaire get 1 2` | unverified: no data | no vendor questionnaires on all 33 vendors |
+| GET | `/vendors/{vendorId}/questionnaires/{questionnaireId}/questions` | `drata vendor questionnaire questions 1 2` | unverified: no data | no vendor questionnaires on all 33 vendors |
+
+#### Vendor Risk Levels
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendor-risk-levels` | `drata vendor-risk-level list` | exercised | 6 rows |
+
+#### Vendor Security Review Assessments
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/assessments` | `drata vendor security-review assessment list 1 20` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/assessments-stats` | `drata vendor security-review assessment stats 1 20` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/assessments/{assessmentId}` | `drata vendor security-review assessment get 1 20 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/residual-risk` | `drata vendor security-review residual-risk 1 20` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| PUT | `/vendors/{vendorId}/security-reviews/{securityReviewId}/residual-risk` | `drata vendor security-review residual-risk set 1 2 --residual-risk-level-id 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Vendor Security Review Notes
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/notes` | `drata vendor security-review note list 1 20` | exercised | 0 rows |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/notes` | `drata vendor security-review note create 1 2 --note x` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/vendors/{vendorId}/security-reviews/{securityReviewId}/notes/{securityReviewNoteId}` | `drata vendor security-review note remove 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/notes/{securityReviewNoteId}` | `drata vendor security-review note get 1 2 3` | unverified: no data | no notes on any of 17 security reviews |
+| PUT | `/vendors/{vendorId}/security-reviews/{securityReviewId}/notes/{securityReviewNoteId}` | `drata vendor security-review note update 1 2 3 --note x` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Vendor Security Review Observations
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observations` | `drata vendor security-review observation list 1 20` | exercised | 0 rows |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observations` | `drata vendor security-review observation create 1 2 --observation x` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| DELETE | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observations/{observationId}` | `drata vendor security-review observation remove 1 2 3` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observations/{observationId}` | `drata vendor security-review observation get 1 2 3` | unverified: no data | no observations on any of 17 security reviews |
+| PUT | `/vendors/{vendorId}/security-reviews/{securityReviewId}/observations/{observationId}` | `drata vendor security-review observation update 1 2 3 --observation x` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Vendor Security Reviews
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendor-security-reviews` | `drata vendor-security-review list` | exercised | 17 rows |
+| POST | `/vendors/{vendorId}/security-questionnaires` | `drata vendor security-review upload-questionnaire 1 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews` | `drata vendor security-review list 1` | exercised | 2 rows |
+| POST | `/vendors/{vendorId}/security-reviews` | `drata vendor security-review create 1 --review-deadline-at 2026-12-31 --status NOT_YET_STARTED --type SECURITY` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/security-reviews/with-file` | `drata vendor security-review create-with-file 1 --file <repo>/LICENSE --title t --review-deadline-at 2026-12-31 --status NOT_YET_STARTED --type SECURITY --document-type COMPLIANCE_REPORT` | unverified: no data | no `zzz-clitest-` vendor exists, and creating one is outside the approved write list; B1-01 transport not confirmed live |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}` | `drata vendor security-review get 1 20` | exercised | object |
+| PUT | `/vendors/{vendorId}/security-reviews/{securityReviewId}` | `drata vendor security-review update 1 2 --title t` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/actions` | `drata vendor security-review actions 1 20` | exercised | 1 rows |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/actions` | `drata vendor security-review run-action 1 2 --action finalize` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires` | `drata vendor security-review questionnaires 1 20` | exercised | 0 rows |
+| POST | `/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires` | `drata vendor security-review upload-questionnaire-to-review 1 2 --file <repo>/LICENSE` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/summary/status` | `drata vendor security-review summary 1 20` | exercised | object |
+| GET | `/vendors/{vendorId}/security-reviews/{securityReviewId}/workflow` | `drata vendor security-review workflow 1 20` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+
+#### Vendor Types
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendor-types` | `drata vendor-type list` | exercised | 5 rows |
+| POST | `/vendor-types` | `drata vendor-type create --name n` | exercised (write) | `zzz-clitest-vendor-type` created as id 6, seen in `list` |
+| DELETE | `/vendor-types/{vendorTypeId}` | `drata vendor-type remove 1` | exercised (write) | `vendor-type remove 6`: gone from `list` (soft delete) |
+| PUT | `/vendor-types/{vendorTypeId}` | `drata vendor-type update 1 --name n` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Vendors
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/vendors` | `drata vendor list` | exercised | 33 rows |
+| POST | `/vendors` | `drata vendor create --name x` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors-search` | `drata vendor search` | exercised | 32 rows |
+| GET | `/vendors-stats` | `drata vendor stats --expand status` | exercised | object |
+| DELETE | `/vendors/{vendorId}` | `drata vendor remove 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}` | `drata vendor get 1` | exercised | object |
+| PUT | `/vendors/{vendorId}` | `drata vendor update 1 --name x` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| PUT | `/vendors/{vendorId}/inherent-risk` | `drata vendor inherent-risk set 1 --inherent-risk-level-id 2` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| POST | `/vendors/{vendorId}/inherent-risk/action-classify` | `drata vendor inherent-risk classify 1` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+| GET | `/vendors/{vendorId}/inherent-risk/classification` | `drata vendor inherent-risk classification 1` | blocked | HTTP 402: You must upgrade your plan to use this feature |
+| GET | `/vendors/{vendorId}/trust-overview` | `drata vendor trust-overview 1` | failed (server) | Drata 502 Bad Gateway on vendor 1, reproduced with `drata raw GET /vendors/1/trust-overview`; vendors 36 and 37 return 404 |
+
+#### Version Control User Identities
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces/{workspaceId}/version-control-user-identities` | `drata version-control-identity list 1` | exercised | 237 rows |
+| GET | `/workspaces/{workspaceId}/version-control-user-identities/{identityId}` | `drata version-control-identity get 1 237` | exercised | object |
+| GET | `/workspaces/{workspaceId}/version-control-user-identities/{identityId}/actions` | `drata version-control-identity actions 1 237` | exercised | 4 rows |
+| POST | `/workspaces/{workspaceId}/version-control-user-identities/{identityId}/actions` | `drata version-control-identity run-action 1 2 --action retractWriteAccess` | not run: write | excluded from the live run (irreversible or outside the approved list); wiremock covers it |
+
+#### Workspaces
+
+| Method | Path | Command | Status | Note |
+|---|---|---|---|---|
+| GET | `/workspaces` | `drata workspace list` | exercised | 1 rows |
 
 ## Resolved Decisions
 

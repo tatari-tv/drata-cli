@@ -834,3 +834,18 @@ Synthesis: `~/.cache/review-panel/runs/cda79c45/synthesis.md` (round 3), Staff E
 
 ### Open questions
 - None.
+
+## Phase 19: release and live shakedown
+
+### Design decisions
+- Shakedown Results (design doc) merges the 345-row read run (2026-12-13, read-only key) with the approved live writes (2026-12-14, write-enabled key). A write row's status replaces that op's `not run: write`.
+
+### Deviations
+- Success criterion amended: `drata --version` on the exact-tag build prints `drata v1.0.0` only. The build stamps the commit only off-tag (SRE-4429 behavior, `build.rs`), so "and the commit the tag points at" was a doc defect. The tag `v1.0.0` points at `bf6c0e8`.
+- `create-with-file` (B1-01) did not run live: no `zzz-clitest-` vendor exists, and creating one is outside the approved write list. Recorded as unverified.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- Approve creating a `zzz-clitest-` vendor to close B1-01 live?
