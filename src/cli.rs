@@ -292,7 +292,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: RegisterAction,
     },
-    /// List and inspect users and roles (read-only)
+    /// List and inspect users and roles; list and acknowledge their assigned policies
     User {
         #[command(subcommand)]
         action: UserAction,

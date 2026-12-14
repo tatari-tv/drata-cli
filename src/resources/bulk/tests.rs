@@ -177,3 +177,43 @@ fn error_rows_are_read_in_top_level_array_mode() {
     assert_eq!(status, 207);
     assert!(value.is_array());
 }
+
+#[test]
+fn item_row_of_a_success_has_a_null_error() {
+    let row = item_row("policyId", &json!(9), &Ok(json!({"id": 1})));
+    assert_eq!(row, json!({"policyId": 9, "result": {"id": 1}, "error": null}));
+    assert!(!(EACH.failed)(&row));
+}
+
+#[test]
+fn item_row_of_an_api_error_carries_the_status_and_the_message() {
+    let err: eyre::Report = ApiError {
+        status: StatusCode::CONFLICT,
+        formatted: "API error 409 Conflict on POST /x: already accepted".to_string(),
+        body: r#"{"message": "already accepted"}"#.to_string(),
+    }
+    .into();
+    let row = item_row("policyId", &json!(9), &Err(err));
+    assert_eq!(row["status"], json!(409));
+    assert!(row["error"].as_str().unwrap().contains("already accepted"), "{row}");
+    assert!((EACH.failed)(&row));
+}
+
+#[test]
+fn item_row_of_a_transport_error_has_no_status_and_fails() {
+    let row = item_row("policyId", &json!("x"), &Err(eyre::eyre!("connection reset")));
+    assert_eq!(row, json!({"policyId": "x", "error": "connection reset"}));
+    assert!((EACH.failed)(&row));
+}
+
+#[test]
+fn each_rule_fails_the_batch_when_any_item_failed() {
+    let value = json!({"data": [
+        {"policyId": 9, "status": 409, "error": "conflict"},
+        {"policyId": 10, "result": {}, "error": null},
+    ]});
+    assert_eq!(
+        check(&value, &EACH, None).unwrap_err().to_string(),
+        "1 of 2 items failed"
+    );
+}

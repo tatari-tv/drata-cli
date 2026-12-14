@@ -4,6 +4,10 @@
 //! (`Rows::TopLevelArray`), and custom-data record and session upsert return a
 //! bulk array or one object for a single item (`Rows::ArrayOrSingleObject`).
 //!
+//! One op answers one item per request: `user assigned-policy acknowledge`
+//! sends one POST per policy (`post_each`), and each request's outcome becomes
+//! a row under `data` (rule `EACH`).
+//!
 //! The rule (plan Overview): print every row, then exit 1 if any row reports a
 //! failure status. Some bulk ops answer a non-2xx (409, 422, 500) when no item
 //! succeeded, still with every row; those rows print too, and the command fails
@@ -69,6 +73,13 @@ pub const GENERATE_STATUS: Rule = Rule {
 /// DCF suggestion acceptance: rows under `data`, each with an `error` that is
 /// null when the request was processed.
 pub const ACCEPT_ERROR: Rule = Rule {
+    rows: Rows::Key("data"),
+    failed: error_failed,
+};
+
+/// One POST per item (`post_each`): rows under `data`, each with an `error`
+/// that is null when its request succeeded.
+pub const EACH: Rule = Rule {
     rows: Rows::Key("data"),
     failed: error_failed,
 };
@@ -158,6 +169,49 @@ pub async fn post(client: &DrataClient, config: &Config, path: &str, body: Value
     let result = check(&value, &rule, http_status);
     debug!(path, ok = result.is_ok(), "bulk post complete");
     result
+}
+
+/// The result row of one item's request: `{<key_name>: key, "result": body,
+/// "error": null}` on success; on failure the HTTP `status` (when the server
+/// answered) and `error`, the formatted message carrying the server's own. Pure.
+pub fn item_row(key_name: &str, key: &Value, outcome: &Result<Value>) -> Value {
+    let mut row = serde_json::Map::new();
+    row.insert(key_name.to_string(), key.clone());
+    match outcome {
+        Ok(body) => {
+            row.insert("result".to_string(), body.clone());
+            row.insert("error".to_string(), Value::Null);
+        }
+        Err(err) => {
+            if let Some(api) = err.downcast_ref::<ApiError>() {
+                row.insert("status".to_string(), Value::from(api.status.as_u16()));
+            }
+            row.insert("error".to_string(), Value::String(format!("{err:#}")));
+        }
+    }
+    Value::Object(row)
+}
+
+/// POST `body` to each item's path, in order, one request per item. A failed
+/// request does not stop the rest. Prints `{"data": [row, ...]}` (`item_row`),
+/// then fails naming how many items failed (rule `EACH`).
+#[instrument(skip(client, config, items, body))]
+pub async fn post_each(
+    client: &DrataClient,
+    config: &Config,
+    key_name: &str,
+    items: &[(Value, String)],
+    body: &Value,
+) -> Result<()> {
+    let mut rows = Vec::with_capacity(items.len());
+    for (key, path) in items {
+        let outcome = client.post(path, body.clone()).await;
+        debug!(path, ok = outcome.is_ok(), "per-item post");
+        rows.push(item_row(key_name, key, &outcome));
+    }
+    let value = serde_json::json!({ "data": rows });
+    print_value(&value, &config.output_format);
+    check(&value, &EACH, None)
 }
 
 #[cfg(test)]

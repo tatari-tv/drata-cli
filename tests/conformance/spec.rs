@@ -188,7 +188,8 @@ pub fn numeric_position(path: &str, name: &str) -> bool {
 }
 
 /// The prefix a string id takes at a path position, from the spec's string
-/// branch ("prefixed with 'roleArn:'"); empty when the spec names none.
+/// branch ("prefixed with 'roleArn:'") or the param's own description ("of the
+/// form 'email:value'"); empty when the spec names none.
 pub fn string_prefix(path: &str, name: &str) -> String {
     let item = root().get("paths").and_then(|p| p.get(path)).unwrap_or(&Value::Null);
     for op in item.as_object().into_iter().flat_map(|m| m.values()) {
@@ -198,6 +199,13 @@ pub fn string_prefix(path: &str, name: &str) -> String {
                 || p.get("name").and_then(Value::as_str) != Some(name)
             {
                 continue;
+            }
+            let own = p.get("description").and_then(Value::as_str).unwrap_or("");
+            if let Some(rest) = own.split("of the form '").nth(1)
+                && let Some(form) = rest.split('\'').next()
+                && let Some(prefix) = form.strip_suffix("value")
+            {
+                return prefix.to_string();
             }
             let branches = p
                 .pointer("/schema/oneOf")

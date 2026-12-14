@@ -1,13 +1,19 @@
-//! `drata user ...` - users and roles (read-only).
+//! `drata user ...` - users, roles, and the policies assigned to a user.
 //!
-//! Covers GET /users, GET /users/{userId}, GET /roles, GET /roles/{roleId},
-//! GET /roles/{roleId}/users. All read-only; no create/update/delete curated here.
+//! Reads: GET /users, GET /users/{userId}, GET /roles, GET /roles/{roleId},
+//! GET /roles/{roleId}/users. `user assigned-policy` (`user/policy.rs`) lists a
+//! user's assigned policies and acknowledges them on the user's behalf, the one
+//! write under `user`: guarded, confirmed, one POST per policy. Users and roles
+//! themselves have no create, update or delete in the API.
 //! Confirmed camelCase fields from spec: `firstName`, `lastName`, `jobTitle`,
 //! `createdAt`, `drataTermsAgreedAt`.
+
+pub mod policy;
 
 use crate::cli::{UserAction, UserFilters};
 use crate::client::DrataClient;
 use crate::config::Config;
+use crate::confirm::ConfirmFn;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
@@ -31,8 +37,17 @@ fn expanded<E: clap::ValueEnum>(base: impl Into<String>, expand: &[E]) -> String
     q.finish()
 }
 
-pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config) -> Result<()> {
+/// `--example` for the one user verb with a JSON body.
+pub fn example_if_requested(action: &UserAction) -> Option<Result<String>> {
     match action {
+        UserAction::AssignedPolicy { action } => policy::example_if_requested(action),
+        _ => None,
+    }
+}
+
+pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
+    match action {
+        UserAction::AssignedPolicy { action } => policy::handle(action, client, config, confirm).await,
         UserAction::List {
             all,
             filters,

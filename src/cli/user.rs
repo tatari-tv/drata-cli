@@ -1,4 +1,5 @@
-//! clap types for `drata user ...`: users and roles.
+//! clap types for `drata user ...`: users, roles and a user's assigned
+//! policies.
 
 use super::ListArgs;
 use clap::{Args, Subcommand, ValueEnum};
@@ -19,6 +20,14 @@ pub enum UserExpand {
 #[clap(rename_all = "camelCase")]
 pub enum RoleExpand {
     Permissions,
+}
+
+/// Sub-objects an assigned-policy read can expand (spec `UserPoliciesExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum UserPolicyExpand {
+    Policy,
+    PolicyVersion,
 }
 
 /// The filters `user list` and `user role-users` share.
@@ -82,5 +91,66 @@ pub enum UserAction {
         filters: UserFilters,
         #[command(flatten)]
         list: ListArgs,
+    },
+    /// List a user's assigned policies, or acknowledge them on the user's behalf
+    AssignedPolicy {
+        #[command(subcommand)]
+        action: AssignedPolicyAction,
+    },
+}
+
+/// What `acknowledge` does and does not do, shown under its `--help`.
+const ACKNOWLEDGE_HELP: &str = "\
+Irreversible: Drata has no op to un-acknowledge a policy.
+
+The key acts for any user it reaches: <USER> names whose acknowledgement this \
+records, and it need not be the key's owner. A preamble naming the user, the \
+policies and acceptedAt prints on stderr (also under --yes), then one confirm \
+covers the batch.
+
+One POST per <POLICY_ID>, in order. Every result prints; a failure (a 409 \
+prints the server's message) does not stop the rest, and the command exits 1 \
+if any failed.
+
+On a lost response, read back with `drata user assigned-policy list <USER>` \
+before retrying.";
+
+#[derive(Subcommand, Debug)]
+pub enum AssignedPolicyAction {
+    /// List the policies assigned to a user, with their acceptedAt
+    List {
+        /// User ID, or `email:<address>`
+        user: String,
+        /// Sub-objects to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<UserPolicyExpand>,
+        /// Stream all pages as NDJSON instead of buffering
+        #[arg(long, conflicts_with = "count")]
+        all: bool,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Acknowledge policies on behalf of a user (irreversible)
+    #[command(after_help = ACKNOWLEDGE_HELP)]
+    Acknowledge {
+        /// User ID, or `email:<address>`, whose acknowledgement this records
+        #[arg(required_unless_present = "example")]
+        user: Option<String>,
+        /// Policy IDs to acknowledge (space-separated), one request each, in order
+        #[arg(required_unless_present = "example", num_args = 1..)]
+        policy_id: Vec<String>,
+        /// When the user accepted, RFC 3339 (e.g. 2026-12-01T00:00:00.000Z); the
+        /// server refuses one older than a year (required unless --data or --example)
+        #[arg(long)]
+        accepted_at: Option<String>,
+        /// How and where the user acknowledged the policies
+        #[arg(long)]
+        details: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
     },
 }

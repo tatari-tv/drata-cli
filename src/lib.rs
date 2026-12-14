@@ -54,6 +54,7 @@ pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
         Commands::Framework { action } => resources::framework::example_if_requested(action),
         Commands::Asset { action } => resources::asset::example_if_requested(action),
         Commands::Register { action } => resources::register::example_if_requested(action),
+        Commands::User { action } => resources::user::example_if_requested(action),
         Commands::Monitor { action } => resources::monitor::example_if_requested(action),
         Commands::ComplianceCheckExclusion { action } => resources::compliance::example_if_requested(action),
         Commands::CustomField { action } => resources::custom::example_if_requested(action),
@@ -298,7 +299,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             resources::register::handle(action, client, config, confirm).await?;
         }
         Commands::User { action } => {
-            resources::user::handle(action, client, config).await?;
+            resources::user::handle(action, client, config, confirm).await?;
         }
         Commands::Monitor { action } => {
             resources::monitor::handle(action, client, config, confirm).await?;

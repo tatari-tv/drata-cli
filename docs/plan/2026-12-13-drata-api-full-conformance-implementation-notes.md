@@ -377,3 +377,46 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - Should the debug-only `DRATA_TEST_BASE_URL` seam be documented anywhere (README), or stay test-internal?
+
+## Orchestrator decisions after Phase 7
+
+### Design decisions
+- Phase 7 open question (`DRATA_TEST_BASE_URL`, debug-only base-URL override in `DrataClient::new`): stays out of the README, because it is a test seam, not a user feature. Its `#[cfg(debug_assertions)]` gate is the safety property: a release build cannot send the key to another host. The doc comment at the definition names that reason.
+- Phase 7 landed as two commits (3890675 + 195aa10): the second closes two gaps the orchestrator found at report review (the `ACCOUNT` id column, exit 0 at the process level). Kept as two commits rather than rewriting history.
+
+### Deviations
+- Table headers renamed to `*_ID` (`ACCOUNT_ID`, `CONNECTION_ID`, `TARGET_ID`, `ASSESSMENT_ID`, `WORKSPACE_ID`, `REQUEST_ID`): a `--output table` change only. JSON output is unchanged, so it is not on the breaking-changes list.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+## Phase 8: User assigned policies
+
+### Design decisions
+- Child module per the vertical: `src/resources/user/policy.rs` (`list_path`, `acknowledge_paths`, `acknowledge_body`, `preamble`, `confirm_target`, `handle`), clap types `AssignedPolicyAction` and `UserPolicyExpand` (spec `UserPoliciesExpandEnum`) in `src/cli/user.rs`, reached as `UserAction::AssignedPolicy`. `user::handle` now takes the `ConfirmFn`; `src/lib.rs` passes it and gains the `Commands::User` `--example` arm. The `user.rs` doc comment and the `user` command's about no longer say read-only
+- `<USER>`: `policy.rs` `check_user` accepts a positive integer or `email:` plus a non-empty address, else `PathIdFormError` (exit 2) before any request, on both `list` and `acknowledge`. A `%` in the address is refused like `connection.rs` `check_connection_id` does (a pre-encoded value would be encoded twice). `path::build` encodes it as one segment
+- Acknowledge order: build every path first (one bad `<POLICY_ID>` or `<USER>` sends nothing, exit 2), `require_writes` on each path, merge and require `acceptedAt`, stderr preamble `acknowledging policies <ids> on behalf of user <USER>, acceptedAt <value>` (printed whatever `--yes` says, since the handler never sees it), one `confirm("POST", "<first path> (first of N policies)")`, then the POSTs
+- Per-item results: `src/resources/bulk.rs` gains `post_each` (one POST per item, in order, never stops on a failure), `item_row` and rule `EACH` (rows under `data`, failed by the existing `error_failed`). A success row is `{"policyId", "result", "error": null}`; a failure row carries `status` (when the server answered) and `error`, the formatted message, which holds the server's `message` (the 409 case). Output is one `{"data": [...]}` document after the last POST; exit 1 with `N of M items failed` if any row failed
+- `list` reuses `print_list_as` with `ListArgs` (`--sort createdAt|updatedAt`, `--sort-dir`, `--count`) and `--all`; the fail-closed drain covers the page checks `acks.py` hand-rolls
+- `--example` prints `spec::example_for_operation` for the acknowledge op: `{"acceptedAt": "2023-01-01T00:00:00.000Z", "details": "Accepted in Confluence via plugin"}`
+- Help: about "Acknowledge policies on behalf of a user (irreversible)"; `after_help` (shown on `-h` and `--help`) says it is irreversible with no un-acknowledge op, acts for any user the key reaches, describes preamble/confirm and per-item exit, and says to read back with `list` after a lost response
+- Command-table rows: all user rows moved to `tests/commands/user.rs` (`USER_ROWS`, chained in `table.rs` `rows()`), plus the two new rows. `CURATED_FLOOR` raised to 237
+- Conformance harness: `tests/conformance/spec.rs` `string_prefix` also reads the param's own description `of the form '<prefix>value'` (the spec's `userId` wording), so test 5 sends `email:s0/a?b#c` at `{userId}` and a strict `<USER>` check passes it. Spec-derived, not an exemption: every `/users/{userId}` row now gets the `email:` form
+- Tests: `tests/user.rs` `acknowledge_body_is_accepted_at_and_details` (exact bytes with and without `--details`), `acknowledge_batch_continues_and_exits_1` (built binary through `DRATA_TEST_BASE_URL`: ids `9 10`, 9 answered 409, both POSTs in order, both rows printed, server message in row 9, preamble on stderr under `--yes`, exit code 1), plus one confirm per batch, refusal sends nothing, bad `<USER>` exits 2 with no request or confirm, list prints `{"data": [...]}` with no `pagination`, a page with no `pagination` fails. Unit tests in `src/resources/user/policy/tests.rs` and `src/resources/bulk/tests.rs`
+- Bite checks: `post_each` stopping after the first failure fails `acknowledge_batch_continues_and_exits_1`; dropping `details` from the body fails `acknowledge_body_is_accepted_at_and_details`
+
+### Deviations
+- `acknowledge` also takes `--data` (not in the API Design synopsis): the Architecture rule puts `--data` on every JSON-body command and `every_json_body_op_accepts_data` enforces it. `--accepted-at` is therefore `Option` in clap and required on the merged body, the Phase 2 pattern. Flags-only, the body is exactly `{"acceptedAt"}` plus `"details"` when given
+- `<USER>` and `<POLICY_ID>` are optional in clap (`required_unless_present = "example"`) so `acknowledge --example` parses alone, as `examples_are_valid` needs
+- `--yes` is the existing global flag, not a new per-command flag: same spelling, same effect
+
+### Tradeoffs
+- One `{"data": [...]}` document after the batch vs one row printed per POST as it lands: one JSON document parses with `jq` and matches every other per-item op; the cost is that a killed process prints nothing, which the help's "read back with `list`" covers
+- `email:` checked for non-empty and no `%` only, vs a full address check: whether the address is a valid email is the server's rule (the doc's non-goal on client copies of server rules)
+- `require_writes` on every path vs the first: same method and backend, so one would do; checking each costs nothing and holds if the guard ever reads the path
+
+### Open questions
+- None.

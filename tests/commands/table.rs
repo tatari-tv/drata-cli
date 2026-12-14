@@ -101,18 +101,22 @@ mod vendor;
 #[path = "ticket.rs"]
 mod ticket;
 
+#[path = "user.rs"]
+mod user;
+
 /// Every row: the vendor rows (`tests/commands/vendor.rs`), the ticket rows
-/// (`tests/commands/ticket.rs`) and the rest. Split across files only to stay
-/// under the 1500-line limit.
+/// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`) and
+/// the rest. Split across files only to stay under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
     vendor::VENDOR_ROWS
         .iter()
         .chain(ticket::TICKET_ROWS)
+        .chain(user::USER_ROWS)
         .chain(NON_VENDOR_ROWS)
 }
 
 /// Every row not under `vendor`, `vendor-*`, `vendor security-review`,
-/// `<parent> ticket` or `ticketing-connection`.
+/// `<parent> ticket`, `ticketing-connection` or `user`.
 const NON_VENDOR_ROWS: &[Row] = &[
     // risks
     row(
@@ -554,12 +558,6 @@ const NON_VENDOR_ROWS: &[Row] = &[
         &["register", "remove", "1"],
         Empty,
     ),
-    // users and roles
-    row("GET", "/users", &["user", "list"], Page),
-    row("GET", "/users/{userId}", &["user", "get", "1"], Object),
-    row("GET", "/roles", &["user", "roles"], Page),
-    row("GET", "/roles/{roleId}", &["user", "role", "1"], Object),
-    row("GET", "/roles/{roleId}/users", &["user", "role-users", "1"], Page),
     // monitoring tests
     row(
         "GET",
