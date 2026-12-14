@@ -20,14 +20,6 @@ pub fn op(method: &str, path: &str) -> &'static Value {
         .unwrap_or_else(|| panic!("no spec op {method} {path}"))
 }
 
-pub fn first_tag(op: &Value) -> &str {
-    op.get("tags")
-        .and_then(Value::as_array)
-        .and_then(|t| t.first())
-        .and_then(Value::as_str)
-        .unwrap_or("")
-}
-
 /// Follow `$ref` until a schema with no `$ref`.
 pub fn resolve(schema: &'static Value) -> &'static Value {
     let mut s = schema;

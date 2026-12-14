@@ -3,7 +3,7 @@
 //! says users left out are removed.
 
 use super::{example, merged, require};
-use crate::cli::{AccessReviewAppAction, AccessReviewAppUsersAction, ReviewUser, RoleGrant};
+use crate::cli::{AccessReviewAppAction, AccessReviewAppUsersAction, ReviewUser, RoleGrant, review_users, role_grants};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
@@ -262,9 +262,16 @@ async fn handle_users(
             example: _,
         } => {
             let path = users_path(require(*application_id, "<application_id>", "app users set")?)?;
-            debug!(path, users = users.len(), "access-review app users set");
+            let users = review_users(users).map_err(eyre::Error::msg)?;
+            let roles = role_grants(roles).map_err(eyre::Error::msg)?;
+            debug!(
+                path,
+                users = users.len(),
+                roles = roles.len(),
+                "access-review app users set"
+            );
             client.require_writes("PUT", &path)?;
-            let body = build_users_body(users, roles, data.as_deref())?;
+            let body = build_users_body(&users, &roles, data.as_deref())?;
             if !confirm("PUT", &users_set_prompt(&path, &body))? {
                 bail!("aborted");
             }

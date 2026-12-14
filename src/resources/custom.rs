@@ -56,6 +56,7 @@ pub async fn handle_field(
         CustomFieldAction::Create {
             name,
             description,
+            clear_description,
             field_type,
             hidden,
             required,
@@ -67,6 +68,7 @@ pub async fn handle_field(
             let flags = field::CreateFlags {
                 name: name.as_deref(),
                 description: description.as_deref(),
+                clear_description: *clear_description,
                 field_type: field_type.as_ref(),
                 hidden: *hidden,
                 required: *required,

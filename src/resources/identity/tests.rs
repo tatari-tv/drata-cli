@@ -130,3 +130,29 @@ fn examples_come_from_each_kinds_own_op() {
         assert!(skeleton.get("action").is_some(), "{kind:?}: {skeleton}");
     }
 }
+
+#[test]
+fn client_type_takes_the_live_spec_addition() {
+    assert_eq!(client_type("thoropass").unwrap(), "THOROPASS");
+}
+
+#[test]
+fn run_action_example_is_a_valid_link_user_request() {
+    for kind in [Kind::Infrastructure, Kind::VersionControl] {
+        let body: Value = serde_json::from_str(&example(kind).unwrap()).unwrap();
+        assert_eq!(body["action"], json!("linkUser"));
+        assert!(body.get("reason").is_none());
+        assert!(check_merged(&body).is_ok());
+    }
+}
+
+#[test]
+fn merged_body_rules_match_the_flag_rules() {
+    assert!(check_merged(&json!({"action": "linkUser", "userId": 1})).is_ok());
+    assert!(check_merged(&json!({"action": "linkUser"})).is_err());
+    assert!(check_merged(&json!({"action": "linkUser", "userId": 1, "reason": "x"})).is_err());
+    assert!(check_merged(&json!({"action": "markServiceAccount", "reason": "x"})).is_ok());
+    assert!(check_merged(&json!({"action": "markServiceAccount"})).is_err());
+    assert!(check_merged(&json!({"action": "unlinkUser", "userId": 1})).is_err());
+    assert!(check_merged(&json!({"action": "unlinkUser"})).is_ok());
+}

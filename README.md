@@ -329,6 +329,8 @@ drata upload-url create --purpose evidence --workspace 1 --include-web-upload-ur
 
 Only one review period may be active on the account at a time. `app users set`
 replaces the application's full user list: users omitted from it are removed.
+`--user` takes three values and `--role` two, each repeatable, taken whole: an
+identity id may contain `:` (an AWS ARN).
 
 ```
 drata access-review app list
@@ -337,7 +339,7 @@ drata access-review app create --name "Okta" --reviewer-id 42
 drata access-review app update <application_id> --reviewer-id 42 43
 drata access-review app remove <application_id>
 drata access-review app users list <application_id>
-drata access-review app users set <application_id> --user IDENTITY:USERNAME:EMAIL --role IDENTITY:ROLE
+drata access-review app users set <application_id> --user IDENTITY_ID USERNAME EMAIL --role IDENTITY_ID ROLE
 drata access-review period list --status active
 drata access-review period get <period_id>
 drata access-review period create --starting-date 2026-11-01T00:00:00Z --ending-date 2026-12-01T00:00:00Z --application APP_ID:REVIEWER_ID
@@ -432,6 +434,7 @@ drata company get
 
 ```
 drata workspace list
+drata workspace list --expand frameworks personnelScope
 ```
 
 ### Users and Roles

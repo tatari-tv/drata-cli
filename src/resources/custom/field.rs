@@ -35,6 +35,7 @@ pub fn get_path(custom_field_id: &str) -> Result<String> {
 pub struct CreateFlags<'a> {
     pub name: Option<&'a str>,
     pub description: Option<&'a str>,
+    pub clear_description: bool,
     pub field_type: Option<&'a CustomFieldType>,
     pub hidden: bool,
     pub required: bool,
@@ -52,6 +53,7 @@ pub fn build_create_body(flags: &CreateFlags<'_>, data: Option<&str>) -> Result<
     given
         .set_opt("name", flags.name)
         .set_opt("description", flags.description)
+        .set_if("description", flags.clear_description, Value::Null)
         .set_opt("fieldType", flags.field_type.map(wire_name))
         .set_if("isHidden", flags.hidden, true)
         .set_if("isRequired", flags.required, true);
@@ -96,6 +98,15 @@ pub fn build_create_body(flags: &CreateFlags<'_>, data: Option<&str>) -> Result<
             bail!("--option is only for an OPTIONS field (numeric options and currency go through --data)")
         }
         _ => {}
+    }
+    for (field_type, key) in [
+        (CustomFieldType::Currency, "currency"),
+        (CustomFieldType::OptionsNumeric, "numericOptions"),
+    ] {
+        let name = wire_name(&field_type);
+        if body["fieldType"] == name.as_str() && body.get(key).is_none_or(Value::is_null) {
+            bail!("a {name} field requires `{key}` in --data (the spec requires it when fieldType is {name})");
+        }
     }
     if let Some(object) = body.as_object_mut() {
         object.entry("isHidden").or_insert(Value::Bool(false));

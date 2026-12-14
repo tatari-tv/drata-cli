@@ -121,6 +121,8 @@ pub const RENAMES: &[Rename] = &[
     on("GET", VENDORS, "status", "single-status"),
     on("GET", VENDORS, "category", "single-category"),
     on("GET", VENDORS, "type", "single-type"),
+    // The custom field list's visibility filter is `--hidden`, as on create.
+    on("GET", "/custom-field-definitions", "isHidden", "hidden"),
     // Vendor search's renewal date range.
     on("GET", "/vendors-search", "renewalDateGte", "renewal-from"),
     on("GET", "/vendors-search", "renewalDateLte", "renewal-to"),

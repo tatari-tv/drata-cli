@@ -18,6 +18,7 @@ fn create(
     let flags = CreateFlags {
         name,
         description,
+        clear_description: false,
         field_type,
         hidden,
         required,
@@ -146,4 +147,44 @@ fn create_requires_name_and_type_and_bounds_lengths() {
         ))
         .contains("191")
     );
+}
+
+#[test]
+fn currency_and_numeric_options_fields_require_their_body_key() {
+    let flags = CreateFlags {
+        name: Some("n"),
+        field_type: Some(&CustomFieldType::Currency),
+        ..CreateFlags::default()
+    };
+    let err = build_create_body(&flags, None).unwrap_err().to_string();
+    assert!(err.contains("CURRENCY") && err.contains("`currency`"), "{err}");
+    let body = build_create_body(&flags, Some(r#"{"currency": {"code": "USD"}}"#)).unwrap();
+    assert_eq!(body["currency"], json!({"code": "USD"}));
+    let null = build_create_body(&flags, Some(r#"{"currency": null}"#))
+        .unwrap_err()
+        .to_string();
+    assert!(null.contains("`currency`"), "{null}");
+
+    let flags = CreateFlags {
+        name: Some("n"),
+        field_type: Some(&CustomFieldType::OptionsNumeric),
+        ..CreateFlags::default()
+    };
+    let err = build_create_body(&flags, None).unwrap_err().to_string();
+    assert!(
+        err.contains("OPTIONS_NUMERIC") && err.contains("`numericOptions`"),
+        "{err}"
+    );
+    assert!(build_create_body(&flags, Some(r#"{"numericOptions": [1, 2]}"#)).is_ok());
+}
+
+#[test]
+fn clear_description_sends_null() {
+    let flags = CreateFlags {
+        name: Some("n"),
+        clear_description: true,
+        field_type: Some(&CustomFieldType::Text),
+        ..CreateFlags::default()
+    };
+    assert_eq!(build_create_body(&flags, None).unwrap()["description"], Value::Null);
 }

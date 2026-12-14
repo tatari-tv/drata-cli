@@ -56,8 +56,11 @@ pub enum CustomFieldAction {
         #[arg(long, required_unless_present_any = ["data", "example"])]
         name: Option<String>,
         /// What the field is for (max 30000 chars)
-        #[arg(long)]
+        #[arg(long, conflicts_with = "clear_description")]
         description: Option<String>,
+        /// Send `description: null` (no description)
+        #[arg(long)]
+        clear_description: bool,
         /// Data type (required unless --data/--example)
         #[arg(
             long,

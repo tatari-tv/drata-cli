@@ -296,3 +296,46 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 - The scalar `GET /vendors` flags are spelled `--single-status | --single-category | --single-type`. Is that the spelling you want, or something else (`--status-eq`, ...)?
 - `tatari-tv/tatari-skills` `plugins/sec/skills/vendor-eval/SKILL.md` says vendor "data classes need `drata raw`". `vendor create --data-accessed-or-processed-list` now covers them. That is a cross-repo edit for the parent (or Phase 20's cutover), not this phase
 - The spec describes `integrations` as "List of vendor IDs"; the flag is `--integration` with help "Integration IDs (spec `integrations`)". Phase 19's shakedown could confirm which ids the server means
+
+## Orchestrator decisions after Phase 5
+
+### Design decisions
+- Phase 5 open question 1 (`--single-status | --single-category | --single-type` for the scalar `GET /vendors` filters): keep them. The array flags keep their existing spelling, so no working command line breaks, and the rename table records the mapping.
+- Phase 5 open question 2 (`tatari-skills` vendor-eval SKILL.md says vendor data classes need `drata raw`): outside this plan's blast radius (Phase 20 covers soc2-policy-docs only). Reported to the author at handoff as a follow-up; no cross-repo edit here.
+- Phase 5 open question 3 (body `integrations` id kind, create-with-file transport): Phase 19 records the transport (already planned). `integrations` is recorded unverified live unless the approved `create-with-file` run exercises it; `vendor create` is not on the approved live-write list.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+## Phase 6: Conformance, connections / access reviews / identities / custom fields
+
+### Design decisions
+- `CONFORMANCE_DOMAIN` is deleted. `tests/conformance/harness.rs` `all_rows()` replaces `domain_rows(domain)`, and `first_tag` (its only user) left `tests/conformance/spec.rs`. All ten conformance tests run over every command-table row, so the five last tags (Access Reviews, Custom Field Definitions, Infrastructure User Identities, Version Control User Identities, Workspaces) and any other tag are covered with no list to maintain
+- B2-02: `src/cli.rs` `WorkspaceExpand` (`frameworks`, `personnelScope`, the spec's `WorkspaceExpandEnum` values) on `workspace list --expand`; `src/resources/workspace.rs` `list_path` sends each as `expand[]`
+- B2-03: `src/resources/custom/field.rs` `build_create_body` refuses, on the merged body before the confirm, `fieldType: CURRENCY` without a non-null `currency` and `OPTIONS_NUMERIC` without a non-null `numericOptions`, naming the key and the spec rule. `--data` is the way to supply them (help already says non-text options go through `--data`)
+- B2-04: `src/cli/access.rs` `--user` is `num_args = 3` (`IDENTITY_ID USERNAME EMAIL`) and `--role` is `num_args = 2` (`IDENTITY_ID ROLE`), both `ArgAction::Append`, so each argv word is one value and is never split. They are `Vec<String>` in clap; `review_users` / `role_grants` group the flat values into `ReviewUser` / `RoleGrant` at dispatch (`src/resources/access/app.rs`), then `build_users_body` is unchanged (duplicate identity, unknown-identity role and repeated role checks still run before the confirm). The colon-joined parsers `review_user` / `role_grant` are gone. Breaking, per the doc
+- B2-05: `src/resources/identity.rs` `example` drops `reason` from the spec-merged skeleton, leaving a valid `linkUser` request. `check_merged` applies the flag rules (`userId` only with `linkUser` and required by it, `reason` only with `markServiceAccount` and required by it) to the merged body, so a body from `--data` meets the rules the flags do, before the confirm
+- Appendix C rows owned by Phase 6: `--client-type` on both identity lists takes `THOROPASS`. The embedded spec already carries it; the parser is spec-backed, so `src/resources/identity/tests.rs` `client_type_takes_the_live_spec_addition` pins it. `--client-type`'s parser became `ClientTypeParser` (`src/cli/identity.rs`), a `TypedValueParser` like `EventTypeParser`, because conformance test 6 reads the flag's possible values and the old function parser offered none. `client_type(raw)` stays as its core
+- Conformance fallout of widening to every row, closed by construction: `custom-field create --clear-description` (the spec marks `description` nullable; conformance test 8); rename row `GET /custom-field-definitions` `isHidden` -> `--hidden` (conformance test 1); the command-table row for `app users set` now passes `--user a jane jane@acme.com`
+- Appendix B: `tests/appendix_b/b2.rs` holds `b2_02`..`b2_05`; with `b2_01` in the parent file, `cargo test --test appendix_b b2_` runs 5. Bite checks, each run once with the fix reverted by a one-line mutation, each failed and passed restored: `b2_02` (`expand[]` not pushed), `b2_03` (conditional rule disabled), `b2_04` (identity id cut at the first `:`), `b2_05` twice (`check_merged` not called; `reason` left in the example)
+- Wire test for the criterion: `tests/access.rs` `an_identity_id_with_colons_is_sent_whole` sends `access-review app users set 1 --user arn:aws:iam::1:user/a a a@b.c --role <arn> org:admin` and asserts `identityId` is the whole ARN and the role is whole
+- README: `app users set` shows the three-value `--user` and two-value `--role` form and says values are taken whole; `workspace list --expand` example
+
+### Deviations
+- B2-05's fix is two parts, not one: the example loses `reason`, and the `--data` path gets the flag rules. The row names only the example; but the `--data` path sent any combination unchecked, and the doc's rule that validation runs on the merged body asks for it
+- B2-04 test changes: `tests/access.rs`, `tests/enums.rs`, `src/resources/access/app/tests.rs` argv moved to the new form; `user_flag_parses_exactly_three_parts` and `user_flag_rejects_a_missing_empty_or_fourth_part` became `user_values_are_taken_whole_and_grouped_by_three` and `user_values_reject_a_short_group_or_an_empty_value`, `role_flag_takes_everything_after_the_first_colon_literally` became `role_values_are_taken_whole_and_grouped_by_two`
+- Multiple users in one `--user` occurrence (`--user a b c d e f`) no longer parses: `--user` is repeated per user, the `ticket create --field` pattern the doc names
+
+### Tradeoffs
+- `Vec<String>` flattened and grouped at dispatch vs a typed `Vec<ReviewUser>`: clap's value parser sees one word at a time, so it cannot build a three-part struct; the ticket `--field` precedent keeps strings and groups later
+- Dropping `reason` from the example vs choosing `markServiceAccount` as the sample action: `linkUser` is the first action and the spec's `userId` example is the one already present, so dropping the single stray key is the smaller change
+- `--client-type` as a parser type vs a spec-derived `ValueEnum`: the enum is hundreds of values that grow each release; same reasoning as `event list --type`
+
+### Open questions
+- None.

@@ -8,6 +8,8 @@ mod table;
 
 #[path = "appendix_b/b1.rs"]
 mod b1;
+#[path = "appendix_b/b2.rs"]
+mod b2;
 #[path = "appendix_b/b3.rs"]
 mod b3;
 #[path = "appendix_b/b4.rs"]

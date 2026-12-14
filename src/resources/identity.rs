@@ -140,10 +140,39 @@ enum Verb<'a> {
     },
 }
 
+/// The spec's `reason` belongs to `markServiceAccount` alone, so the skeleton
+/// (the spec's per-property examples merged) drops it: what remains is a valid
+/// `linkUser` request, accepted by the same rules the flags apply.
 fn example(kind: Kind) -> Result<String> {
     let template = kind.actions_template();
-    spec::example_for_operation(crate::backend::Backend::Drata, "POST", template)?
-        .ok_or_else(|| eyre::eyre!("operation `POST {template}` has no JSON request body"))
+    let skeleton = spec::example_for_operation(crate::backend::Backend::Drata, "POST", template)?
+        .ok_or_else(|| eyre::eyre!("operation `POST {template}` has no JSON request body"))?;
+    let mut body: Value = serde_json::from_str(&skeleton)?;
+    if let Some(object) = body.as_object_mut() {
+        object.remove("reason");
+    }
+    Ok(format!("{}\n", serde_json::to_string_pretty(&body)?))
+}
+
+/// The action rules on the merged body, so a body from `--data` meets the same
+/// rules as the flags. Pure.
+fn check_merged(payload: &Value) -> Result<()> {
+    let action = payload.get("action").and_then(Value::as_str).unwrap_or_default();
+    let user_id = payload.get("userId").filter(|v| !v.is_null());
+    let reason = payload.get("reason").filter(|v| !v.is_null());
+    if action == "linkUser" && user_id.is_none() {
+        bail!("--action linkUser requires --user-id");
+    }
+    if action != "linkUser" && user_id.is_some() {
+        bail!("userId is only valid with action linkUser");
+    }
+    if action == "markServiceAccount" && reason.is_none() {
+        bail!("--action markServiceAccount requires --reason");
+    }
+    if action != "markServiceAccount" && reason.is_some() {
+        bail!("reason is only valid with action markServiceAccount");
+    }
+    Ok(())
 }
 
 pub fn example_if_requested_infrastructure(action: &InfrastructureIdentityAction) -> Option<Result<String>> {
@@ -245,6 +274,7 @@ async fn handle(kind: Kind, verb: Verb<'_>, client: &DrataClient, config: &Confi
                 Flags::from(flags.as_object().cloned().unwrap_or_default()),
             )?;
             data::require(&payload, "action", "--action")?;
+            check_merged(&payload)?;
             debug!(path, noun = kind.noun(), "identity run-action");
             if !confirm("POST", &path)? {
                 bail!("aborted");

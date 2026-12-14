@@ -387,10 +387,21 @@ pub enum CompanyAction {
 // Workspaces
 // ---------------------------------------------------------------------------
 
+/// Sub-collections `workspace list` can expand (spec `WorkspaceExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum WorkspaceExpand {
+    Frameworks,
+    PersonnelScope,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum WorkspaceAction {
     /// List all workspaces
     List {
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<WorkspaceExpand>,
         #[command(flatten)]
         list: ListArgs,
     },

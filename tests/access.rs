@@ -92,13 +92,26 @@ async fn app_users_set_body_carries_every_user_passed_and_nothing_else() {
             "set",
             "7",
             "--user",
-            "1a2b:jane.doe:jane@acme.com",
-            "3c4d:bob:bob@acme.com",
-            "5e6f:eve:eve@acme.com",
+            "1a2b",
+            "jane.doe",
+            "jane@acme.com",
+            "--user",
+            "3c4d",
+            "bob",
+            "bob@acme.com",
+            "--user",
+            "5e6f",
+            "eve",
+            "eve@acme.com",
             "--role",
-            "1a2b:Admin",
-            "1a2b:ReadOnly",
-            "5e6f:Viewer",
+            "1a2b",
+            "Admin",
+            "--role",
+            "1a2b",
+            "ReadOnly",
+            "--role",
+            "5e6f",
+            "Viewer",
         ],
         ResponseTemplate::new(200).set_body_json(json!({"savedCount": 3})),
     )
@@ -119,7 +132,7 @@ async fn app_users_set_body_carries_every_user_passed_and_nothing_else() {
 async fn app_users_set_prompt_says_omitted_users_are_removed_and_a_no_sends_nothing() {
     let (confirm, seen) = recording(false);
     let r = run(
-        &["access-review", "app", "users", "set", "7", "--user", "a:b:c@d.e"],
+        &["access-review", "app", "users", "set", "7", "--user", "a", "b", "c@d.e"],
         object(),
         true,
         confirm,
@@ -165,8 +178,13 @@ async fn app_users_set_rejects_a_repeated_identity_before_any_request() {
             "set",
             "7",
             "--user",
-            "a:b:c@d.e",
-            "a:x:y@d.e",
+            "a",
+            "b",
+            "c@d.e",
+            "--user",
+            "a",
+            "x",
+            "y@d.e",
         ],
         object(),
         true,
@@ -346,7 +364,7 @@ async fn reads_are_plain_gets() {
 async fn mutations_are_blocked_without_a_write_credential() {
     for argv in [
         &["access-review", "app", "remove", "1"][..],
-        &["access-review", "app", "users", "set", "1", "--user", "a:b:c@d.e"][..],
+        &["access-review", "app", "users", "set", "1", "--user", "a", "b", "c@d.e"][..],
         &["access-review", "period", "run-action", "1", "--action", "complete"][..],
         &[
             "access-review",
@@ -391,9 +409,12 @@ async fn a_comma_is_never_a_list_separator() {
             "set",
             "7",
             "--user",
-            "1a2b:jane:jane@acme.com",
+            "1a2b",
+            "jane",
+            "jane@acme.com",
             "--role",
-            "1a2b:Admin,ReadOnly",
+            "1a2b",
+            "Admin,ReadOnly",
         ],
         object(),
     )
@@ -431,9 +452,12 @@ async fn a_role_for_a_user_not_in_the_set_fails_before_any_request() {
             "set",
             "7",
             "--user",
-            "1a2b:jane:jane@acme.com",
+            "1a2b",
+            "jane",
+            "jane@acme.com",
             "--role",
-            "9z:Admin",
+            "9z",
+            "Admin",
         ],
         object(),
         true,
@@ -447,4 +471,31 @@ async fn a_role_for_a_user_not_in_the_set_fails_before_any_request() {
             .contains("no --user gives")
     );
     assert!(r.requests.is_empty());
+}
+
+#[tokio::test]
+async fn an_identity_id_with_colons_is_sent_whole() {
+    let arn = "arn:aws:iam::1:user/a";
+    let req = sent(
+        &[
+            "access-review",
+            "app",
+            "users",
+            "set",
+            "1",
+            "--user",
+            arn,
+            "a",
+            "a@b.c",
+            "--role",
+            arn,
+            "org:admin",
+        ],
+        object(),
+    )
+    .await;
+    assert_eq!(
+        body(&req),
+        json!({"identities": [{"identityId": arn, "username": "a", "email": "a@b.c", "roles": ["org:admin"]}]})
+    );
 }

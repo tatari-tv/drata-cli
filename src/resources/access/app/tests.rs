@@ -1,14 +1,22 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::cli::{AccessReviewAppAction, review_user, role_grant};
+use crate::cli::{AccessReviewAppAction, review_users, role_grants};
 use serde_json::json;
 
+/// Test shorthand: `id:username:email`, ids here never contain `:`.
 fn user(raw: &str) -> ReviewUser {
-    review_user(raw).unwrap()
+    let words: Vec<String> = raw.split(':').map(String::from).collect();
+    review_users(&words).unwrap().remove(0)
 }
 
+/// Test shorthand: `id:role`, ids here never contain `:`.
 fn role(raw: &str) -> RoleGrant {
-    role_grant(raw).unwrap()
+    let (id, role) = raw.split_once(':').unwrap();
+    role_grants(&[id.to_string(), role.to_string()]).unwrap().remove(0)
+}
+
+fn words(raw: &[&str]) -> Vec<String> {
+    raw.iter().map(|w| w.to_string()).collect()
 }
 
 #[test]
@@ -157,49 +165,47 @@ fn example_only_for_body_verbs_with_the_flag() {
 }
 
 #[test]
-fn user_flag_parses_exactly_three_parts() {
+fn user_values_are_taken_whole_and_grouped_by_three() {
+    let arn = "arn:aws:iam::1:user/a";
+    let users = review_users(&words(&[arn, "a", "a@b.c", "1a2b", " jane ", "j@acme.com"])).unwrap();
     assert_eq!(
-        user("1a2b: jane.doe :jane@acme.com"),
-        ReviewUser {
-            identity_id: "1a2b".to_string(),
-            username: "jane.doe".to_string(),
-            email: "jane@acme.com".to_string(),
-        }
+        users,
+        vec![
+            ReviewUser {
+                identity_id: arn.to_string(),
+                username: "a".to_string(),
+                email: "a@b.c".to_string(),
+            },
+            ReviewUser {
+                identity_id: "1a2b".to_string(),
+                username: " jane ".to_string(),
+                email: "j@acme.com".to_string(),
+            },
+        ]
     );
 }
 
 #[test]
-fn user_flag_rejects_a_missing_empty_or_fourth_part() {
-    for raw in [
-        "1a2b",
-        "1a2b:jane",
-        "1a2b::jane@acme.com",
-        ":jane:jane@acme.com",
-        "1a2b:jane: ",
-        "1a2b:jane:jane@acme.com:Admin",
-    ] {
-        let err = review_user(raw).unwrap_err();
-        assert!(err.contains("IDENTITY_ID:USERNAME:EMAIL"), "{raw}: {err}");
-    }
+fn user_values_reject_a_short_group_or_an_empty_value() {
     assert!(
-        review_user("1a2b:jane:jane@acme.com:Admin")
+        review_users(&words(&["1a2b", "jane"]))
             .unwrap_err()
-            .contains("--role")
+            .contains("IDENTITY_ID USERNAME EMAIL")
     );
+    for raw in [["", "jane", "j@a.c"], ["1a2b", "", "j@a.c"], ["1a2b", "jane", " "]] {
+        let err = review_users(&words(&raw)).unwrap_err();
+        assert!(err.contains("empty"), "{raw:?}: {err}");
+    }
 }
 
 #[test]
-fn role_flag_takes_everything_after_the_first_colon_literally() {
-    assert_eq!(
-        role("1a2b:Admin,ReadOnly"),
-        RoleGrant {
-            identity_id: "1a2b".to_string(),
-            role: "Admin,ReadOnly".to_string(),
-        }
-    );
-    assert_eq!(role("1a2b:org:admin").role, "org:admin");
-    for raw in ["1a2b", "1a2b:", ":Admin"] {
-        let err = role_grant(raw).unwrap_err();
-        assert!(err.contains("IDENTITY_ID:ROLE"), "{raw}: {err}");
+fn role_values_are_taken_whole_and_grouped_by_two() {
+    let grants = role_grants(&words(&["arn:aws:iam::1:user/a", "org:admin,ro", "1a2b", "Admin"])).unwrap();
+    assert_eq!(grants[0].identity_id, "arn:aws:iam::1:user/a");
+    assert_eq!(grants[0].role, "org:admin,ro");
+    assert_eq!(grants[1].role, "Admin");
+    assert!(role_grants(&words(&["1a2b"])).unwrap_err().contains("IDENTITY_ID ROLE"));
+    for raw in [["", "Admin"], ["1a2b", ""]] {
+        assert!(role_grants(&words(&raw)).unwrap_err().contains("empty"), "{raw:?}");
     }
 }

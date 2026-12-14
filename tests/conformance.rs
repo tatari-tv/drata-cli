@@ -1,4 +1,4 @@
-//! Spec-driven conformance: every command-table row in the domain is checked
+//! Spec-driven conformance: every command-table row is checked
 //! against its op in the embedded spec, so a flag, body key, enum, example,
 //! label or page size that drifts from the spec fails here, not in review.
 //!
@@ -18,69 +18,12 @@ mod renames;
 mod spec;
 
 use harness::{
-    OBJECT_SAMPLES, arg, clear_flag_for, conflicts, content_type, domain_rows, flag_for, leaf, multipart_names,
+    OBJECT_SAMPLES, all_rows, arg, clear_flag_for, conflicts, content_type, flag_for, leaf, multipart_names,
     path_segments, possible_values, query_pairs, run,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
 use wiremock::MockServer;
-
-/// The spec tags these tests cover: every tag with no open Appendix B row
-/// after Phases 1-2 of `docs/plan/2026-12-13-drata-api-full-conformance.md`.
-/// Phases 3-6 add their areas' tags; Phase 6 deletes this list and the tests
-/// run over every row.
-const CONFORMANCE_DOMAIN: &[&str] = &[
-    "Assets",
-    "Audit Requests",
-    "Audits",
-    "Background Checks",
-    "Company",
-    "Compliance Check Exclusions",
-    "Control Notes",
-    "Control Owners",
-    "Control Tickets",
-    "Controls",
-    "Custom Connections",
-    "Custom Data Records",
-    "Device Documents",
-    "Devices",
-    "Events",
-    "Evidence",
-    "Evidence Library",
-    "Frameworks",
-    "Groups",
-    "HRIS User Identities",
-    "Monitoring Test Tickets",
-    "Monitoring Tests",
-    "Personnel",
-    "Policies",
-    "Policy Languages",
-    "Procurement Connection Mappings",
-    "Risk Documents",
-    "Risk Library",
-    "Risk Notes",
-    "Risk Registers",
-    "Risk Tickets",
-    "Risks",
-    "Standard Connections",
-    "Tasks",
-    "Ticketing Connections",
-    "Uploads",
-    "User Documents",
-    "User's Assigned Policies",
-    "Users and Roles",
-    "Vendor Agent Reviews",
-    "Vendor Criteria",
-    "Vendor Documents",
-    "Vendor Questionnaires",
-    "Vendor Risk Levels",
-    "Vendor Security Review Assessments",
-    "Vendor Security Review Notes",
-    "Vendor Security Review Observations",
-    "Vendor Security Reviews",
-    "Vendor Types",
-    "Vendors",
-];
 
 /// Query params no flag carries: the drain functions own them.
 const DRAIN_OWNED: &[&str] = &["cursor", "nextPage", "size"];
@@ -158,7 +101,7 @@ struct Run {
 async fn every_query_param_is_sent() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let params = spec::query_params(op);
         let wanted: Vec<_> = params
             .iter()
@@ -234,7 +177,7 @@ async fn every_query_param_is_sent() {
 /// Test 2: Every JSON-body op's command takes `--data`.
 #[test]
 fn every_json_body_op_accepts_data() {
-    let failures: Vec<String> = domain_rows(CONFORMANCE_DOMAIN)
+    let failures: Vec<String> = all_rows()
         .into_iter()
         .filter(|(_, op)| spec::body_content_types(op).iter().any(|c| c == "application/json"))
         .filter(|(row, _)| arg(leaf(row.argv).0, "data").is_none())
@@ -248,7 +191,7 @@ fn every_json_body_op_accepts_data() {
 async fn sent_body_keys_are_in_schema() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         if spec::body_content_types(op).is_empty() {
             continue;
         }
@@ -299,7 +242,7 @@ async fn sent_body_keys_are_in_schema() {
 async fn content_type_matches_spec() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let listed = spec::body_content_types(op);
         if listed.is_empty() {
             continue;
@@ -351,7 +294,7 @@ async fn id_positions(server: &MockServer, row: &table::Row, names: &[String]) -
 async fn every_path_id_is_encoded() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
-    for (row, _) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, _) in all_rows() {
         let names = spec::placeholders(row.path);
         if names.is_empty() {
             continue;
@@ -464,7 +407,7 @@ fn enums(op: &'static Value) -> Vec<(String, Vec<String>)> {
 async fn enum_flags_match_spec() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let (cmd, _) = leaf(row.argv);
         for (name, values) in enums(op) {
             let flag = flag_for(row.method, row.path, &name);
@@ -508,7 +451,7 @@ async fn enum_flags_match_spec() {
 fn examples_are_valid() {
     use clap::Parser;
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let (cmd, depth) = leaf(row.argv);
         if arg(cmd, "example").is_none() {
             continue;
@@ -572,7 +515,7 @@ fn examples_are_valid() {
 #[test]
 fn nullable_fields_can_be_cleared() {
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let (cmd, _) = leaf(row.argv);
         let Some(schema) = spec::body_schema(op, "application/json") else {
             continue;
@@ -600,7 +543,7 @@ fn nullable_fields_can_be_cleared() {
 #[test]
 fn help_labels_match_spec() {
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let (cmd, _) = leaf(row.argv);
         let about = cmd.get_about().map(|a| a.to_string()).unwrap_or_default();
         let about = about.trim();
@@ -629,7 +572,7 @@ fn help_labels_match_spec() {
 async fn list_page_size_within_spec() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
-    for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
+    for (row, op) in all_rows() {
         let Some(size) = spec::query_params(op).get("size").copied() else {
             continue;
         };

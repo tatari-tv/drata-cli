@@ -543,33 +543,28 @@ fn access_review_flags_take_spec_values_case_insensitively_and_numeric_ids() {
         "reopen"
     ]));
     assert!(!parses(&["access-review", "app", "get", "abc"]));
-    assert!(!parses(&[
-        "access-review",
-        "app",
-        "users",
-        "set",
-        "1",
-        "--user",
-        "only-an-id"
-    ]));
+    // `--user` takes exactly three argv values, `--role` exactly two.
+    for flags in [
+        &["--user", "only-an-id"][..],
+        &["--user", "a", "b"],
+        &["--user", "a:b:c@d.e"],
+        &["--role", "a", "Admin"],
+        &["--user", "a", "b", "c@d.e", "--role", "a"],
+    ] {
+        let argv = [&["access-review", "app", "users", "set", "1"][..], flags].concat();
+        assert!(!parses(&argv), "{argv:?}");
+    }
     assert!(!parses(&["access-review", "app", "users", "set", "1"]));
-    assert!(!parses(&[
-        "access-review",
-        "app",
-        "users",
-        "set",
-        "1",
-        "--role",
-        "a:Admin"
-    ]));
-    assert!(!parses(&[
+    assert!(parses(&[
         "access-review",
         "app",
         "users",
         "set",
         "1",
         "--user",
-        "a:b:c@d.e:Admin"
+        "arn:aws:iam::1:user/a",
+        "b",
+        "c@d.e"
     ]));
     assert!(!parses(&[
         "access-review",

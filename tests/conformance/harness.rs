@@ -1,5 +1,5 @@
-//! Shared machinery for the conformance tests: which rows are in the domain,
-//! the clap leaf a row reaches, the flag a spec name maps to, and one
+//! Shared machinery for the conformance tests: every command-table row, the
+//! clap leaf a row reaches, the flag a spec name maps to, and one
 //! dispatch against a shared wiremock server.
 
 use super::renames::{RENAMES, Role};
@@ -16,13 +16,10 @@ use std::sync::OnceLock;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
-/// The command-table rows whose op's first tag is in `domain`, with the op.
-pub fn domain_rows(domain: &[&str]) -> Vec<(&'static Row, &'static Value)> {
-    let picked: Vec<_> = rows()
-        .map(|row| (row, spec::op(row.method, row.path)))
-        .filter(|(_, op)| domain.contains(&spec::first_tag(op)))
-        .collect();
-    assert!(!picked.is_empty(), "no command-table row is in the conformance domain");
+/// Every command-table row with its op.
+pub fn all_rows() -> Vec<(&'static Row, &'static Value)> {
+    let picked: Vec<_> = rows().map(|row| (row, spec::op(row.method, row.path))).collect();
+    assert!(!picked.is_empty(), "the command table has no rows");
     picked
 }
 
