@@ -292,6 +292,7 @@ pub async fn run(args: &UploadArgs, client: &DrataClient, confirm: &ConfirmFn) -
     let external_id = external_id(args.external_id.as_deref())?;
     let file = load(&args.file)?;
     debug!(%external_id, replace = ?args.replace, "safebase document upload");
+    client.require_writes("POST", UPLOAD_PATH)?;
     confirmed(
         confirm,
         "POST",
@@ -363,7 +364,7 @@ async fn settle(
         }
         .into()
     };
-    let found = match client.try_get_once(&get_path(external_id, true)).await {
+    let found = match client.try_get_once(&get_path(external_id, true)?).await {
         Ok(found) => found,
         Err(e) => return Err(unknown(format!("failed: {e:#}"))),
     };

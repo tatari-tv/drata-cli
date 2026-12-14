@@ -2,7 +2,7 @@
 //! resolved `id` feeds `personnel search --group-id` and `personnel group add`.
 
 use crate::cli::GroupAction;
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
 use crate::query::QueryPath;
@@ -27,7 +27,7 @@ pub fn list_path(name: Option<&str>) -> Result<String> {
 pub async fn handle(action: &GroupAction, client: &DrataClient, config: &Config) -> Result<()> {
     match action {
         GroupAction::List { name } => {
-            let items = client.get_all(&list_path(name.as_deref())?).await?;
+            let items = client.get_all(&list_path(name.as_deref())?, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
             Ok(())
         }

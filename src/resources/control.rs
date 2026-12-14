@@ -9,11 +9,12 @@
 //! `base64Files`, both JSON arrays carried as strings; they default to `"[]"`.
 
 use crate::cli::{ControlAction, ControlTicketAction, RequiredApprovals};
-use crate::client::{DrataClient, encode_query};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient, encode_query};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::ticket;
 use crate::spec;
@@ -47,7 +48,7 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             expand,
             required_approvals,
         } => {
-            let path = build_list_path(workspace_id, required_approvals.as_ref(), expand);
+            let path = build_list_path(workspace_id, required_approvals.as_ref(), expand)?;
             list(client, config, &path, *all).await
         }
         ControlAction::Get {
@@ -123,10 +124,27 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
 
 /// Build the `GET .../controls` path with the `requiredApprovals` filter and
 /// `expand[]`. Pure.
-fn build_list_path(workspace_id: &str, required_approvals: Option<&RequiredApprovals>, expand: &[String]) -> String {
-    let mut q = QueryPath::new(format!("/workspaces/{}/controls", workspace_id));
+fn build_list_path(
+    workspace_id: &str,
+    required_approvals: Option<&RequiredApprovals>,
+    expand: &[String],
+) -> Result<String> {
+    let mut q = QueryPath::new(controls_path(workspace_id)?);
     q.push_opt("requiredApprovals", required_approvals.map(wire_name));
-    append_expand(&q.finish(), expand)
+    Ok(append_expand(&q.finish(), expand))
+}
+
+/// `/workspaces/{w}/controls`. Pure.
+fn controls_path(workspace_id: &str) -> Result<String> {
+    path::build("/workspaces/{workspaceId}/controls", &[&workspace_id])
+}
+
+/// `/workspaces/{w}/controls/{controlId}`; the id may be `code:DCF-37`. Pure.
+fn control_path(workspace_id: &str, control_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/controls/{controlId}",
+        &[&workspace_id, &control_id],
+    )
 }
 
 #[instrument(skip(client, config))]
@@ -134,9 +152,9 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
     debug!(path, all, "control list");
     if all {
         let mut stdout = io::stdout();
-        client.stream_all(path, &mut stdout).await?;
+        client.stream_all(path, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(path).await?;
+        let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -152,7 +170,7 @@ async fn get(
     expand: &[String],
 ) -> Result<()> {
     debug!(workspace_id, control_id, expand_len = expand.len(), "control get");
-    let path = append_expand(&format!("/workspaces/{}/controls/{}", workspace_id, control_id), expand);
+    let path = append_expand(&control_path(workspace_id, control_id)?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -194,7 +212,8 @@ async fn create(
         external_evidence_metadata,
         base64_files,
     )?;
-    let path = format!("/workspaces/{}/controls", workspace_id);
+    let path = controls_path(workspace_id)?;
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -217,7 +236,8 @@ async fn update(
     activity: Option<&str>,
 ) -> Result<()> {
     debug!(workspace_id, control_id, "control update");
-    let path = format!("/workspaces/{}/controls/{}", workspace_id, control_id);
+    let path = control_path(workspace_id, control_id)?;
+    client.require_writes("PUT", &path)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
@@ -235,10 +255,13 @@ async fn update(
 async fn requirements(client: &DrataClient, config: &Config, workspace_id: &str, control_id: &str) -> Result<()> {
     debug!(workspace_id, control_id, "control requirements");
     let all = client
-        .get_all(&format!(
-            "/workspaces/{}/controls/{}/requirements",
-            workspace_id, control_id
-        ))
+        .get_all(
+            &path::build(
+                "/workspaces/{workspaceId}/controls/{controlId}/requirements",
+                &[&workspace_id, &control_id],
+            )?,
+            CURSOR_SIZE_MAX,
+        )
         .await?;
     let result = json!({ "data": all });
     print_value(&result, &config.output_format);
@@ -253,7 +276,10 @@ async fn compare(client: &DrataClient, config: &Config, workspace_id: &str, cont
     if control_ids.is_empty() {
         bail!("`drata control compare` requires at least one --control-ids value");
     }
-    let mut path = format!("/workspaces/{}/controls-requirement-comparison", workspace_id);
+    let mut path = path::build(
+        "/workspaces/{workspaceId}/controls-requirement-comparison",
+        &[&workspace_id],
+    )?;
     let mut sep = '?';
     for id in control_ids {
         path.push(sep);

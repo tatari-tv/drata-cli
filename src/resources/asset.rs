@@ -8,11 +8,12 @@
 //! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation.
 
 use crate::cli::{AssetAction, AssetClassType, AssetType};
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -91,9 +92,11 @@ async fn list(client: &DrataClient, config: &Config, all: bool, limit: Option<u6
     let base = append_expand("/assets", expand);
     if all {
         let mut stdout = io::stdout();
-        client.stream_all_limited(&base, limit, &mut stdout).await?;
+        client
+            .stream_all_limited(&base, CURSOR_SIZE_MAX, limit, &mut stdout)
+            .await?;
     } else {
-        let items = client.get_all_limited(&base, limit).await?;
+        let items = client.get_all_limited(&base, CURSOR_SIZE_MAX, limit).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -103,7 +106,7 @@ async fn list(client: &DrataClient, config: &Config, all: bool, limit: Option<u6
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, asset_id: &str, expand: &[String]) -> Result<()> {
     debug!(asset_id, expand_len = expand.len(), "asset get");
-    let path = append_expand(&format!("/assets/{}", asset_id), expand);
+    let path = append_expand(&path::build("/assets/{assetId}", &[&asset_id])?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -122,6 +125,7 @@ async fn create(
     owner_id: Option<u64>,
     notes: Option<&str>,
 ) -> Result<()> {
+    client.require_writes("POST", "/assets")?;
     debug!("asset create");
     // Spec requires name, description, assetType, assetClassTypes, ownerId.
     let name = name.ok_or_else(|| eyre::eyre!("`drata asset create` requires --name (or use --example)"))?;
@@ -165,7 +169,9 @@ async fn update(
     notes: Option<&str>,
 ) -> Result<()> {
     debug!(asset_id, "asset update");
-    if !confirm("PUT", &format!("/assets/{}", asset_id))? {
+    let path = path::build("/assets/{assetId}", &[&asset_id])?;
+    client.require_writes("PUT", &path)?;
+    if !confirm("PUT", &path)? {
         bail!("aborted");
     }
     let mut body = json!({});
@@ -175,7 +181,7 @@ async fn update(
     if let Some(at) = asset_type {
         body["assetType"] = json!(asset_type_str(at));
     }
-    let result = client.put(&format!("/assets/{}", asset_id), body).await?;
+    let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -183,10 +189,12 @@ async fn update(
 #[instrument(skip(client, config, confirm))]
 async fn remove(client: &DrataClient, config: &Config, confirm: &ConfirmFn, asset_id: &str) -> Result<()> {
     debug!(asset_id, "asset remove");
-    if !confirm("DELETE", &format!("/assets/{}", asset_id))? {
+    let path = path::build("/assets/{assetId}", &[&asset_id])?;
+    client.require_writes("DELETE", &path)?;
+    if !confirm("DELETE", &path)? {
         bail!("aborted");
     }
-    let result = client.delete(&format!("/assets/{}", asset_id), None).await?;
+    let result = client.delete(&path, None).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }

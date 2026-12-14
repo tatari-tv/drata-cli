@@ -16,11 +16,12 @@ use crate::cli::{
     AuditRequestRef, DcfConfidenceLevel, DcfSortDirection, DcfSuggestionAction, DcfSuggestionDecision,
     DcfSuggestionRef, DcfSuggestionSort, DcfSuggestionStatus, ExampleAuditRef, ExampleDcfSuggestionRef,
 };
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::bulk;
 use crate::spec;
@@ -38,27 +39,19 @@ const GENERATE_MAX: usize = 100;
 /// The most requests one `accept` call takes (spec `maxItems`).
 const ACCEPT_MAX: usize = 500;
 
-fn requests_path(workspace_id: &str, audit_id: &str) -> String {
-    format!(
-        "/workspaces/{}/audits/{}/requests",
-        encode_path_segment(workspace_id),
-        encode_path_segment(audit_id)
-    )
-}
-
 /// `POST .../requests/action-generate-dcf-suggestions`. Pure.
-pub fn generate_path(workspace_id: &str, audit_id: &str) -> String {
-    format!(
-        "{}/action-generate-dcf-suggestions",
-        requests_path(workspace_id, audit_id)
+pub fn generate_path(workspace_id: &str, audit_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-generate-dcf-suggestions",
+        &[&workspace_id, &audit_id],
     )
 }
 
 /// `POST .../requests/action-accept-dcf-suggestions`. Pure.
-pub fn accept_path(workspace_id: &str, audit_id: &str) -> String {
-    format!(
-        "{}/action-accept-dcf-suggestions",
-        requests_path(workspace_id, audit_id)
+pub fn accept_path(workspace_id: &str, audit_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-accept-dcf-suggestions",
+        &[&workspace_id, &audit_id],
     )
 }
 
@@ -69,32 +62,42 @@ pub fn list_path(
     confidence: &[DcfConfidenceLevel],
     sort: Option<&DcfSuggestionSort>,
     sort_dir: Option<&DcfSortDirection>,
-) -> String {
-    let mut q = QueryPath::new(format!(
-        "{}/{}/dcf-suggestions",
-        requests_path(&target.workspace_id, &target.audit_id),
-        target.request_id
-    ));
+) -> Result<String> {
+    let mut q = QueryPath::new(path::build(
+        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions",
+        &[&target.workspace_id, &target.audit_id, &target.request_id],
+    )?);
     q.push_each("status[]", status.iter().map(wire_name));
     q.push_each("confidenceLevel[]", confidence.iter().map(wire_name));
     q.push_opt("sort", sort.map(wire_name));
     q.push_opt("sortDir", sort_dir.map(wire_name));
-    q.finish()
+    Ok(q.finish())
 }
 
 /// `.../requests/{r}/dcf-suggestions/{s}`. Pure.
-pub fn item_path(target: &DcfSuggestionRef) -> String {
-    format!(
-        "{}/{}/dcf-suggestions/{}",
-        requests_path(&target.workspace_id, &target.audit_id),
-        target.request_id,
-        target.suggestion_id
+pub fn item_path(target: &DcfSuggestionRef) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}",
+        &[
+            &target.workspace_id,
+            &target.audit_id,
+            &target.request_id,
+            &target.suggestion_id,
+        ],
     )
 }
 
 /// `.../requests/{r}/dcf-suggestions/{s}/actions`. Pure.
-pub fn actions_path(target: &DcfSuggestionRef) -> String {
-    format!("{}/actions", item_path(target))
+pub fn actions_path(target: &DcfSuggestionRef) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}/actions",
+        &[
+            &target.workspace_id,
+            &target.audit_id,
+            &target.request_id,
+            &target.suggestion_id,
+        ],
+    )
 }
 
 fn request_ids_checked(ids: &[u64], max: usize, verb: &str) -> Result<()> {
@@ -240,9 +243,10 @@ pub async fn handle(
             example: _,
         } => {
             let (workspace_id, audit_id) = audit_ids(audit, "generate")?;
-            let path = generate_path(workspace_id, audit_id);
+            let path = generate_path(workspace_id, audit_id)?;
             let body = body_or_data(data.as_deref(), || build_generate_body(request_ids))?;
             debug!(path, "audit request dcf-suggestion generate");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -257,11 +261,12 @@ pub async fn handle(
             example: _,
         } => {
             let (workspace_id, audit_id) = audit_ids(audit, "accept")?;
-            let path = accept_path(workspace_id, audit_id);
+            let path = accept_path(workspace_id, audit_id)?;
             let body = body_or_data(data.as_deref(), || {
                 build_accept_body(request_ids, *all_requests, confidence_level)
             })?;
             debug!(path, "audit request dcf-suggestion accept");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &accept_prompt(&path, &body))? {
                 bail!("aborted");
             }
@@ -274,13 +279,13 @@ pub async fn handle(
             sort,
             sort_dir,
         } => {
-            let path = list_path(request, status, confidence_level, sort.as_ref(), sort_dir.as_ref());
+            let path = list_path(request, status, confidence_level, sort.as_ref(), sort_dir.as_ref())?;
             debug!(path, "audit request dcf-suggestion list");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         DcfSuggestionAction::Get(target) => {
-            let path = item_path(target);
+            let path = item_path(target)?;
             debug!(path, "audit request dcf-suggestion get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -291,7 +296,7 @@ pub async fn handle(
             example: _,
         } => {
             let target = suggestion_ref(target)?;
-            let path = actions_path(&target);
+            let path = actions_path(&target)?;
             let body = body_or_data(data.as_deref(), || {
                 let decision = action.as_ref().ok_or_else(|| {
                     eyre!("`audit request dcf-suggestion run-action` requires --action (or --data/--example)")
@@ -299,6 +304,7 @@ pub async fn handle(
                 Ok(build_action_body(decision))
             })?;
             debug!(path, "audit request dcf-suggestion run-action");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }

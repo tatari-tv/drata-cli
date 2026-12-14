@@ -3,10 +3,10 @@ use super::*;
 
 #[test]
 fn paths_encode_the_workspace_and_name_the_group() {
-    assert_eq!(groups_path("1"), "/workspaces/1/scoped-personnel-groups");
-    assert_eq!(counts_path("1"), "/workspaces/1/scoped-personnel-counts");
-    assert_eq!(group_path("1", 42), "/workspaces/1/scoped-personnel-groups/42");
-    assert_eq!(groups_path("a/b"), "/workspaces/a%2Fb/scoped-personnel-groups");
+    assert_eq!(groups_path("1").unwrap(), "/workspaces/1/scoped-personnel-groups");
+    assert_eq!(counts_path("1").unwrap(), "/workspaces/1/scoped-personnel-counts");
+    assert_eq!(group_path("1", 42).unwrap(), "/workspaces/1/scoped-personnel-groups/42");
+    assert!(groups_path("a/b").is_err(), "workspaceId is a number");
 }
 
 #[test]

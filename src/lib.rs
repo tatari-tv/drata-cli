@@ -11,6 +11,7 @@ pub mod data;
 pub mod expand;
 pub mod filter;
 pub mod output;
+pub mod path;
 pub mod query;
 pub mod raw;
 pub mod resources;
@@ -24,6 +25,14 @@ use config::{AuthDiagnostic, Config};
 use confirm::ConfirmFn;
 use eyre::Result;
 use tracing::instrument;
+
+/// The process exit code for a failed command: 2 for a usage error caught
+/// before any request (`path::PathIdError`: a path id the API types as a
+/// number was not a positive integer), the same code clap uses for a bad
+/// argument; 1 for everything else.
+pub fn exit_code(err: &eyre::Report) -> i32 {
+    if err.chain().any(|e| e.is::<path::PathIdError>()) { 2 } else { 1 }
+}
 
 /// Returns the skeleton to print if the invoked command is a `--example`
 /// request that should bypass API/auth setup, `None` otherwise.
@@ -312,6 +321,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             // Live create -> verify -> delete cycle against the real tenant.
             // The harness only ever touches a throwaway `zzz-clitest-` vendor,
             // but it does mutate, so confirm once before starting (--yes skips).
+            client.require_writes("POST", "/vendors")?;
             if !confirm("POST", "/vendors (create + delete a throwaway zzz-clitest- vendor)")? {
                 return Err(eyre::eyre!("aborted"));
             }

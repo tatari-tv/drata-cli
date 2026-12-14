@@ -21,19 +21,19 @@ fn suggestion() -> DcfSuggestionRef {
 #[test]
 fn paths_address_the_requests_and_their_suggestions() {
     assert_eq!(
-        generate_path("1", "2"),
+        generate_path("1", "2").unwrap(),
         "/workspaces/1/audits/2/requests/action-generate-dcf-suggestions"
     );
     assert_eq!(
-        accept_path("1", "2"),
+        accept_path("1", "2").unwrap(),
         "/workspaces/1/audits/2/requests/action-accept-dcf-suggestions"
     );
     assert_eq!(
-        item_path(&suggestion()),
+        item_path(&suggestion()).unwrap(),
         "/workspaces/1/audits/2/requests/7/dcf-suggestions/9"
     );
     assert_eq!(
-        actions_path(&suggestion()),
+        actions_path(&suggestion()).unwrap(),
         "/workspaces/1/audits/2/requests/7/dcf-suggestions/9/actions"
     );
 }
@@ -41,7 +41,7 @@ fn paths_address_the_requests_and_their_suggestions() {
 #[test]
 fn list_path_repeats_each_filter_value_and_encodes_the_audit_id() {
     assert_eq!(
-        list_path(&request(), &[], &[], None, None),
+        list_path(&request(), &[], &[], None, None).unwrap(),
         "/workspaces/1/audits/a%2Fb/requests/7/dcf-suggestions"
     );
     let path = list_path(
@@ -50,7 +50,8 @@ fn list_path_repeats_each_filter_value_and_encodes_the_audit_id() {
         &[DcfConfidenceLevel::High],
         Some(&DcfSuggestionSort::CreatedAt),
         Some(&DcfSortDirection::Desc),
-    );
+    )
+    .unwrap();
     assert_eq!(
         path,
         "/workspaces/1/audits/a%2Fb/requests/7/dcf-suggestions?status%5B%5D=PENDING&status%5B%5D=ACCEPTED&confidenceLevel%5B%5D=HIGH&sort=createdAt&sortDir=DESC"

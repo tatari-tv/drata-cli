@@ -180,6 +180,9 @@ fn search_query_encodes_filters_and_collects_facets() {
 
 #[test]
 fn trust_overview_and_questions_paths() {
-    assert_eq!(build_trust_overview_path("3"), "/vendors/3/trust-overview");
-    assert_eq!(build_questions_path("3", "4"), "/vendors/3/questionnaires/4/questions");
+    assert_eq!(build_trust_overview_path("3").unwrap(), "/vendors/3/trust-overview");
+    assert_eq!(
+        build_questions_path("3", "4").unwrap(),
+        "/vendors/3/questionnaires/4/questions"
+    );
 }

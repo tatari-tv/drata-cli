@@ -38,7 +38,7 @@ fn criteria_path_without_filters_is_bare() {
 #[test]
 fn criteria_creation_path_is_workspace_scoped() {
     assert_eq!(
-        build_criteria_creation_path("7", &[CriteriaCreationStatus::InProgress]),
+        build_criteria_creation_path("7", &[CriteriaCreationStatus::InProgress]).unwrap(),
         "/workspaces/7/vendor-criteria-creations?statuses%5B%5D=IN_PROGRESS"
     );
 }
@@ -56,7 +56,7 @@ fn template_paths() {
          &riskLevels%5B%5D=HIGH&categories%5B%5D=SECURITY"
     );
     assert_eq!(
-        build_template_questions_path("12"),
+        build_template_questions_path("12").unwrap(),
         "/vendor-questionnaire-templates/12/questions"
     );
 }

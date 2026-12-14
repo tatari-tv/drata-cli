@@ -12,8 +12,8 @@ fn role(raw: &str) -> RoleGrant {
 
 #[test]
 fn paths_address_the_application_and_its_users() {
-    assert_eq!(item_path(7), "/access-review-applications/7");
-    assert_eq!(users_path(7), "/access-review-applications/7/users");
+    assert_eq!(item_path(7).unwrap(), "/access-review-applications/7");
+    assert_eq!(users_path(7).unwrap(), "/access-review-applications/7/users");
 }
 
 #[test]

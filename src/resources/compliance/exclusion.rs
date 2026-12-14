@@ -73,11 +73,11 @@ pub fn list_path(
     workspace_id: &str,
     check: Option<&ComplianceCheckType>,
     expand: &[ComplianceCheckExclusionExpand],
-) -> String {
-    let mut q = QueryPath::new(super::collection_path(workspace_id));
+) -> Result<String> {
+    let mut q = QueryPath::new(super::collection_path(workspace_id)?);
     q.push_opt("complianceCheck", check.map(wire_name))
         .push_each("expand[]", expand.iter().map(wire_name));
-    q.finish()
+    Ok(q.finish())
 }
 
 #[cfg(test)]

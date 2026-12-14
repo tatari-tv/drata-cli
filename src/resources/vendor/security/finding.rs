@@ -13,12 +13,13 @@
 //! | `remove` | DELETE | `.../<collection>/{id}` |
 
 use crate::cli::{FindingExpand, SecurityReviewNoteAction, SecurityReviewObservationAction};
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::spec;
 use eyre::{Result, bail};
@@ -117,13 +118,13 @@ impl Op<'_> {
 }
 
 /// `<collection>` path of a review's notes or observations. Pure.
-pub fn collection_path(vendor_id: &str, security_review_id: u64, kind: Kind) -> String {
-    format!(
-        "/vendors/{}/security-reviews/{}/{}",
-        vendor_id,
-        security_review_id,
-        kind.segment()
-    )
+pub fn collection_path(vendor_id: &str, security_review_id: u64, kind: Kind) -> Result<String> {
+    let template = [
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/",
+        kind.segment(),
+    ]
+    .concat();
+    path::build(&template, &[&vendor_id, &security_review_id])
 }
 
 fn wire_names(expand: &[FindingExpand]) -> Vec<String> {
@@ -145,7 +146,7 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             expand,
         } => Target {
             kind,
-            collection: collection_path(vendor_id, *security_review_id, kind),
+            collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::List {
                 assessment_id: *assessment_id,
                 expand: wire_names(expand),
@@ -158,7 +159,7 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             expand,
         } => Target {
             kind,
-            collection: collection_path(vendor_id, *security_review_id, kind),
+            collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Get {
                 id: *note_id,
                 expand: wire_names(expand),
@@ -178,7 +179,7 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             };
             Target {
                 kind,
-                collection: collection_path(vendor_id, *security_review_id, kind),
+                collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Create {
                     text: note.as_deref(),
                     source: source.as_deref(),
@@ -203,7 +204,7 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             };
             Target {
                 kind,
-                collection: collection_path(vendor_id, *security_review_id, kind),
+                collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Update {
                     id: *note_id,
                     text: note.as_deref(),
@@ -219,7 +220,7 @@ pub fn note_target(action: &SecurityReviewNoteAction) -> Result<Target<'_>> {
             note_id,
         } => Target {
             kind,
-            collection: collection_path(vendor_id, *security_review_id, kind),
+            collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Remove { id: *note_id },
         },
     })
@@ -236,7 +237,7 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             expand,
         } => Target {
             kind,
-            collection: collection_path(vendor_id, *security_review_id, kind),
+            collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::List {
                 assessment_id: *assessment_id,
                 expand: wire_names(expand),
@@ -249,7 +250,7 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             expand,
         } => Target {
             kind,
-            collection: collection_path(vendor_id, *security_review_id, kind),
+            collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Get {
                 id: *observation_id,
                 expand: wire_names(expand),
@@ -269,7 +270,7 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             };
             Target {
                 kind,
-                collection: collection_path(vendor_id, *security_review_id, kind),
+                collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Create {
                     text: observation.as_deref(),
                     source: source.as_deref(),
@@ -295,7 +296,7 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             };
             Target {
                 kind,
-                collection: collection_path(vendor_id, *security_review_id, kind),
+                collection: collection_path(vendor_id, *security_review_id, kind)?,
                 op: Op::Update {
                     id: *observation_id,
                     text: observation.as_deref(),
@@ -311,7 +312,7 @@ pub fn observation_target(action: &SecurityReviewObservationAction) -> Result<Ta
             observation_id,
         } => Target {
             kind,
-            collection: collection_path(vendor_id, *security_review_id, kind),
+            collection: collection_path(vendor_id, *security_review_id, kind)?,
             op: Op::Remove { id: *observation_id },
         },
     })
@@ -399,7 +400,7 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
     match op {
         Op::List { assessment_id, expand } => {
             let items = client
-                .get_all(&build_list_path(&collection, assessment_id, &expand))
+                .get_all(&build_list_path(&collection, assessment_id, &expand), CURSOR_SIZE_MAX)
                 .await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
@@ -418,6 +419,7 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
                 Some(raw) => read_data(raw, DataSource::Any)?,
                 None => build_create_body(kind, text, source, assessment_id)?,
             };
+            client.require_writes("POST", &collection)?;
             if !confirm("POST", &collection)? {
                 bail!("aborted");
             }
@@ -436,6 +438,7 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
                 None => build_update_body(kind, text, source, clear_source)?,
             };
             let path = build_item_path(&collection, id);
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
@@ -444,6 +447,7 @@ pub async fn handle(client: &DrataClient, config: &Config, confirm: &ConfirmFn, 
         }
         Op::Remove { id } => {
             let path = build_item_path(&collection, id);
+            client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &path)? {
                 bail!("aborted");
             }

@@ -74,7 +74,10 @@ fn delete_body_is_targets_and_checks_only() {
 
 #[test]
 fn list_path_encodes_check_and_expand() {
-    assert_eq!(list_path("1", None, &[]), "/workspaces/1/compliance-check-exclusions");
+    assert_eq!(
+        list_path("1", None, &[]).unwrap(),
+        "/workspaces/1/compliance-check-exclusions"
+    );
     assert_eq!(
         list_path(
             "1",
@@ -83,7 +86,8 @@ fn list_path_encodes_check_and_expand() {
                 ComplianceCheckExclusionExpand::ComplianceCheckTypes,
                 ComplianceCheckExclusionExpand::CreatedBy
             ]
-        ),
+        )
+        .unwrap(),
         "/workspaces/1/compliance-check-exclusions?complianceCheck=OFFBOARDING\
          &expand%5B%5D=complianceCheckTypes&expand%5B%5D=createdBy"
     );

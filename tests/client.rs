@@ -1,5 +1,5 @@
 //! Wiremock integration tests for `DrataClient`: auth header, cursor
-//! pagination + hardening, 204 handling, error parsing, the write guardrail,
+//! pagination + hardening, empty-body handling, error parsing, the write guardrail,
 //! and the SafeBase backend (auth header, envelope, redirect policy).
 
 use drata_cli::backend::Backend;
@@ -110,7 +110,10 @@ async fn cursor_pagination_drains_all_pages() {
         .await;
 
     let client = ro_client(&server).await;
-    let all = client.get_all("/vendors").await.expect("pagination ok");
+    let all = client
+        .get_all("/vendors", drata_cli::client::CURSOR_SIZE_MAX)
+        .await
+        .expect("pagination ok");
     assert_eq!(all.len(), 3, "should drain both pages");
     assert_eq!(all[0]["name"], "A");
     assert_eq!(all[2]["name"], "C");
@@ -131,7 +134,7 @@ async fn cursor_pagination_aborts_on_repeated_cursor() {
         .await;
 
     let client = ro_client(&server).await;
-    let result = client.get_all("/vendors").await;
+    let result = client.get_all("/vendors", drata_cli::client::CURSOR_SIZE_MAX).await;
     assert!(result.is_err(), "repeated cursor must return Err, not partial data");
     let msg = result.unwrap_err().to_string();
     assert!(
@@ -467,4 +470,86 @@ fn safebase_client_rejects_a_region() {
         .err()
         .expect("region must be rejected");
     assert!(err.to_string().contains("Drata only"), "{err}");
+}
+
+#[tokio::test]
+async fn empty_2xx_body_is_null_whatever_the_status() {
+    for status in [200u16, 201, 202] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let client = rw_client(&server).await;
+        assert_eq!(
+            client.delete("/devices/1/documents/2", None).await.unwrap(),
+            json!(null),
+            "{status} DELETE"
+        );
+        assert_eq!(
+            client.post("/x", json!({})).await.unwrap(),
+            json!(null),
+            "{status} POST"
+        );
+        assert_eq!(client.get("/x").await.unwrap(), json!(null), "{status} GET");
+    }
+}
+
+#[tokio::test]
+async fn a_non_empty_2xx_body_that_is_not_json_is_still_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let err = ro_client(&server).await.get("/x").await.unwrap_err();
+    assert!(format!("{err:#}").contains("Failed to parse response JSON"), "{err:#}");
+}
+
+#[tokio::test]
+async fn safebase_empty_200_is_an_envelope_error() {
+    // SafeBase promises `{"ok": true}` on every success but 204: an empty 200
+    // is not a success.
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let err = safebase_client(&server, false).get("/accounts").await.unwrap_err();
+    assert!(err.downcast_ref::<EnvelopeError>().is_some(), "{err:#}");
+}
+
+/// SafeBase shakedown item 4: a non-JSON error page prints its status,
+/// content type and first line, never the whole page.
+#[tokio::test]
+async fn non_json_error_page_prints_one_line() {
+    let server = MockServer::start().await;
+    let page = format!(
+        "<!DOCTYPE html>\n<html><head><script>{}</script></head></html>",
+        "x".repeat(20_000)
+    );
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(404).set_body_raw(page.clone(), "text/html; charset=utf-8"))
+        .mount(&server)
+        .await;
+    let err = safebase_client(&server, false).get("/vendors").await.unwrap_err();
+    let api = err.downcast_ref::<ApiError>().expect("an ApiError");
+    assert_eq!(api.body, page, "the full body stays on the error for callers");
+    let shown = err.to_string();
+    assert!(
+        shown.ends_with("/vendors: non-JSON body (text/html; charset=utf-8): <!DOCTYPE html>"),
+        "{shown}"
+    );
+    assert!(shown.len() < 400, "printed {} bytes", shown.len());
+}
+
+#[test]
+fn require_writes_passes_a_get_and_a_write_enabled_key() {
+    let ro = DrataClient::new(Backend::Drata, "k".to_string(), Some("us"), false).unwrap();
+    assert!(ro.require_writes("GET", "/vendors").is_ok());
+    let err = ro.require_writes("post", "/vendors").unwrap_err();
+    let guard = err.downcast_ref::<WriteGuardError>().expect("WriteGuardError");
+    assert_eq!((guard.method.as_str(), guard.path.as_str()), ("POST", "/vendors"));
+    let rw = DrataClient::new(Backend::Drata, "k".to_string(), Some("us"), true).unwrap();
+    assert!(rw.require_writes("DELETE", "/vendors/1").is_ok());
 }

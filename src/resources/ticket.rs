@@ -18,11 +18,12 @@
 //! unavailable) or 422 prints the server's message through `format_api_error`.
 
 use crate::cli::{ControlTicketAction, MonitorTicketAction, RiskTicketAction, TicketCreateArgs};
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient, encode_path_segment};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::path;
 use crate::query::QueryPath;
 use crate::spec;
 use eyre::{Result, bail};
@@ -83,17 +84,23 @@ pub fn control_target(action: &ControlTicketAction) -> Result<(String, TicketOp<
             workspace_id,
             control_id,
             done,
-        } => (control_parent(workspace_id, control_id), TicketOp::List { done: *done }),
+        } => (
+            control_parent(workspace_id, control_id)?,
+            TicketOp::List { done: *done },
+        ),
         ControlTicketAction::Link {
             workspace_id,
             control_id,
             ticket_url,
-        } => (control_parent(workspace_id, control_id), TicketOp::Link { ticket_url }),
+        } => (control_parent(workspace_id, control_id)?, TicketOp::Link { ticket_url }),
         ControlTicketAction::Unlink {
             workspace_id,
             control_id,
             ticket_id,
-        } => (control_parent(workspace_id, control_id), TicketOp::Unlink { ticket_id }),
+        } => (
+            control_parent(workspace_id, control_id)?,
+            TicketOp::Unlink { ticket_id },
+        ),
         ControlTicketAction::Create {
             workspace_id,
             control_id,
@@ -102,7 +109,7 @@ pub fn control_target(action: &ControlTicketAction) -> Result<(String, TicketOp<
             let (Some(workspace_id), Some(control_id)) = (workspace_id, control_id) else {
                 bail!("`drata control ticket create` requires <workspace_id> <control_id> (or use --example)");
             };
-            (control_parent(workspace_id, control_id), TicketOp::Create(args))
+            (control_parent(workspace_id, control_id)?, TicketOp::Create(args))
         }
     })
 }
@@ -114,17 +121,17 @@ pub fn risk_target(action: &RiskTicketAction) -> Result<(String, TicketOp<'_>)> 
             register_id,
             risk_id,
             done,
-        } => (risk_parent(register_id, risk_id), TicketOp::List { done: *done }),
+        } => (risk_parent(register_id, risk_id)?, TicketOp::List { done: *done }),
         RiskTicketAction::Link {
             register_id,
             risk_id,
             ticket_url,
-        } => (risk_parent(register_id, risk_id), TicketOp::Link { ticket_url }),
+        } => (risk_parent(register_id, risk_id)?, TicketOp::Link { ticket_url }),
         RiskTicketAction::Unlink {
             register_id,
             risk_id,
             ticket_id,
-        } => (risk_parent(register_id, risk_id), TicketOp::Unlink { ticket_id }),
+        } => (risk_parent(register_id, risk_id)?, TicketOp::Unlink { ticket_id }),
         RiskTicketAction::Create {
             register_id,
             risk_id,
@@ -133,7 +140,7 @@ pub fn risk_target(action: &RiskTicketAction) -> Result<(String, TicketOp<'_>)> 
             let (Some(register_id), Some(risk_id)) = (register_id, risk_id) else {
                 bail!("`drata risk ticket create` requires <register_id> <risk_id> (or use --example)");
             };
-            (risk_parent(register_id, risk_id), TicketOp::Create(args))
+            (risk_parent(register_id, risk_id)?, TicketOp::Create(args))
         }
     })
 }
@@ -145,22 +152,22 @@ pub fn monitor_target(action: &MonitorTicketAction) -> Result<(String, TicketOp<
             workspace_id,
             test_id,
             done,
-        } => (monitor_parent(workspace_id, test_id), TicketOp::List { done: *done }),
+        } => (monitor_parent(workspace_id, test_id)?, TicketOp::List { done: *done }),
         MonitorTicketAction::Get {
             workspace_id,
             test_id,
             ticket_id,
-        } => (monitor_parent(workspace_id, test_id), TicketOp::Get { ticket_id }),
+        } => (monitor_parent(workspace_id, test_id)?, TicketOp::Get { ticket_id }),
         MonitorTicketAction::Link {
             workspace_id,
             test_id,
             ticket_url,
-        } => (monitor_parent(workspace_id, test_id), TicketOp::Link { ticket_url }),
+        } => (monitor_parent(workspace_id, test_id)?, TicketOp::Link { ticket_url }),
         MonitorTicketAction::Unlink {
             workspace_id,
             test_id,
             ticket_id,
-        } => (monitor_parent(workspace_id, test_id), TicketOp::Unlink { ticket_id }),
+        } => (monitor_parent(workspace_id, test_id)?, TicketOp::Unlink { ticket_id }),
         MonitorTicketAction::Create {
             workspace_id,
             test_id,
@@ -169,21 +176,30 @@ pub fn monitor_target(action: &MonitorTicketAction) -> Result<(String, TicketOp<
             let (Some(workspace_id), Some(test_id)) = (workspace_id, test_id) else {
                 bail!("`drata monitor ticket create` requires <workspace_id> <test_id> (or use --example)");
             };
-            (monitor_parent(workspace_id, test_id), TicketOp::Create(args))
+            (monitor_parent(workspace_id, test_id)?, TicketOp::Create(args))
         }
     })
 }
 
-fn control_parent(workspace_id: &str, control_id: &str) -> String {
-    format!("/workspaces/{}/controls/{}", workspace_id, control_id)
+fn control_parent(workspace_id: &str, control_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/controls/{controlId}",
+        &[&workspace_id, &control_id],
+    )
 }
 
-fn risk_parent(register_id: &str, risk_id: &str) -> String {
-    format!("/risk-registers/{}/risks/{}", register_id, risk_id)
+fn risk_parent(register_id: &str, risk_id: &str) -> Result<String> {
+    path::build(
+        "/risk-registers/{riskRegisterId}/risks/{riskId}",
+        &[&register_id, &risk_id],
+    )
 }
 
-fn monitor_parent(workspace_id: &str, test_id: &str) -> String {
-    format!("/workspaces/{}/monitoring-tests/{}", workspace_id, test_id)
+fn monitor_parent(workspace_id: &str, test_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/monitoring-tests/{testId}",
+        &[&workspace_id, &test_id],
+    )
 }
 
 /// The `--example` skeleton for a `create` action, if that is what was asked.
@@ -278,7 +294,7 @@ pub async fn handle(
     debug!(parent, verb = op.verb(), "ticket");
     match op {
         TicketOp::List { done } => {
-            let items = client.get_all(&build_list_path(parent, done)).await?;
+            let items = client.get_all(&build_list_path(parent, done), CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         TicketOp::Get { ticket_id } => {
@@ -287,6 +303,7 @@ pub async fn handle(
         }
         TicketOp::Link { ticket_url } => {
             let path = links_path(parent);
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -295,6 +312,7 @@ pub async fn handle(
         }
         TicketOp::Unlink { ticket_id } => {
             let path = ticket_path(parent, ticket_id);
+            client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &path)? {
                 bail!("aborted");
             }
@@ -307,6 +325,7 @@ pub async fn handle(
                 None => build_create_body(args)?,
             };
             let path = tickets_path(parent);
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }

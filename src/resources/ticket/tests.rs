@@ -17,9 +17,9 @@ fn args() -> TicketCreateArgs {
 
 #[test]
 fn parent_paths_are_distinct() {
-    assert_eq!(control_parent("1", "2"), "/workspaces/1/controls/2");
-    assert_eq!(risk_parent("1", "2"), "/risk-registers/1/risks/2");
-    assert_eq!(monitor_parent("1", "2"), "/workspaces/1/monitoring-tests/2");
+    assert_eq!(control_parent("1", "2").unwrap(), "/workspaces/1/controls/2");
+    assert_eq!(risk_parent("1", "2").unwrap(), "/risk-registers/1/risks/2");
+    assert_eq!(monitor_parent("1", "2").unwrap(), "/workspaces/1/monitoring-tests/2");
 }
 
 #[test]

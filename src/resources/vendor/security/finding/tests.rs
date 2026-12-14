@@ -5,9 +5,9 @@ const COLLECTION: &str = "/vendors/1/security-reviews/2/notes";
 
 #[test]
 fn collection_path_names_the_kind() {
-    assert_eq!(collection_path("1", 2, Kind::Note), COLLECTION);
+    assert_eq!(collection_path("1", 2, Kind::Note).unwrap(), COLLECTION);
     assert_eq!(
-        collection_path("1", 2, Kind::Observation),
+        collection_path("1", 2, Kind::Observation).unwrap(),
         "/vendors/1/security-reviews/2/observations"
     );
 }

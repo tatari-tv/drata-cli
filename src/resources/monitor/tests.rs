@@ -49,10 +49,13 @@ fn monitor_actions_are_constructible() {
 #[test]
 fn monitor_list_path_encodes_draft_and_name() {
     assert_eq!(
-        build_list_path("1", Some(false), Some("MFA check")),
+        build_list_path("1", Some(false), Some("MFA check")).unwrap(),
         "/workspaces/1/monitoring-tests?draft=false&name=MFA%20check"
     );
-    assert_eq!(build_list_path("1", None, None), "/workspaces/1/monitoring-tests");
+    assert_eq!(
+        build_list_path("1", None, None).unwrap(),
+        "/workspaces/1/monitoring-tests"
+    );
 }
 
 use crate::cli::Cli;
@@ -78,10 +81,10 @@ const RECIPE: &str = r#"{"assertion":"nofail","allConnections":true,"providers":
 #[test]
 fn test_path_encodes_a_named_draft_as_one_segment() {
     assert_eq!(
-        test_path("1", "name:MFA check/v2", "recipe"),
+        test_path("1", "name:MFA check/v2", "recipe").unwrap(),
         "/workspaces/1/monitoring-tests/name:MFA%20check%2Fv2/recipe"
     );
-    assert_eq!(tests_path("1"), "/workspaces/1/monitoring-tests");
+    assert_eq!(tests_path("1").unwrap(), "/workspaces/1/monitoring-tests");
 }
 
 #[test]

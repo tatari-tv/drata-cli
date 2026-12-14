@@ -9,10 +9,11 @@ use crate::cli::{
     AccessReviewActionKind, AccessReviewPeriodAction, AccessReviewPeriodAppAction, AccessReviewPeriodStatus,
     PeriodAppRef, ReviewedApplication,
 };
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::{Result, bail, eyre};
 use serde_json::{Map, Value, json};
@@ -22,35 +23,40 @@ use tracing::{debug, instrument};
 const COLLECTION: &str = "/access-review-periods";
 const ITEM_TEMPLATE: &str = "/access-review-periods/{periodId}";
 const APP_TEMPLATE: &str = "/access-review-periods/{periodId}/applications/{reviewAppId}";
+const ITEM_ACTIONS_TEMPLATE: &str = "/access-review-periods/{periodId}/actions";
+const APP_ACTIONS_TEMPLATE: &str = "/access-review-periods/{periodId}/applications/{reviewAppId}/actions";
 
 /// `/access-review-periods/{p}`. Pure.
-pub fn item_path(period_id: u64) -> String {
-    format!("{COLLECTION}/{period_id}")
+pub fn item_path(period_id: u64) -> Result<String> {
+    path::build(ITEM_TEMPLATE, &[&period_id])
 }
 
 /// `/access-review-periods/{p}/actions`. Pure.
-pub fn actions_path(period_id: u64) -> String {
-    format!("{}/actions", item_path(period_id))
+pub fn actions_path(period_id: u64) -> Result<String> {
+    path::build(ITEM_ACTIONS_TEMPLATE, &[&period_id])
 }
 
 /// `/access-review-periods/{p}/evidence-package`. Pure.
-pub fn evidence_package_path(period_id: u64) -> String {
-    format!("{}/evidence-package", item_path(period_id))
+pub fn evidence_package_path(period_id: u64) -> Result<String> {
+    path::build("/access-review-periods/{periodId}/evidence-package", &[&period_id])
 }
 
 /// `/access-review-periods/{p}/applications/{r}`. Pure.
-pub fn app_path(target: &PeriodAppRef) -> String {
-    format!("{}/applications/{}", item_path(target.period_id), target.review_app_id)
+pub fn app_path(target: &PeriodAppRef) -> Result<String> {
+    path::build(APP_TEMPLATE, &[&target.period_id, &target.review_app_id])
 }
 
 /// `/access-review-periods/{p}/applications/{r}/actions`. Pure.
-pub fn app_actions_path(target: &PeriodAppRef) -> String {
-    format!("{}/actions", app_path(target))
+pub fn app_actions_path(target: &PeriodAppRef) -> Result<String> {
+    path::build(APP_ACTIONS_TEMPLATE, &[&target.period_id, &target.review_app_id])
 }
 
 /// `/access-review-periods/{p}/applications/{r}/users`. Pure.
-pub fn app_users_path(target: &PeriodAppRef) -> String {
-    format!("{}/users", app_path(target))
+pub fn app_users_path(target: &PeriodAppRef) -> Result<String> {
+    path::build(
+        "/access-review-periods/{periodId}/applications/{reviewAppId}/users",
+        &[&target.period_id, &target.review_app_id],
+    )
 }
 
 /// `GET` the period list, filtered by status. Pure.
@@ -125,15 +131,13 @@ pub fn app_action_prompt(path: &str, body: &Value) -> String {
 pub fn example_if_requested(action: &AccessReviewPeriodAction) -> Option<Result<String>> {
     match action {
         AccessReviewPeriodAction::Create { example: true, .. } => Some(example("POST", COLLECTION)),
-        AccessReviewPeriodAction::RunAction { example: true, .. } => {
-            Some(example("POST", &format!("{ITEM_TEMPLATE}/actions")))
-        }
+        AccessReviewPeriodAction::RunAction { example: true, .. } => Some(example("POST", ITEM_ACTIONS_TEMPLATE)),
         AccessReviewPeriodAction::App {
             action: AccessReviewPeriodAppAction::Update { example: true, .. },
         } => Some(example("PUT", APP_TEMPLATE)),
         AccessReviewPeriodAction::App {
             action: AccessReviewPeriodAppAction::RunAction { example: true, .. },
-        } => Some(example("POST", &format!("{APP_TEMPLATE}/actions"))),
+        } => Some(example("POST", APP_ACTIONS_TEMPLATE)),
         _ => None,
     }
 }
@@ -161,11 +165,11 @@ pub async fn handle(
         AccessReviewPeriodAction::List { status } => {
             let path = list_path(status.as_ref());
             debug!(path, "access-review period list");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         AccessReviewPeriodAction::Get { period_id } => {
-            let path = item_path(*period_id);
+            let path = item_path(*period_id)?;
             debug!(path, "access-review period get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -176,6 +180,7 @@ pub async fn handle(
             data,
             example: _,
         } => {
+            client.require_writes("POST", COLLECTION)?;
             let body = body_or_data(data.as_deref(), || {
                 let (Some(start), Some(end)) = (starting_date.as_deref(), ending_date.as_deref()) else {
                     bail!("`access-review period create` requires --starting-date and --ending-date (or --data)");
@@ -194,7 +199,7 @@ pub async fn handle(
             data,
             example: _,
         } => {
-            let path = actions_path(require(target.period_id, "<period_id>", "period run-action")?);
+            let path = actions_path(require(target.period_id, "<period_id>", "period run-action")?)?;
             let body = body_or_data(data.as_deref(), || {
                 Ok(build_action_body(required_action(
                     action.as_ref(),
@@ -202,6 +207,7 @@ pub async fn handle(
                 )?))
             })?;
             debug!(path, "access-review period run-action");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -209,7 +215,7 @@ pub async fn handle(
         }
         AccessReviewPeriodAction::App { action } => handle_app(action, client, config, confirm).await?,
         AccessReviewPeriodAction::EvidencePackage { period_id } => {
-            let path = evidence_package_path(*period_id);
+            let path = evidence_package_path(*period_id)?;
             debug!(path, "access-review period evidence-package");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -225,7 +231,7 @@ async fn handle_app(
 ) -> Result<()> {
     match action {
         AccessReviewPeriodAppAction::Get(target) => {
-            let path = app_path(target);
+            let path = app_path(target)?;
             debug!(path, "access-review period app get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -236,9 +242,10 @@ async fn handle_app(
             example: _,
         } => {
             let target = period_app_ref(target.period_id, target.review_app_id, "period app update")?;
-            let path = app_path(&target);
+            let path = app_path(&target)?;
             let body = body_or_data(data.as_deref(), || Ok(build_app_update_body(reviewer_ids)))?;
             debug!(path, "access-review period app update");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
@@ -252,21 +259,22 @@ async fn handle_app(
             example: _,
         } => {
             let target = period_app_ref(target.period_id, target.review_app_id, "period app run-action")?;
-            let path = app_actions_path(&target);
+            let path = app_actions_path(&target)?;
             let body = body_or_data(data.as_deref(), || {
                 let action = required_action(action.as_ref(), "period app run-action")?;
                 Ok(build_app_action_body(action, *mark_unreviewed_out_of_scope))
             })?;
             debug!(path, "access-review period app run-action");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &app_action_prompt(&path, &body))? {
                 bail!("aborted");
             }
             print_value(&client.post(&path, body).await?, &config.output_format);
         }
         AccessReviewPeriodAppAction::Users(target) => {
-            let path = app_users_path(target);
+            let path = app_users_path(target)?;
             debug!(path, "access-review period app users");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
     }

@@ -82,7 +82,7 @@ fn every_status_flag_reaches_its_own_query_key() {
     ];
     for (flag, key) in flags {
         let (path, _) = built(&[flag, "PASS"]);
-        assert_eq!(path, format!("/personnel-search?{key}%5B%5D=PASS"), "{flag}");
+        assert_eq!(path, ["/personnel-search?", key, "%5B%5D=PASS"].concat(), "{flag}");
     }
 }
 

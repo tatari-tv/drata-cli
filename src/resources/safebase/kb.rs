@@ -2,10 +2,11 @@
 
 use super::{Reply, confirmed, list_pages, reply_from};
 use crate::cli::SafebaseKbAction;
-use crate::client::{DrataClient, encode_path_segment, pages::KB_SEARCH};
+use crate::client::{DrataClient, pages::KB_SEARCH};
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::Table;
+use crate::path;
 use crate::query::QueryPath;
 use eyre::{Result, bail};
 use serde_json::Value;
@@ -29,14 +30,16 @@ pub async fn execute<W: Write>(
         SafebaseKbAction::Add { data } => {
             let body = object_body(data)?;
             debug!("safebase kb add");
+            client.require_writes("POST", ENTRIES_PATH)?;
             confirmed(confirm, "POST", ENTRIES_PATH)?;
             let resp = client.post(ENTRIES_PATH, body).await?;
             Ok(reply_from(&resp, Table::SafebaseKbEntries))
         }
         SafebaseKbAction::Update { id, data } => {
             let body = object_body(data)?;
-            let path = entry_path(id);
+            let path = entry_path(id)?;
             debug!(path, "safebase kb update");
+            client.require_writes("PATCH", &path)?;
             confirmed(confirm, "PATCH", &path)?;
             let resp = client.patch(&path, body).await?;
             Ok(reply_from(&resp, Table::SafebaseKbEntries))
@@ -54,8 +57,8 @@ fn object_body(data: &str) -> Result<Value> {
 }
 
 /// `/kb/entries/{id}`. Pure.
-fn entry_path(id: &str) -> String {
-    format!("{ENTRIES_PATH}/{}", encode_path_segment(id))
+fn entry_path(id: &str) -> Result<String> {
+    path::build("/kb/entries/{id}", &[&id])
 }
 
 /// `GET /kb/search` path with the optional `query`. Pure.
@@ -66,6 +69,7 @@ fn search_path(query: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -77,8 +81,8 @@ mod tests {
 
     #[test]
     fn entry_path_encodes_the_id() {
-        assert_eq!(entry_path("k-1"), "/kb/entries/k-1");
-        assert_eq!(entry_path("k/1"), "/kb/entries/k%2F1");
+        assert_eq!(entry_path("k-1").unwrap(), "/kb/entries/k-1");
+        assert_eq!(entry_path("k/1").unwrap(), "/kb/entries/k%2F1");
     }
 
     #[test]

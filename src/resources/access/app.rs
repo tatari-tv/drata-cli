@@ -4,10 +4,11 @@
 
 use super::{body_or_data, example, require};
 use crate::cli::{AccessReviewAppAction, AccessReviewAppUsersAction, ReviewUser, RoleGrant};
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::output::print_value;
+use crate::path;
 use eyre::{Result, bail};
 use serde_json::{Map, Value, json};
 use std::collections::HashSet;
@@ -18,13 +19,13 @@ const ITEM_TEMPLATE: &str = "/access-review-applications/{applicationId}";
 const USERS_TEMPLATE: &str = "/access-review-applications/{applicationId}/users";
 
 /// `/access-review-applications/{a}`. Pure.
-pub fn item_path(application_id: u64) -> String {
-    format!("{COLLECTION}/{application_id}")
+pub fn item_path(application_id: u64) -> Result<String> {
+    path::build(ITEM_TEMPLATE, &[&application_id])
 }
 
 /// `/access-review-applications/{a}/users`. Pure.
-pub fn users_path(application_id: u64) -> String {
-    format!("{}/users", item_path(application_id))
+pub fn users_path(application_id: u64) -> Result<String> {
+    path::build(USERS_TEMPLATE, &[&application_id])
 }
 
 /// The `create` body: `name` and `reviewersIds` (both spec-required), plus
@@ -160,11 +161,11 @@ pub async fn handle(
     match action {
         AccessReviewAppAction::List => {
             debug!(path = COLLECTION, "access-review app list");
-            let items = client.get_all(COLLECTION).await?;
+            let items = client.get_all(COLLECTION, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         AccessReviewAppAction::Get { application_id } => {
-            let path = item_path(*application_id);
+            let path = item_path(*application_id)?;
             debug!(path, "access-review app get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -175,6 +176,7 @@ pub async fn handle(
             data,
             example: _,
         } => {
+            client.require_writes("POST", COLLECTION)?;
             let body = body_or_data(data.as_deref(), || {
                 let name = name
                     .as_deref()
@@ -196,7 +198,7 @@ pub async fn handle(
             data,
             example: _,
         } => {
-            let path = item_path(require(*application_id, "<application_id>", "app update")?);
+            let path = item_path(require(*application_id, "<application_id>", "app update")?)?;
             let body = body_or_data(data.as_deref(), || {
                 build_update_body(
                     name.as_deref(),
@@ -206,14 +208,16 @@ pub async fn handle(
                 )
             })?;
             debug!(path, "access-review app update");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
             print_value(&client.put(&path, body).await?, &config.output_format);
         }
         AccessReviewAppAction::Remove { application_id } => {
-            let path = item_path(*application_id);
+            let path = item_path(*application_id)?;
             debug!(path, "access-review app remove");
+            client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &remove_prompt(&path))? {
                 bail!("aborted");
             }
@@ -232,9 +236,9 @@ async fn handle_users(
 ) -> Result<()> {
     match action {
         AccessReviewAppUsersAction::List { application_id } => {
-            let path = users_path(*application_id);
+            let path = users_path(*application_id)?;
             debug!(path, "access-review app users list");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         AccessReviewAppUsersAction::Set {
@@ -244,9 +248,10 @@ async fn handle_users(
             data,
             example: _,
         } => {
-            let path = users_path(require(*application_id, "<application_id>", "app users set")?);
+            let path = users_path(require(*application_id, "<application_id>", "app users set")?)?;
             let body = body_or_data(data.as_deref(), || build_users_body(users, roles))?;
             debug!(path, users = users.len(), "access-review app users set");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &users_set_prompt(&path, &body))? {
                 bail!("aborted");
             }

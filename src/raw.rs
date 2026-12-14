@@ -90,6 +90,7 @@ pub async fn handle(args: &RawArgs, client: &DrataClient, config: &Config, confi
 
     // Confirm before any non-GET mutation.
     let upper = args.method.to_uppercase();
+    client.require_writes(&upper, &args.path)?;
     if upper != "GET" && !confirm(&upper, &args.path)? {
         bail!("aborted");
     }

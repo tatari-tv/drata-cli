@@ -11,7 +11,7 @@ pub mod connection;
 pub mod field;
 
 use crate::cli::{CustomConnectionAction, CustomFieldAction};
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
@@ -43,11 +43,11 @@ pub async fn handle_field(
         CustomFieldAction::List { entity_type, hidden } => {
             let path = field::list_path(entity_type.as_ref(), *hidden);
             debug!(path, "custom-field list");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         CustomFieldAction::Get { custom_field_id } => {
-            let path = field::get_path(custom_field_id);
+            let path = field::get_path(custom_field_id)?;
             debug!(path, "custom-field get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -61,6 +61,7 @@ pub async fn handle_field(
             data,
             example: _,
         } => {
+            client.require_writes("POST", field::COLLECTION)?;
             let body = match data {
                 Some(raw) => read_data(raw, DataSource::Any)?,
                 None => field::build_create_body(
@@ -90,7 +91,7 @@ pub async fn handle_connection(action: &CustomConnectionAction, client: &DrataCl
             connection_id,
             resource_id,
         } => {
-            let path = connection::attributes_path(workspace_id, connection_id, resource_id);
+            let path = connection::attributes_path(workspace_id, connection_id, resource_id)?;
             debug!(path, "custom-connection resource-attribute");
             print_value(&client.get(&path).await?, &config.output_format);
             Ok(())

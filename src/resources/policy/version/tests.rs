@@ -37,9 +37,12 @@ fn field<'a>(form: &'a Multipart, name: &str) -> Option<&'a str> {
 
 #[test]
 fn paths_name_the_policy_and_version() {
-    assert_eq!(create_path("7"), "/policies/7/policy-versions");
-    assert_eq!(replace_file_path("7", "9"), "/policies/7/policy-versions/9/file");
-    assert_eq!(create_path("a/b"), "/policies/a%2Fb/policy-versions");
+    assert_eq!(create_path("7").unwrap(), "/policies/7/policy-versions");
+    assert_eq!(
+        replace_file_path("7", "9").unwrap(),
+        "/policies/7/policy-versions/9/file"
+    );
+    assert!(create_path("a/b").is_err(), "policyId is a number");
 }
 
 #[test]

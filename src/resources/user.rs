@@ -6,9 +6,10 @@
 //! `createdAt`, `drataTermsAgreedAt`.
 
 use crate::cli::UserAction;
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
+use crate::path;
 use eyre::Result;
 use serde_json::json;
 use tracing::{debug, instrument};
@@ -32,9 +33,9 @@ async fn list(client: &DrataClient, config: &Config, all: bool) -> Result<()> {
     debug!(all, "user list");
     if all {
         let mut stdout = std::io::stdout();
-        client.stream_all("/users", &mut stdout).await?;
+        client.stream_all("/users", CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all("/users").await?;
+        let items = client.get_all("/users", CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -44,7 +45,7 @@ async fn list(client: &DrataClient, config: &Config, all: bool) -> Result<()> {
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, user_id: &str) -> Result<()> {
     debug!(user_id, "user get");
-    let resp = client.get(&format!("/users/{}", user_id)).await?;
+    let resp = client.get(&path::build("/users/{userId}", &[&user_id])?).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
@@ -52,7 +53,7 @@ async fn get(client: &DrataClient, config: &Config, user_id: &str) -> Result<()>
 #[instrument(skip(client, config))]
 async fn roles(client: &DrataClient, config: &Config) -> Result<()> {
     debug!("user roles list");
-    let items = client.get_all("/roles").await?;
+    let items = client.get_all("/roles", CURSOR_SIZE_MAX).await?;
     let result = json!({ "data": items });
     print_value(&result, &config.output_format);
     Ok(())
@@ -61,7 +62,7 @@ async fn roles(client: &DrataClient, config: &Config) -> Result<()> {
 #[instrument(skip(client, config))]
 async fn role(client: &DrataClient, config: &Config, role_id: &str) -> Result<()> {
     debug!(role_id, "user role get");
-    let resp = client.get(&format!("/roles/{}", role_id)).await?;
+    let resp = client.get(&path::build("/roles/{roleId}", &[&role_id])?).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
@@ -72,10 +73,16 @@ async fn role_users(client: &DrataClient, config: &Config, role_id: &str, all: b
     if all {
         let mut stdout = std::io::stdout();
         client
-            .stream_all(&format!("/roles/{}/users", role_id), &mut stdout)
+            .stream_all(
+                &path::build("/roles/{roleId}/users", &[&role_id])?,
+                CURSOR_SIZE_MAX,
+                &mut stdout,
+            )
             .await?;
     } else {
-        let items = client.get_all(&format!("/roles/{}/users", role_id)).await?;
+        let items = client
+            .get_all(&path::build("/roles/{roleId}/users", &[&role_id])?, CURSOR_SIZE_MAX)
+            .await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }

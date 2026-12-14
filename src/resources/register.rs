@@ -7,10 +7,11 @@
 //! All four verbs (list/get/create/update) plus delete. No multipart operations.
 
 use crate::cli::RegisterAction;
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::output::print_value;
+use crate::path;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::json;
@@ -80,7 +81,7 @@ pub async fn handle(action: &RegisterAction, client: &DrataClient, config: &Conf
 #[instrument(skip(client, config))]
 async fn list(client: &DrataClient, config: &Config) -> Result<()> {
     debug!("register list");
-    let items = client.get_all("/risk-registers").await?;
+    let items = client.get_all("/risk-registers", CURSOR_SIZE_MAX).await?;
     let result = json!({ "data": items });
     print_value(&result, &config.output_format);
     Ok(())
@@ -89,7 +90,9 @@ async fn list(client: &DrataClient, config: &Config) -> Result<()> {
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, register_id: &str) -> Result<()> {
     debug!(register_id, "register get");
-    let resp = client.get(&format!("/risk-registers/{}", register_id)).await?;
+    let resp = client
+        .get(&path::build("/risk-registers/{riskRegisterId}", &[&register_id])?)
+        .await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
@@ -104,6 +107,7 @@ async fn create(
     owner_ids: Option<&[u64]>,
     workspace_ids: Option<&[u64]>,
 ) -> Result<()> {
+    client.require_writes("POST", "/risk-registers")?;
     debug!("register create");
     // Spec requires name.
     let name = name.ok_or_else(|| eyre::eyre!("`drata register create` requires --name (or use --example)"))?;
@@ -138,7 +142,9 @@ async fn update(
     workspace_ids: Option<&[u64]>,
 ) -> Result<()> {
     debug!(register_id, "register update");
-    if !confirm("PUT", &format!("/risk-registers/{}", register_id))? {
+    let path = path::build("/risk-registers/{riskRegisterId}", &[&register_id])?;
+    client.require_writes("PUT", &path)?;
+    if !confirm("PUT", &path)? {
         bail!("aborted");
     }
     let mut body = json!({});
@@ -155,7 +161,7 @@ async fn update(
     if let Some(ids) = workspace_ids {
         body["workspaceIds"] = json!(ids);
     }
-    let result = client.put(&format!("/risk-registers/{}", register_id), body).await?;
+    let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -163,10 +169,12 @@ async fn update(
 #[instrument(skip(client, config, confirm))]
 async fn remove(client: &DrataClient, config: &Config, confirm: &ConfirmFn, register_id: &str) -> Result<()> {
     debug!(register_id, "register remove");
-    if !confirm("DELETE", &format!("/risk-registers/{}", register_id))? {
+    let path = path::build("/risk-registers/{riskRegisterId}", &[&register_id])?;
+    client.require_writes("DELETE", &path)?;
+    if !confirm("DELETE", &path)? {
         bail!("aborted");
     }
-    let result = client.delete(&format!("/risk-registers/{}", register_id), None).await?;
+    let result = client.delete(&path, None).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }

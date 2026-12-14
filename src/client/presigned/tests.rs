@@ -89,3 +89,86 @@ async fn transport_error_hides_the_query() {
     assert!(msg.contains("http://127.0.0.1:9/bucket/k.txt"), "{msg}");
     assert!(!msg.contains("X-Amz"), "signature leaked: {msg}");
 }
+
+#[tokio::test]
+async fn get_to_file_writes_the_body_with_no_authorization() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/bucket/report.pdf"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"%PDF-1.7 bytes".to_vec()))
+        .expect(1)
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("report.pdf");
+
+    let url = format!("{}/bucket/report.pdf?{SIGNED_QUERY}", server.uri());
+    let n = get_to_file(&url, &dest, false).await.unwrap();
+
+    assert_eq!(n, 14);
+    assert_eq!(std::fs::read(&dest).unwrap(), b"%PDF-1.7 bytes");
+    assert!(!partial_path(&dest).exists(), "partial file renamed away");
+    let requests = server.received_requests().await.unwrap();
+    assert!(requests[0].headers.get("authorization").is_none());
+    assert_eq!(requests[0].url.query(), Some(SIGNED_QUERY));
+}
+
+#[tokio::test]
+async fn get_to_file_refuses_an_existing_dest_without_force() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.pdf");
+    std::fs::write(&dest, b"keep me").unwrap();
+
+    let url = format!("{}/bucket/out.pdf?{SIGNED_QUERY}", server.uri());
+    let err = get_to_file(&url, &dest, false).await.unwrap_err().to_string();
+
+    assert!(err.contains("already exists") && err.contains("--force"), "{err}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"keep me");
+    assert!(
+        server.received_requests().await.unwrap().is_empty(),
+        "nothing requested"
+    );
+}
+
+#[tokio::test]
+async fn get_to_file_with_force_overwrites() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(200).set_body_bytes(b"new".to_vec()))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.pdf");
+    std::fs::write(&dest, b"old").unwrap();
+
+    let url = format!("{}/bucket/out.pdf?{SIGNED_QUERY}", server.uri());
+    get_to_file(&url, &dest, true).await.unwrap();
+    assert_eq!(std::fs::read(&dest).unwrap(), b"new");
+}
+
+#[tokio::test]
+async fn get_to_file_error_hides_the_query_and_leaves_no_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403).set_body_string("<Error><Code>AccessDenied</Code></Error>"))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.pdf");
+
+    let url = format!("{}/bucket/out.pdf?{SIGNED_QUERY}", server.uri());
+    let msg = format!("{:#}", get_to_file(&url, &dest, false).await.unwrap_err());
+
+    assert!(msg.contains("403") && msg.contains("AccessDenied"), "{msg}");
+    assert!(!msg.contains("X-Amz-Signature"), "signature leaked: {msg}");
+    assert!(!dest.exists() && !partial_path(&dest).exists());
+}
+
+#[test]
+fn partial_path_appends_to_the_file_name() {
+    assert_eq!(
+        partial_path(std::path::Path::new("/tmp/a.pdf")),
+        std::path::PathBuf::from("/tmp/a.pdf.partial")
+    );
+}

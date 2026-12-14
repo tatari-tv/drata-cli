@@ -2,7 +2,7 @@
 //! `/workspaces/{workspaceId}/personnel-search`. Pure.
 
 use crate::cli::{ComplianceCheckStatus, PersonnelSearchArgs};
-use crate::client::encode_path_segment;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::{Result, bail};
 
@@ -21,7 +21,7 @@ pub fn build_search(args: &PersonnelSearchArgs) -> Result<(QueryPath, Vec<String
         }
     }
     let base = match &args.workspace_id {
-        Some(id) => format!("/workspaces/{}/personnel-search", encode_path_segment(id)),
+        Some(id) => path::build("/workspaces/{workspaceId}/personnel-search", &[id])?,
         None => "/personnel-search".to_string(),
     };
     let mut q = QueryPath::new(base);

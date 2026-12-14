@@ -43,12 +43,13 @@ use crate::cli::{
     SecurityReviewAction, SecurityReviewDecision, SecurityReviewDocumentType, SecurityReviewStatus, SecurityReviewType,
     VendorSecurityReviewAction,
 };
-use crate::client::{ApiError, DrataClient, Multipart};
+use crate::client::{ApiError, CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::{Result, bail};
 use reqwest::StatusCode;
@@ -186,7 +187,7 @@ pub async fn handle(
                 updated_from.as_deref(),
                 updated_to.as_deref(),
                 expand,
-            );
+            )?;
             list(client, config, &path, *all).await
         }
         VendorSecurityReviewAction::Create {
@@ -320,10 +321,10 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
 
     if all {
         let mut stdout = io::stdout();
-        let total = client.stream_all(path, &mut stdout).await?;
+        let total = client.stream_all(path, CURSOR_SIZE_MAX, &mut stdout).await?;
         debug!(total, "security_review list stream complete");
     } else {
-        let items = client.get_all(path).await?;
+        let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
         let count = items.len();
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
@@ -360,8 +361,9 @@ async fn create(
         "security_review create"
     );
 
-    let path = format!("/vendors/{}/security-reviews", vendor_id);
+    let path = path::build("/vendors/{vendorId}/security-reviews", &[&vendor_id])?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -412,7 +414,10 @@ async fn get(
         expand_len = expand.len(),
         "security_review get"
     );
-    let base = format!("/vendors/{}/security-reviews/{}", vendor_id, security_review_id);
+    let base = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}",
+        &[&vendor_id, &security_review_id],
+    )?;
     let path = append_expand(&base, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
@@ -441,8 +446,12 @@ async fn update(
         "security_review update"
     );
 
-    let path = format!("/vendors/{}/security-reviews/{}", vendor_id, security_review_id);
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}",
+        &[&vendor_id, &security_review_id],
+    )?;
 
+    client.require_writes("PUT", &path)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
@@ -461,7 +470,10 @@ async fn update(
 
 async fn actions(client: &DrataClient, config: &Config, vendor_id: &str, security_review_id: u64) -> Result<()> {
     debug!(vendor_id, security_review_id, "security_review actions");
-    let path = format!("/vendors/{}/security-reviews/{}/actions", vendor_id, security_review_id);
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/actions",
+        &[&vendor_id, &security_review_id],
+    )?;
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     debug!(vendor_id, security_review_id, "security_review actions complete");
@@ -526,8 +538,12 @@ async fn run_action(
 ) -> Result<()> {
     debug!(vendor_id, security_review_id, action = %body["action"], "security_review run-action");
 
-    let path = format!("/vendors/{}/security-reviews/{}/actions", vendor_id, security_review_id);
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/actions",
+        &[&vendor_id, &security_review_id],
+    )?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -540,11 +556,11 @@ async fn run_action(
 
 async fn questionnaires(client: &DrataClient, config: &Config, vendor_id: &str, security_review_id: u64) -> Result<()> {
     debug!(vendor_id, security_review_id, "security_review questionnaires");
-    let path = format!(
-        "/vendors/{}/security-reviews/{}/security-questionnaires",
-        vendor_id, security_review_id
-    );
-    let items = client.get_all(&path).await?;
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires",
+        &[&vendor_id, &security_review_id],
+    )?;
+    let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
     let count = items.len();
     let result = json!({ "data": items });
     print_value(&result, &config.output_format);
@@ -571,8 +587,8 @@ fn build_list_path(
     updated_from: Option<&str>,
     updated_to: Option<&str>,
     expand: &[String],
-) -> String {
-    let mut q = QueryPath::new(format!("/vendors/{}/security-reviews", vendor_id));
+) -> Result<String> {
+    let mut q = QueryPath::new(path::build("/vendors/{vendorId}/security-reviews", &[&vendor_id])?);
     q.push_each("status[]", status.iter().map(status_str))
         .push_each("type[]", review_type.iter().map(type_str))
         .push_each("decision[]", decision.iter().map(decision_str))
@@ -580,7 +596,7 @@ fn build_list_path(
         .push_opt("createdAtTo", created_to)
         .push_opt("updatedAtFrom", updated_from)
         .push_opt("updatedAtTo", updated_to);
-    append_expand(&q.finish(), expand)
+    Ok(append_expand(&q.finish(), expand))
 }
 
 // ---------------------------------------------------------------------------
@@ -677,8 +693,9 @@ async fn create_with_file(
         "security_review create-with-file"
     );
 
-    let path = format!("/vendors/{}/security-reviews/with-file", vendor_id);
+    let path = path::build("/vendors/{vendorId}/security-reviews/with-file", &[&vendor_id])?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -717,8 +734,9 @@ async fn upload_questionnaire(
         "security_review upload-questionnaire"
     );
 
-    let path = format!("/vendors/{}/security-questionnaires", vendor_id);
+    let path = path::build("/vendors/{vendorId}/security-questionnaires", &[&vendor_id])?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -749,11 +767,12 @@ async fn upload_questionnaire_to_review(
         "security_review upload-questionnaire-to-review"
     );
 
-    let path = format!(
-        "/vendors/{}/security-reviews/{}/security-questionnaires",
-        vendor_id, security_review_id
-    );
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires",
+        &[&vendor_id, &security_review_id],
+    )?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }

@@ -8,11 +8,12 @@
 //! Multipart field names are the spec's property names, verbatim.
 
 use crate::cli::{PolicySourceType, PolicyVersionAction, PolicyVersionCreateArgs};
-use crate::client::{DrataClient, Multipart, encode_path_segment};
+use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::path;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::{Map, Value};
@@ -27,16 +28,15 @@ pub enum Payload {
 }
 
 /// `POST /policies/{policyId}/policy-versions`. Pure.
-pub fn create_path(policy_id: &str) -> String {
-    format!("/policies/{}/policy-versions", encode_path_segment(policy_id))
+pub fn create_path(policy_id: &str) -> Result<String> {
+    path::build("/policies/{policyId}/policy-versions", &[&policy_id])
 }
 
 /// `PUT /policies/{policyId}/policy-versions/{policyVersionId}/file`. Pure.
-pub fn replace_file_path(policy_id: &str, version_id: &str) -> String {
-    format!(
-        "/policies/{}/policy-versions/{}/file",
-        encode_path_segment(policy_id),
-        encode_path_segment(version_id)
+pub fn replace_file_path(policy_id: &str, version_id: &str) -> Result<String> {
+    path::build(
+        "/policies/{policyId}/policy-versions/{policyVersionId}/file",
+        &[&policy_id, &version_id],
     )
 }
 
@@ -158,13 +158,14 @@ pub async fn handle(
                 .policy_id
                 .as_deref()
                 .ok_or_else(|| eyre!("`policy version create` requires <policy_id> (or --example)"))?;
-            let path = create_path(policy_id);
+            let path = create_path(policy_id)?;
             let payload = build_create(args)?;
             debug!(
                 path,
                 multipart = matches!(payload, Payload::Multipart(_)),
                 "policy version create"
             );
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -180,9 +181,10 @@ pub async fn handle(
             file,
             language,
         } => {
-            let path = replace_file_path(policy_id, version_id);
+            let path = replace_file_path(policy_id, version_id)?;
             let form = build_replace_file(file, language.as_deref());
             debug!(path, has_language = language.is_some(), "policy version replace-file");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }

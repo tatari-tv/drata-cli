@@ -11,16 +11,19 @@ fn target() -> PeriodAppRef {
 
 #[test]
 fn paths_address_the_period_and_its_applications() {
-    assert_eq!(item_path(3), "/access-review-periods/3");
-    assert_eq!(actions_path(3), "/access-review-periods/3/actions");
-    assert_eq!(evidence_package_path(3), "/access-review-periods/3/evidence-package");
-    assert_eq!(app_path(&target()), "/access-review-periods/3/applications/9");
+    assert_eq!(item_path(3).unwrap(), "/access-review-periods/3");
+    assert_eq!(actions_path(3).unwrap(), "/access-review-periods/3/actions");
     assert_eq!(
-        app_actions_path(&target()),
+        evidence_package_path(3).unwrap(),
+        "/access-review-periods/3/evidence-package"
+    );
+    assert_eq!(app_path(&target()).unwrap(), "/access-review-periods/3/applications/9");
+    assert_eq!(
+        app_actions_path(&target()).unwrap(),
         "/access-review-periods/3/applications/9/actions"
     );
     assert_eq!(
-        app_users_path(&target()),
+        app_users_path(&target()).unwrap(),
         "/access-review-periods/3/applications/9/users"
     );
 }

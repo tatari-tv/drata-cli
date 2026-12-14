@@ -1,5 +1,8 @@
 //! Per-item results inside one response: bulk ops answer `{"data": [row, ...]}`
-//! with one row per requested item, each carrying its own outcome.
+//! with one row per requested item, each carrying its own outcome. Two ops
+//! answer other shapes: HRIS identity upsert returns a top-level array
+//! (`Rows::TopLevelArray`), and custom-data record and session upsert return a
+//! bulk array or one object for a single item (`Rows::ArrayOrSingleObject`).
 //!
 //! The rule (plan Overview): print every row, then exit 1 if any row reports a
 //! failure status. Some bulk ops answer a non-2xx (409, 422, 500) when no item
@@ -16,37 +19,57 @@ use tracing::{debug, instrument};
 /// Decides whether one result row failed.
 pub type FailedFn = fn(&Value) -> bool;
 
+/// Where a per-item response keeps its rows.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Rows {
+    /// An array under this top-level key of an object body.
+    Key(&'static str),
+    /// The body itself is the array of rows.
+    TopLevelArray,
+    /// The body is the array of rows, or one object that is the only row.
+    ArrayOrSingleObject,
+}
+
+impl std::fmt::Display for Rows {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Rows::Key(key) => write!(f, "under `{key}`"),
+            Rows::TopLevelArray => write!(f, "as a top-level array"),
+            Rows::ArrayOrSingleObject => write!(f, "as a top-level array or one object"),
+        }
+    }
+}
+
 /// Where a bulk op keeps its rows and what makes one fail.
 #[derive(Debug, Clone, Copy)]
 pub struct Rule {
-    /// The response key holding one row per requested item.
-    pub rows_key: &'static str,
+    pub rows: Rows,
     pub failed: FailedFn,
 }
 
 /// Monitoring-test exclusions: rows under `data`, each with a per-item `statusCode`.
 pub const STATUS_CODE: Rule = Rule {
-    rows_key: "data",
+    rows: Rows::Key("data"),
     failed: status_code_failed,
 };
 
 /// Compliance-check exclusions: rows under `results`, each with an `outcome`.
 pub const OUTCOME: Rule = Rule {
-    rows_key: "results",
+    rows: Rows::Key("results"),
     failed: outcome_failed,
 };
 
 /// DCF suggestion generation: rows under `data`, each with a `status` of
 /// `STARTED`, `SKIPPED` or `FAILED`.
 pub const GENERATE_STATUS: Rule = Rule {
-    rows_key: "data",
+    rows: Rows::Key("data"),
     failed: generate_failed,
 };
 
 /// DCF suggestion acceptance: rows under `data`, each with an `error` that is
 /// null when the request was processed.
 pub const ACCEPT_ERROR: Rule = Rule {
-    rows_key: "data",
+    rows: Rows::Key("data"),
     failed: error_failed,
 };
 
@@ -84,12 +107,18 @@ pub fn status_code_failed(row: &Value) -> bool {
         .is_none_or(|code| code >= 400)
 }
 
-/// The rows of a per-item response. Anything without the rule's rows array is
-/// a loud error: an empty result would hide what happened to each item. Pure.
-pub fn rows<'a>(value: &'a Value, rule: &Rule) -> Result<&'a Vec<Value>> {
-    match value.get(rule.rows_key).and_then(Value::as_array) {
+/// The rows of a per-item response, in the rule's shape. Anything else is a
+/// loud error: an empty result would hide what happened to each item. Pure.
+pub fn rows<'a>(value: &'a Value, rule: &Rule) -> Result<Vec<&'a Value>> {
+    let found = match (rule.rows, value) {
+        (Rows::Key(key), _) => value.get(key).and_then(Value::as_array).map(|a| a.iter().collect()),
+        (Rows::TopLevelArray | Rows::ArrayOrSingleObject, Value::Array(a)) => Some(a.iter().collect()),
+        (Rows::ArrayOrSingleObject, Value::Object(_)) => Some(vec![value]),
+        _ => None,
+    };
+    match found {
         Some(rows) => Ok(rows),
-        None => bail!("expected per-item results under `{}`, got: {}", rule.rows_key, value),
+        None => bail!("expected per-item results {}, got: {}", rule.rows, value),
     }
 }
 
@@ -110,7 +139,7 @@ pub fn check(value: &Value, rule: &Rule, http_status: Option<u16>) -> Result<()>
 fn rows_of_error(err: &eyre::Report, rule: &Rule) -> Option<(u16, Value)> {
     let api = err.downcast_ref::<ApiError>()?;
     let body: Value = serde_json::from_str(&api.body).ok()?;
-    body.get(rule.rows_key).and_then(Value::as_array)?;
+    rows(&body, rule).ok()?;
     Some((api.status.as_u16(), body))
 }
 

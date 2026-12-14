@@ -16,11 +16,12 @@
 pub mod item;
 
 use crate::cli::{EvidenceAction, RenewalScheduleType};
-use crate::client::{DrataClient, Multipart};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -120,15 +121,28 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
 // Verbs
 // ---------------------------------------------------------------------------
 
+/// `/workspaces/{w}/evidence-library`. Pure.
+fn library_path(workspace_id: &str) -> Result<String> {
+    path::build("/workspaces/{workspaceId}/evidence-library", &[&workspace_id])
+}
+
+/// `/workspaces/{w}/evidence-library/{id}`. Pure.
+fn item_path(workspace_id: &str, evidence_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}",
+        &[&workspace_id, &evidence_id],
+    )
+}
+
 #[instrument(skip(client, config))]
 async fn list(client: &DrataClient, config: &Config, workspace_id: &str, all: bool, expand: &[String]) -> Result<()> {
     debug!(workspace_id, all, expand_len = expand.len(), "evidence list");
-    let base = append_expand(&format!("/workspaces/{}/evidence-library", workspace_id), expand);
+    let base = append_expand(&library_path(workspace_id)?, expand);
     if all {
         let mut stdout = io::stdout();
-        client.stream_all(&base, &mut stdout).await?;
+        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(&base).await?;
+        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -144,10 +158,7 @@ async fn get(
     expand: &[String],
 ) -> Result<()> {
     debug!(workspace_id, evidence_id, expand_len = expand.len(), "evidence get");
-    let path = append_expand(
-        &format!("/workspaces/{}/evidence-library/{}", workspace_id, evidence_id),
-        expand,
-    );
+    let path = append_expand(&item_path(workspace_id, evidence_id)?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -215,7 +226,8 @@ async fn create(
     );
     // Spec requires `name` for both the JSON and multipart shapes.
     let name = name.ok_or_else(|| eyre::eyre!("`drata evidence create` requires --name (or use --example)"))?;
-    let path = format!("/workspaces/{}/evidence-library", workspace_id);
+    let path = library_path(workspace_id)?;
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -245,7 +257,8 @@ async fn update(
     file: Option<&std::path::Path>,
 ) -> Result<()> {
     debug!(workspace_id, evidence_id, has_file = file.is_some(), "evidence update");
-    let path = format!("/workspaces/{}/evidence-library/{}", workspace_id, evidence_id);
+    let path = item_path(workspace_id, evidence_id)?;
+    client.require_writes("PUT", &path)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
@@ -284,7 +297,8 @@ async fn remove(
     evidence_id: &str,
 ) -> Result<()> {
     debug!(workspace_id, evidence_id, "evidence remove");
-    let path = format!("/workspaces/{}/evidence-library/{}", workspace_id, evidence_id);
+    let path = item_path(workspace_id, evidence_id)?;
+    client.require_writes("DELETE", &path)?;
     if !confirm("DELETE", &path)? {
         bail!("aborted");
     }
@@ -309,11 +323,9 @@ async fn get_version(
         expand_len = expand.len(),
         "evidence get-version"
     );
+    let template = "/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}/versions/{versionId}";
     let path = append_expand(
-        &format!(
-            "/workspaces/{}/evidence-library/{}/versions/{}",
-            workspace_id, evidence_id, version_id
-        ),
+        &path::build(template, &[&workspace_id, &evidence_id, &version_id])?,
         expand,
     );
     let resp = client.get(&path).await?;

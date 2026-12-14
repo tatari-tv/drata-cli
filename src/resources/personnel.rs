@@ -15,11 +15,12 @@ pub mod scope;
 pub mod search;
 
 use crate::cli::{EmploymentStatus, PersonnelAction};
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
 use std::io;
@@ -71,9 +72,9 @@ async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String
     let base = append_expand("/personnel", expand);
     if all {
         let mut stdout = io::stdout();
-        client.stream_all(&base, &mut stdout).await?;
+        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(&base).await?;
+        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -83,7 +84,7 @@ async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, personnel_id: &str, expand: &[String]) -> Result<()> {
     debug!(personnel_id, expand_len = expand.len(), "personnel get");
-    let path = append_expand(&format!("/personnel/{}", personnel_id), expand);
+    let path = append_expand(&path::build("/personnel/{personnelId}", &[&personnel_id])?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -101,7 +102,9 @@ async fn update(
     not_human_reason: Option<&str>,
 ) -> Result<()> {
     debug!(personnel_id, "personnel update");
-    if !confirm("PUT", &format!("/personnel/{}", personnel_id))? {
+    let path = path::build("/personnel/{personnelId}", &[&personnel_id])?;
+    client.require_writes("PUT", &path)?;
+    if !confirm("PUT", &path)? {
         bail!("aborted");
     }
     let mut body = json!({});
@@ -111,7 +114,7 @@ async fn update(
     set_opt(&mut body, "startedAt", started_at);
     set_opt(&mut body, "separatedAt", separated_at);
     set_opt(&mut body, "notHumanReason", not_human_reason);
-    let result = client.put(&format!("/personnel/{}", personnel_id), body).await?;
+    let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }

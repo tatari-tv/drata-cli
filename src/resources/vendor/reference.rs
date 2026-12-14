@@ -18,9 +18,10 @@ use crate::cli::{
     VendorCriteriaCreationAction, VendorQuestionnaireTemplateAction, VendorRisk, VendorRiskLevelAction,
     VendorSecurityReviewsAction,
 };
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::vendor::security::{decision_str, status_str, type_str};
 use eyre::Result;
@@ -54,10 +55,13 @@ pub fn build_criteria_path(
 }
 
 /// `GET /workspaces/{workspaceId}/vendor-criteria-creations` path. Pure.
-pub fn build_criteria_creation_path(workspace_id: &str, status: &[CriteriaCreationStatus]) -> String {
-    let mut q = QueryPath::new(format!("/workspaces/{}/vendor-criteria-creations", workspace_id));
+pub fn build_criteria_creation_path(workspace_id: &str, status: &[CriteriaCreationStatus]) -> Result<String> {
+    let mut q = QueryPath::new(path::build(
+        "/workspaces/{workspaceId}/vendor-criteria-creations",
+        &[&workspace_id],
+    )?);
     q.push_each("statuses[]", status.iter().map(wire_name));
-    q.finish()
+    Ok(q.finish())
 }
 
 /// `GET /vendor-questionnaire-templates` path. Pure.
@@ -76,8 +80,11 @@ pub fn build_template_path(
 }
 
 /// `GET /vendor-questionnaire-templates/{questionnaireId}/questions` path. Pure.
-pub fn build_template_questions_path(questionnaire_id: &str) -> String {
-    format!("/vendor-questionnaire-templates/{}/questions", questionnaire_id)
+pub fn build_template_questions_path(questionnaire_id: &str) -> Result<String> {
+    path::build(
+        "/vendor-questionnaire-templates/{questionnaireId}/questions",
+        &[&questionnaire_id],
+    )
 }
 
 /// `GET /vendor-security-reviews` path (all vendors). Pure.
@@ -108,7 +115,7 @@ pub fn build_security_reviews_path(
 
 async fn print_all(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
     debug!(path, "vendor reference list");
-    let items = client.get_all(path).await?;
+    let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
     print_value(&json!({ "data": items }), &config.output_format);
     Ok(())
 }
@@ -147,7 +154,7 @@ pub async fn criteria_creation(
     config: &Config,
 ) -> Result<()> {
     let VendorCriteriaCreationAction::List { workspace_id, status } = action;
-    print_all(client, config, &build_criteria_creation_path(workspace_id, status)).await
+    print_all(client, config, &build_criteria_creation_path(workspace_id, status)?).await
 }
 
 #[instrument(skip_all)]
@@ -160,7 +167,7 @@ pub async fn template(action: &VendorQuestionnaireTemplateAction, client: &Drata
             category,
         } => build_template_path(title.as_deref(), status.as_ref(), risk_level, category),
         VendorQuestionnaireTemplateAction::Questions { questionnaire_id } => {
-            build_template_questions_path(questionnaire_id)
+            build_template_questions_path(questionnaire_id)?
         }
     };
     print_all(client, config, &path).await

@@ -40,21 +40,32 @@ fn artifact() -> ArtifactRef {
 
 #[test]
 fn paths_address_the_evidence_tag_not_the_library() {
-    assert_eq!(collection_path("1"), "/workspaces/1/evidence");
-    assert_eq!(item_path("1", 2), "/workspaces/1/evidence/2");
-    assert_eq!(files_path("1"), "/workspaces/1/evidence-files");
-    assert_eq!(artifacts_path(&item("1", 2)), "/workspaces/1/evidence/2/artifacts");
-    assert_eq!(artifact_path(&artifact()), "/workspaces/1/evidence/2/artifacts/3");
+    assert_eq!(collection_path("1").unwrap(), "/workspaces/1/evidence");
+    assert_eq!(item_path("1", 2).unwrap(), "/workspaces/1/evidence/2");
+    assert_eq!(files_path("1").unwrap(), "/workspaces/1/evidence-files");
     assert_eq!(
-        artifact_actions_path(&artifact()),
+        artifacts_path(&item("1", 2)).unwrap(),
+        "/workspaces/1/evidence/2/artifacts"
+    );
+    assert_eq!(
+        artifact_path(&artifact()).unwrap(),
+        "/workspaces/1/evidence/2/artifacts/3"
+    );
+    assert_eq!(
+        artifact_actions_path(&artifact()).unwrap(),
         "/workspaces/1/evidence/2/artifacts/3/actions"
     );
 }
 
 #[test]
-fn workspace_id_stays_one_segment() {
-    assert_eq!(collection_path("a/b"), "/workspaces/a%2Fb/evidence");
-    assert_eq!(files_path("a b"), "/workspaces/a%20b/evidence-files");
+fn workspace_id_must_be_a_positive_integer() {
+    // The spec types workspaceId as a number (`minimum: 1`): a value that is
+    // not one is rejected before any request, never encoded and sent.
+    for bad in ["a/b", "a b", "0"] {
+        assert!(collection_path(bad).is_err(), "{bad}");
+        assert!(files_path(bad).is_err(), "{bad}");
+    }
+    assert!(item_path("1", 0).is_err(), "evidenceId 0");
 }
 
 #[test]
@@ -69,7 +80,7 @@ fn list_path_encodes_every_filter() {
         expand: vec![EvidenceItemExpand::Owners, EvidenceItemExpand::Artifacts],
     };
     assert_eq!(
-        list_path(&args),
+        list_path(&args).unwrap(),
         "/workspaces/1/evidence?name=SOC%202&ownerIds%5B%5D=4&ownerIds%5B%5D=5&frameworkIds%5B%5D=6\
          &evidenceStatuses%5B%5D=NEEDS_ARTIFACT&artifactTypes%5B%5D=S3_FILE\
          &expand%5B%5D=owners&expand%5B%5D=artifacts"
@@ -79,12 +90,12 @@ fn list_path_encodes_every_filter() {
 #[test]
 fn get_and_artifact_list_paths_carry_their_query() {
     assert_eq!(
-        get_path(&item("1", 2), &[EvidenceItemExpand::Controls]),
+        get_path(&item("1", 2), &[EvidenceItemExpand::Controls]).unwrap(),
         "/workspaces/1/evidence/2?expand%5B%5D=controls"
     );
-    assert_eq!(get_path(&item("1", 2), &[]), "/workspaces/1/evidence/2");
+    assert_eq!(get_path(&item("1", 2), &[]).unwrap(), "/workspaces/1/evidence/2");
     assert_eq!(
-        artifact_list_path(&item("1", 2), Some("x"), &[ArtifactType::Url], Some(false)),
+        artifact_list_path(&item("1", 2), Some("x"), &[ArtifactType::Url], Some(false)).unwrap(),
         "/workspaces/1/evidence/2/artifacts?name=x&artifactTypes%5B%5D=URL&isArchived=false"
     );
 }

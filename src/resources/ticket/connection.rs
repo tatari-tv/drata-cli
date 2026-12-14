@@ -15,9 +15,10 @@
 //! page (`DrataClient::get_all_next_page`) and print `{"data": [...]}`.
 
 use crate::cli::TicketingConnectionAction;
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::Result;
 use serde_json::json;
@@ -34,8 +35,8 @@ enum Request {
 }
 
 /// The request for one verb, query params appended. Pure.
-fn request(action: &TicketingConnectionAction) -> Request {
-    match action {
+fn request(action: &TicketingConnectionAction) -> Result<Request> {
+    Ok(match action {
         TicketingConnectionAction::List => Request::Get("/ticketing-connections".to_string()),
         TicketingConnectionAction::IssueTypes {
             connection_id,
@@ -43,7 +44,10 @@ fn request(action: &TicketingConnectionAction) -> Request {
             project_name,
             external_workspace_id,
         } => {
-            let mut q = QueryPath::new(format!("/ticketing-connections/{}/issue-types", connection_id));
+            let mut q = QueryPath::new(path::build(
+                "/ticketing-connections/{connectionId}/issue-types",
+                &[&connection_id],
+            )?);
             q.push_opt("projectId", project_id.as_ref())
                 .push_opt("projectName", project_name.as_ref())
                 .push_opt("externalWorkspaceId", external_workspace_id.as_ref());
@@ -59,11 +63,10 @@ fn request(action: &TicketingConnectionAction) -> Request {
             external_workspace_id,
             organization,
         } => {
-            let mut q = QueryPath::new(format!(
-                "/ticketing-connections/{}/issue-types/{}/fields",
-                connection_id,
-                encode_path_segment(issue_type_id)
-            ));
+            let mut q = QueryPath::new(path::build(
+                "/ticketing-connections/{connectionId}/issue-types/{issueTypeId}/fields",
+                &[&connection_id, &issue_type_id],
+            )?);
             q.push_opt("projectId", project_id.as_ref())
                 .push_opt("projectName", project_name.as_ref())
                 .push_opt("listId", list_id.as_ref())
@@ -78,7 +81,10 @@ fn request(action: &TicketingConnectionAction) -> Request {
             directory_id,
             directory_type,
         } => {
-            let mut q = QueryPath::new(format!("/ticketing-connections/{}/lists", connection_id));
+            let mut q = QueryPath::new(path::build(
+                "/ticketing-connections/{connectionId}/lists",
+                &[&connection_id],
+            )?);
             q.push_opt("search", search.as_ref())
                 .push_opt("directoryId", directory_id.as_ref())
                 .push_opt("directoryType", directory_type.as_ref().map(wire_name));
@@ -89,22 +95,28 @@ fn request(action: &TicketingConnectionAction) -> Request {
             search,
             external_workspace_id,
         } => {
-            let mut q = QueryPath::new(format!("/ticketing-connections/{}/projects", connection_id));
+            let mut q = QueryPath::new(path::build(
+                "/ticketing-connections/{connectionId}/projects",
+                &[&connection_id],
+            )?);
             q.push_opt("search", search.as_ref())
                 .push_opt("externalWorkspaceId", external_workspace_id.as_ref());
             Request::Drain(q.finish())
         }
         TicketingConnectionAction::Teams { connection_id, search } => {
-            let mut q = QueryPath::new(format!("/ticketing-connections/{}/teams", connection_id));
+            let mut q = QueryPath::new(path::build(
+                "/ticketing-connections/{connectionId}/teams",
+                &[&connection_id],
+            )?);
             q.push_opt("search", search.as_ref());
             Request::Drain(q.finish())
         }
-    }
+    })
 }
 
 #[instrument(skip(client, config))]
 pub async fn handle(action: &TicketingConnectionAction, client: &DrataClient, config: &Config) -> Result<()> {
-    let req = request(action);
+    let req = request(action)?;
     debug!(?req, "ticketing-connection");
     let result = match req {
         Request::Get(path) => client.get(&path).await?,

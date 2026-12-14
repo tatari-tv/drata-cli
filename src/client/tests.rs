@@ -52,57 +52,6 @@ fn encode_path_segment_keeps_one_segment() {
     assert_eq!(encode_path_segment("42"), "42");
 }
 
-#[test]
-fn test_format_api_error_structured() {
-    let body = r#"{"message":"Invalid Input","errors":["name is required"]}"#;
-    let url = "https://public-api.drata.com/public/v2/vendors";
-    let msg = format_api_error(&Method::POST, url, StatusCode::BAD_REQUEST, body);
-    assert!(msg.contains("400"));
-    assert!(msg.contains("Invalid Input"));
-    assert!(msg.contains("name is required"));
-    // The failing request is named so the user knows what broke.
-    assert!(msg.contains("POST"));
-    assert!(msg.contains(url));
-}
-
-#[test]
-fn test_format_api_error_nested_error_message() {
-    let body = r#"{"error":{"message":"forbidden"}}"#;
-    let msg = format_api_error(
-        &Method::GET,
-        "https://public-api.drata.com/public/v2/vendors/1",
-        StatusCode::FORBIDDEN,
-        body,
-    );
-    assert!(msg.contains("forbidden"));
-    assert!(!msg.contains("Unknown error"));
-}
-
-#[test]
-fn test_format_api_error_plain_text() {
-    let msg = format_api_error(
-        &Method::GET,
-        "https://public-api.drata.com/public/v2/vendors/999",
-        StatusCode::NOT_FOUND,
-        "not found",
-    );
-    assert!(msg.contains("404"));
-    assert!(msg.contains("not found"));
-}
-
-/// Valid JSON whose error shape we don't recognize: the raw body MUST survive
-/// instead of being replaced with "Unknown error", and the URL must appear.
-#[test]
-fn test_format_api_error_no_message_surfaces_body_and_url() {
-    let body = r#"{"unexpected":[{"field":"name","detail":"too long"}]}"#;
-    let url = "https://public-api.drata.com/public/v2/vendors";
-    let msg = format_api_error(&Method::POST, url, StatusCode::BAD_REQUEST, body);
-    assert!(!msg.contains("Unknown error"), "body must not be hidden: {msg}");
-    assert!(msg.contains("too long"), "raw body must survive: {msg}");
-    assert!(msg.contains(url));
-    assert!(msg.contains("POST"));
-}
-
 // ---------------------------------------------------------------------------
 // Phase 4: NDJSON streaming, multipart upload
 // ---------------------------------------------------------------------------
@@ -128,7 +77,7 @@ async fn stream_all_writes_ndjson_lines() {
     // Two-page response.
     Mock::given(method("GET"))
         .and(path("/vendors"))
-        .and(query_param("size", PAGINATION_SIZE.to_string()))
+        .and(query_param("size", CURSOR_SIZE_MAX.to_string()))
         .and(query_param_is_missing("cursor"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "data": [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}],
@@ -138,7 +87,7 @@ async fn stream_all_writes_ndjson_lines() {
         .await;
     Mock::given(method("GET"))
         .and(path("/vendors"))
-        .and(query_param("size", PAGINATION_SIZE.to_string()))
+        .and(query_param("size", CURSOR_SIZE_MAX.to_string()))
         .and(query_param("cursor", "next"))
         .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
             "data": [{"id": 3, "name": "C"}],
@@ -149,7 +98,7 @@ async fn stream_all_writes_ndjson_lines() {
 
     let client = ro_client_for_stream(&server).await;
     let mut out: Vec<u8> = Vec::new();
-    let count = client.stream_all("/vendors", &mut out).await.unwrap();
+    let count = client.stream_all("/vendors", CURSOR_SIZE_MAX, &mut out).await.unwrap();
     assert_eq!(count, 3, "should stream 3 items");
 
     let text = String::from_utf8(out).unwrap();
@@ -189,7 +138,7 @@ async fn stream_all_aborts_on_repeated_cursor() {
     let client = ro_client_for_stream(&server).await;
     let mut out: Vec<u8> = Vec::new();
     // A repeated cursor now returns Err (fail-closed) instead of partial data.
-    let result = client.stream_all("/items", &mut out).await;
+    let result = client.stream_all("/items", CURSOR_SIZE_MAX, &mut out).await;
     assert!(result.is_err(), "repeated cursor should return Err, not partial data");
     let msg = result.unwrap_err().to_string();
     assert!(
@@ -340,57 +289,6 @@ async fn retry_default_retries_429() {
 }
 
 #[test]
-fn agent_422_prints_message_blockers_and_available_actions() {
-    let body = r#"{
-        "name": "AgentActionNotAvailable", "statusCode": 422, "code": 422,
-        "message": "The agent does not offer the finalize action right now.",
-        "requestedAction": "finalize",
-        "blockers": [
-            {"reason": "RESIDUAL_RISK_NOT_REVIEWED", "message": "Review the residual risk first.",
-             "resolution": {"type": "UI_ONLY", "action": "Review residual risk"}},
-            {"reason": "ASSESSMENT_IN_PROGRESS", "message": "An assessment is running.",
-             "resolution": {"type": "WAIT"}}
-        ],
-        "availableActions": ["stop_assessment"],
-        "currentStep": "ASSESS"
-    }"#;
-    let msg = format_api_error(
-        &Method::POST,
-        "https://x/vendors/1/security-reviews/2/finalizations",
-        StatusCode::UNPROCESSABLE_ENTITY,
-        body,
-    );
-    assert!(msg.contains("422"), "{msg}");
-    assert!(
-        msg.contains("The agent does not offer the finalize action right now."),
-        "{msg}"
-    );
-    assert!(
-        msg.contains(
-            "Blocker RESIDUAL_RISK_NOT_REVIEWED: Review the residual risk first. [UI_ONLY: Review residual risk]"
-        ),
-        "{msg}"
-    );
-    assert!(
-        msg.contains("Blocker ASSESSMENT_IN_PROGRESS: An assessment is running. [WAIT]"),
-        "{msg}"
-    );
-    assert!(msg.contains("Available actions: stop_assessment"), "{msg}");
-    assert!(msg.contains("Current step: ASSESS"), "{msg}");
-}
-
-#[test]
-fn plain_errors_carry_no_agent_guidance() {
-    let msg = format_api_error(
-        &Method::GET,
-        "https://x/vendors",
-        StatusCode::BAD_REQUEST,
-        r#"{"message":"bad"}"#,
-    );
-    assert!(!msg.contains("Blocker") && !msg.contains("Available actions"), "{msg}");
-}
-
-#[test]
 fn retry_delay_honors_a_long_retry_after_up_to_the_cap() {
     // Drata's edge sent 162 during the v0.2.0 shakedown; a 60s cap wasted every retry.
     assert_eq!(retry_delay(Some("162")), 162);
@@ -425,7 +323,10 @@ async fn three_page_server(route: &str) -> MockServer {
 async fn get_all_limited_stops_fetching_once_the_limit_is_reached() {
     let server = three_page_server("/assets").await;
     let client = ro_client_for_stream(&server).await;
-    let items = client.get_all_limited("/assets", Some(3)).await.unwrap();
+    let items = client
+        .get_all_limited("/assets", CURSOR_SIZE_MAX, Some(3))
+        .await
+        .unwrap();
     let ids: Vec<i64> = items.iter().map(|v| v["id"].as_i64().unwrap()).collect();
     assert_eq!(ids, vec![1, 2, 3]);
     let reqs = server.received_requests().await.unwrap();
@@ -442,7 +343,10 @@ async fn stream_all_limited_writes_exactly_limit_lines() {
     let server = three_page_server("/events").await;
     let client = ro_client_for_stream(&server).await;
     let mut out: Vec<u8> = Vec::new();
-    let n = client.stream_all_limited("/events", Some(1), &mut out).await.unwrap();
+    let n = client
+        .stream_all_limited("/events", CURSOR_SIZE_MAX, Some(1), &mut out)
+        .await
+        .unwrap();
     assert_eq!(n, 1);
     assert_eq!(String::from_utf8(out).unwrap().lines().count(), 1);
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
@@ -458,7 +362,7 @@ async fn page_requests_are_paced_under_the_rate_limit() {
     let interval = Duration::from_secs(1);
     let client = ro_client_for_stream(&server).await.with_page_interval(interval);
     let start = std::time::Instant::now();
-    let items = client.get_all("/events").await.unwrap();
+    let items = client.get_all("/events", CURSOR_SIZE_MAX).await.unwrap();
     assert_eq!(items.len(), 6);
     assert!(
         start.elapsed() >= interval * 2,

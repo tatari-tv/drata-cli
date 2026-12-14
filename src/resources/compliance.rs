@@ -13,11 +13,12 @@
 pub mod exclusion;
 
 use crate::cli::ComplianceCheckExclusionAction;
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::path;
 use crate::resources::bulk;
 use crate::spec;
 use eyre::{Result, bail};
@@ -37,10 +38,10 @@ pub fn example_if_requested(action: &ComplianceCheckExclusionAction) -> Option<R
 }
 
 /// `/workspaces/{w}/compliance-check-exclusions`. Pure.
-pub fn collection_path(workspace_id: &str) -> String {
-    format!(
-        "/workspaces/{}/compliance-check-exclusions",
-        encode_path_segment(workspace_id)
+pub fn collection_path(workspace_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/compliance-check-exclusions",
+        &[&workspace_id],
     )
 }
 
@@ -66,7 +67,7 @@ pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call> {
             compliance_check,
             expand,
         } => Call::List {
-            path: exclusion::list_path(workspace_id, compliance_check.as_ref(), expand),
+            path: exclusion::list_path(workspace_id, compliance_check.as_ref(), expand)?,
         },
         A::Create {
             workspace_id,
@@ -84,7 +85,7 @@ pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call> {
                 );
             };
             Call::Bulk {
-                path: collection_path(workspace_id),
+                path: collection_path(workspace_id)?,
                 body: match data {
                     Some(raw) => read_data(raw, DataSource::Any)?,
                     None => exclusion::build_create_body(
@@ -102,7 +103,10 @@ pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call> {
             target_id,
             compliance_check,
         } => Call::Bulk {
-            path: format!("{}/action-delete", collection_path(workspace_id)),
+            path: path::build(
+                "/workspaces/{workspaceId}/compliance-check-exclusions/action-delete",
+                &[&workspace_id],
+            )?,
             body: exclusion::build_delete_body(target_id, compliance_check)?,
         },
     })
@@ -118,11 +122,12 @@ pub async fn handle(
     match plan(action)? {
         Call::List { path } => {
             debug!(path, "compliance-check-exclusion list");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         Call::Bulk { path, body } => {
             debug!(path, "compliance-check-exclusion bulk");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }

@@ -98,6 +98,7 @@ async fn create(
     workspace: Option<u64>,
     file: Option<&Path>,
 ) -> Result<()> {
+    client.require_writes("POST", UPLOAD_URLS_PATH)?;
     debug!(?purpose, ?workspace, has_file = file.is_some(), "upload-url create");
 
     // Read the file before any request: an unreadable file fails before the mutation.

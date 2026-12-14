@@ -2,9 +2,10 @@
 
 use super::{Reply, confirmed, items_at, notice_message, reply_from};
 use crate::cli::{EmailNotice, SafebaseRequestAction, SafebaseRequestStatus};
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::DrataClient;
 use crate::confirm::ConfirmFn;
 use crate::output::Table;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::Result;
 use serde_json::{Value, json};
@@ -23,15 +24,17 @@ pub async fn execute(action: &SafebaseRequestAction, client: &DrataClient, confi
             })
         }
         SafebaseRequestAction::Approve { request_id, account_id } => {
-            let path = decision_path(request_id, "approve");
+            let path = decision_path(request_id, "approve")?;
             debug!(path, "safebase request approve");
+            client.require_writes("POST", &path)?;
             confirmed(confirm, "POST", &path)?;
             let resp = client.post(&path, json!({ "accountId": account_id })).await?;
             Ok(reply_from(&resp, Table::SafebaseAccounts))
         }
         SafebaseRequestAction::Decline { request_id, notice } => {
-            let path = decision_path(request_id, "decline");
+            let path = decision_path(request_id, "decline")?;
             debug!(path, "safebase request decline");
+            client.require_writes("POST", &path)?;
             confirmed(confirm, "POST", &path)?;
             let resp = client.post(&path, decline_body(notice)).await?;
             Ok(reply_from(&resp, Table::SafebaseAccounts))
@@ -40,8 +43,8 @@ pub async fn execute(action: &SafebaseRequestAction, client: &DrataClient, confi
 }
 
 /// `/requests/{requestId}/<verb>`. Pure.
-fn decision_path(request_id: &str, verb: &str) -> String {
-    format!("/requests/{}/{verb}", encode_path_segment(request_id))
+fn decision_path(request_id: &str, verb: &str) -> Result<String> {
+    path::build(&["/requests/{requestId}/", verb].concat(), &[&request_id])
 }
 
 /// The decline body: `{}`, or `{message}` on an opt-in email. Pure.
@@ -60,6 +63,7 @@ fn list_path(status: Option<&SafebaseRequestStatus>) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -82,8 +86,8 @@ mod tests {
 
     #[test]
     fn decision_path_encodes_the_request_id() {
-        assert_eq!(decision_path("r-1", "approve"), "/requests/r-1/approve");
-        assert_eq!(decision_path("r/1", "decline"), "/requests/r%2F1/decline");
+        assert_eq!(decision_path("r-1", "approve").unwrap(), "/requests/r-1/approve");
+        assert_eq!(decision_path("r/1", "decline").unwrap(), "/requests/r%2F1/decline");
     }
 
     #[test]

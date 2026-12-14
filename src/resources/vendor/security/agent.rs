@@ -35,6 +35,7 @@ use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::path;
 use crate::query::wire_name;
 use crate::spec;
 use eyre::{Result, bail};
@@ -94,14 +95,12 @@ impl Call {
 }
 
 /// `/vendors/{v}/security-reviews/{r}/<segment>`. Pure.
-pub fn review_path(vendor_id: &str, security_review_id: u64, segment: &str) -> String {
-    format!(
-        "/vendors/{}/security-reviews/{}/{}",
-        vendor_id, security_review_id, segment
-    )
+pub fn review_path(vendor_id: &str, security_review_id: u64, segment: &str) -> Result<String> {
+    let template = ["/vendors/{vendorId}/security-reviews/{securityReviewId}/", segment].concat();
+    path::build(&template, &[&vendor_id, &security_review_id])
 }
 
-fn ids_path(ids: &ReviewIds, segment: &str) -> String {
+fn ids_path(ids: &ReviewIds, segment: &str) -> Result<String> {
     review_path(&ids.vendor_id, ids.security_review_id, segment)
 }
 
@@ -247,7 +246,7 @@ pub fn build_finalize_body(decision: Option<&SecurityReviewDecision>, note: Opti
 pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
     use SecurityReviewAgentAction as A;
     Ok(match action {
-        A::StartAgent(ids) => empty_post(ids_path(ids, "agent")),
+        A::StartAgent(ids) => empty_post(ids_path(ids, "agent")?),
         A::ConfirmCriteria {
             ids,
             criterion_id,
@@ -256,17 +255,17 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
         } => {
             let (v, r) = required_ids(ids, "confirm-criteria")?;
             Call::Post {
-                path: review_path(&v, r, "criteria-confirmations"),
+                path: review_path(&v, r, "criteria-confirmations")?,
                 body: body_or_data(data.as_deref(), || Ok(build_confirm_criteria_body(criterion_id)))?,
             }
         }
-        A::StartAssessment(ids) => empty_post(ids_path(ids, "assessment-runs")),
+        A::StartAssessment(ids) => empty_post(ids_path(ids, "assessment-runs")?),
         A::StopAssessment(ids) => Call::Delete {
-            path: ids_path(ids, "assessment-runs/current"),
+            path: ids_path(ids, "assessment-runs/current")?,
             body: json!({}),
         },
-        A::CollectPublicDocuments(ids) => empty_post(ids_path(ids, "public-document-collections")),
-        A::AccessRequestRequirements(ids) => get(ids_path(ids, "access-request-requirements")),
+        A::CollectPublicDocuments(ids) => empty_post(ids_path(ids, "public-document-collections")?),
+        A::AccessRequestRequirements(ids) => get(ids_path(ids, "access-request-requirements")?),
         A::RequestTrustCenterAccess {
             ids,
             fields,
@@ -275,7 +274,7 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
         } => {
             let (v, r) = required_ids(ids, "request-trust-center-access")?;
             Call::Post {
-                path: review_path(&v, r, "access-requests"),
+                path: review_path(&v, r, "access-requests")?,
                 body: body_or_data(data.as_deref(), || {
                     let fields = fields.as_deref().map(|f| read_data(f, DataSource::Any)).transpose()?;
                     build_access_request_body(fields)
@@ -290,17 +289,17 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
                 .as_deref()
                 .ok_or_else(|| eyre::eyre!("`provide-trust-center-access-link` requires --data <@file|->"))?;
             Call::Post {
-                path: review_path(&v, r, "access-links"),
+                path: review_path(&v, r, "access-links")?,
                 body: check_access_link_body(read_data(data, DataSource::FileOrStdinOnly)?)?,
             }
         }
-        A::SkipTrustCenterAccessRequest(ids) => empty_post(ids_path(ids, "access-request-skips")),
+        A::SkipTrustCenterAccessRequest(ids) => empty_post(ids_path(ids, "access-request-skips")?),
         A::AddDocuments { ids, file, doc_type } => Call::PostForm {
-            path: ids_path(ids, "documents"),
+            path: ids_path(ids, "documents")?,
             form: build_documents_form(file, doc_type.as_ref())?,
         },
-        A::GenerateFollowUpQuestionnaire(ids) => empty_post(ids_path(ids, "follow-up-questionnaires")),
-        A::FollowUpQuestionnaire(ids) => get(ids_path(ids, "follow-up-questionnaire")),
+        A::GenerateFollowUpQuestionnaire(ids) => empty_post(ids_path(ids, "follow-up-questionnaires")?),
+        A::FollowUpQuestionnaire(ids) => get(ids_path(ids, "follow-up-questionnaire")?),
         A::SendFollowUpQuestionnaire {
             ids,
             email,
@@ -313,13 +312,13 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
         } => {
             let (v, r) = required_ids(ids, "send-follow-up-questionnaire")?;
             Call::Post {
-                path: review_path(&v, r, "follow-up-questionnaire-sends"),
+                path: review_path(&v, r, "follow-up-questionnaire-sends")?,
                 body: body_or_data(data.as_deref(), || {
                     build_follow_up_send_body(email, cc, bcc, email_subject.as_deref(), email_content.as_deref())
                 })?,
             }
         }
-        A::ResidualRisk(ids) => get(ids_path(ids, "residual-risk")),
+        A::ResidualRisk(ids) => get(ids_path(ids, "residual-risk")?),
         A::Finalize {
             ids,
             decision,
@@ -329,14 +328,14 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
         } => {
             let (v, r) = required_ids(ids, "finalize")?;
             Call::Post {
-                path: review_path(&v, r, "finalizations"),
+                path: review_path(&v, r, "finalizations")?,
                 body: body_or_data(data.as_deref(), || {
                     build_finalize_body(decision.as_ref(), note.as_deref())
                 })?,
             }
         }
-        A::Summary(ids) => get(ids_path(ids, "summary/status")),
-        A::Workflow(ids) => get(ids_path(ids, "workflow")),
+        A::Summary(ids) => get(ids_path(ids, "summary/status")?),
+        A::Workflow(ids) => get(ids_path(ids, "workflow")?),
     })
 }
 
@@ -371,6 +370,7 @@ pub async fn handle(
     let (method, path) = (call.method(), call.path().to_string());
     // Bodies are not logged: an access link or access-request form is a secret.
     debug!(method, path, "security-review agent");
+    client.require_writes(method, &path)?;
     if method != "GET" && !confirm(method, &path)? {
         bail!("aborted");
     }

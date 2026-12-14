@@ -5,7 +5,7 @@ use crate::cli::TicketingListDirectoryType;
 #[test]
 fn list_and_issue_types_are_unpaged_gets() {
     assert_eq!(
-        request(&TicketingConnectionAction::List),
+        request(&TicketingConnectionAction::List).unwrap(),
         Request::Get("/ticketing-connections".into())
     );
     let action = TicketingConnectionAction::IssueTypes {
@@ -15,7 +15,7 @@ fn list_and_issue_types_are_unpaged_gets() {
         external_workspace_id: Some("acme co".into()),
     };
     assert_eq!(
-        request(&action),
+        request(&action).unwrap(),
         Request::Get("/ticketing-connections/4/issue-types?projectId=10000&externalWorkspaceId=acme%20co".into())
     );
 }
@@ -33,7 +33,7 @@ fn issue_type_fields_encodes_the_issue_type_and_sends_every_filter() {
         organization: Some("O".into()),
     };
     assert_eq!(
-        request(&action),
+        request(&action).unwrap(),
         Request::Get(
             "/ticketing-connections/4/issue-types/a%2Fb/fields?projectId=P&projectName=N&listId=L&teamId=T\
              &externalWorkspaceId=W&organization=O"
@@ -51,7 +51,7 @@ fn option_lists_drain_with_only_the_filters_given() {
         directory_type: Some(TicketingListDirectoryType::FolderlessList),
     };
     assert_eq!(
-        request(&lists),
+        request(&lists).unwrap(),
         Request::Drain("/ticketing-connections/4/lists?directoryId=26&directoryType=folderlessList".into())
     );
     let projects = TicketingConnectionAction::Projects {
@@ -60,7 +60,7 @@ fn option_lists_drain_with_only_the_filters_given() {
         external_workspace_id: None,
     };
     assert_eq!(
-        request(&projects),
+        request(&projects).unwrap(),
         Request::Drain("/ticketing-connections/4/projects".into())
     );
     let teams = TicketingConnectionAction::Teams {
@@ -68,7 +68,7 @@ fn option_lists_drain_with_only_the_filters_given() {
         search: Some("plat".into()),
     };
     assert_eq!(
-        request(&teams),
+        request(&teams).unwrap(),
         Request::Drain("/ticketing-connections/4/teams?search=plat".into())
     );
 }

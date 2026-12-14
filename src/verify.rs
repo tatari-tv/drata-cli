@@ -25,7 +25,7 @@
 //! spec-derived fixtures (not a live Drata tenant). This validates the full
 //! create -> verify -> delete flow without any network traffic.
 
-use crate::client::{ApiError, DrataClient};
+use crate::client::{ApiError, CURSOR_SIZE_MAX, DrataClient};
 use eyre::{Result, WrapErr, bail};
 use reqwest::StatusCode;
 use serde_json::json;
@@ -119,7 +119,7 @@ async fn verify_inner(client: &DrataClient, name: &str, id_str: &str) -> Result<
     // list if the tenant has many vendors. Use get_all to scan all pages.
     info!("verify step 2b: GET /vendors (paginated)");
     let all_vendors = client
-        .get_all("/vendors")
+        .get_all("/vendors", CURSOR_SIZE_MAX)
         .await
         .context("verify step 2b (paginated list) failed")?;
     let found_in_list = all_vendors

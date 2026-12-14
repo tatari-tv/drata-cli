@@ -4,7 +4,7 @@
 //! Confirmed camelCase fields: `numInScopeControls`, `numInScopeRequirements`.
 
 use crate::cli::WorkspaceAction;
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
 use eyre::Result;
@@ -24,7 +24,7 @@ pub async fn handle(action: &WorkspaceAction, client: &DrataClient, config: &Con
 #[instrument(skip(client, config))]
 async fn list(client: &DrataClient, config: &Config) -> Result<()> {
     debug!("workspace list");
-    let all = client.get_all("/workspaces").await?;
+    let all = client.get_all("/workspaces", CURSOR_SIZE_MAX).await?;
     let result = json!({ "data": all });
     print_value(&result, &config.output_format);
     Ok(())

@@ -1,7 +1,7 @@
 //! Custom field definition bodies and paths. Pure.
 
 use crate::cli::{CustomFieldEntityType, CustomFieldType};
-use crate::client::encode_path_segment;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -25,8 +25,8 @@ pub fn list_path(entity_type: Option<&CustomFieldEntityType>, hidden: Option<boo
 
 /// `GET /custom-field-definitions/{customFieldId}`, the id one encoded
 /// segment (`name:Regulatory Owner` holds a space).
-pub fn get_path(custom_field_id: &str) -> String {
-    format!("{COLLECTION}/{}", encode_path_segment(custom_field_id))
+pub fn get_path(custom_field_id: &str) -> Result<String> {
+    path::build("/custom-field-definitions/{customFieldId}", &[&custom_field_id])
 }
 
 /// `POST /custom-field-definitions` body from flags. `isHidden` and

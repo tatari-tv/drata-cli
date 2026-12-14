@@ -7,7 +7,7 @@
 //! renderer shows only `data[]` and would drop the facet counts.
 
 use crate::cli::OutputFormat;
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
 use crate::query::QueryPath;
@@ -27,7 +27,7 @@ pub fn facet_path(mut query: QueryPath, facets: &[String]) -> String {
 #[instrument(skip(client, query))]
 pub async fn fetch(client: &DrataClient, query: QueryPath, facets: &[String]) -> Result<Value> {
     if facets.is_empty() {
-        let items = client.get_all(&query.finish()).await?;
+        let items = client.get_all(&query.finish(), CURSOR_SIZE_MAX).await?;
         debug!(rows = items.len(), "search: all pages");
         Ok(json!({ "data": items }))
     } else {

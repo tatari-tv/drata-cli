@@ -20,12 +20,13 @@ use crate::cli::{
     ReviewDeadlineStatus, VendorAction, VendorCategory, VendorQuestionnaireAction, VendorSearchArgs, VendorStatus,
     VendorType,
 };
-use crate::client::{DrataClient, Multipart};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::filter;
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::search;
 use eyre::{Result, bail};
@@ -154,7 +155,7 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             search::run(client, config, query, &facets).await
         }
         VendorAction::TrustOverview { vendor_id } => {
-            let resp = client.get(&build_trust_overview_path(vendor_id)).await?;
+            let resp = client.get(&build_trust_overview_path(vendor_id)?).await?;
             print_value(&resp, &config.output_format);
             Ok(())
         }
@@ -230,13 +231,16 @@ fn build_search(args: &VendorSearchArgs) -> (QueryPath, Vec<String>) {
 }
 
 /// `GET /vendors/{vendorId}/trust-overview` path. Pure.
-fn build_trust_overview_path(vendor_id: &str) -> String {
-    format!("/vendors/{}/trust-overview", vendor_id)
+fn build_trust_overview_path(vendor_id: &str) -> Result<String> {
+    path::build("/vendors/{vendorId}/trust-overview", &[&vendor_id])
 }
 
 /// `GET /vendors/{vendorId}/questionnaires/{questionnaireId}/questions` path. Pure.
-fn build_questions_path(vendor_id: &str, questionnaire_id: &str) -> String {
-    format!("/vendors/{}/questionnaires/{}/questions", vendor_id, questionnaire_id)
+fn build_questions_path(vendor_id: &str, questionnaire_id: &str) -> Result<String> {
+    path::build(
+        "/vendors/{vendorId}/questionnaires/{questionnaireId}/questions",
+        &[&vendor_id, &questionnaire_id],
+    )
 }
 
 #[instrument(skip(client, config))]
@@ -254,9 +258,9 @@ async fn list(client: &DrataClient, config: &Config, patterns: &[String], all: b
     }
     if all {
         let mut stdout = io::stdout();
-        client.stream_all(path, &mut stdout).await?;
+        client.stream_all(path, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let raw = client.get_all(path).await?;
+        let raw = client.get_all(path, CURSOR_SIZE_MAX).await?;
         let filtered = filter::filter_into(raw, patterns, vendor_name);
         let result = json!({ "data": filtered });
         print_value(&result, &config.output_format);
@@ -267,7 +271,7 @@ async fn list(client: &DrataClient, config: &Config, patterns: &[String], all: b
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, id: &str, expand: &[String]) -> Result<()> {
     debug!(id, expand_len = expand.len(), "vendor get");
-    let path = append_expand(&format!("/vendors/{}", id), expand);
+    let path = append_expand(&path::build("/vendors/{vendorId}", &[&id])?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -286,6 +290,7 @@ async fn create(
     url: Option<&str>,
     notes: Option<&str>,
 ) -> Result<()> {
+    client.require_writes("POST", "/vendors")?;
     let name = name.ok_or_else(|| eyre::eyre!("`drata vendor create` requires --name (or use --example)"))?;
     debug!(name, "vendor create");
     if !confirm("POST", "/vendors")? {
@@ -319,7 +324,9 @@ async fn update(
     vendor_type_id: Option<u64>,
 ) -> Result<()> {
     debug!(id, ?vendor_type_id, "vendor update");
-    if !confirm("PUT", &format!("/vendors/{}", id))? {
+    let path = path::build("/vendors/{vendorId}", &[&id])?;
+    client.require_writes("PUT", &path)?;
+    if !confirm("PUT", &path)? {
         bail!("aborted");
     }
     let mut body = json!({});
@@ -333,7 +340,7 @@ async fn update(
         body["vendorTypeId"] = json!(v);
     }
 
-    let result = client.put(&format!("/vendors/{}", id), body).await?;
+    let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -341,10 +348,12 @@ async fn update(
 #[instrument(skip(client, config, confirm))]
 async fn remove(client: &DrataClient, config: &Config, confirm: &ConfirmFn, id: &str) -> Result<()> {
     debug!(id, "vendor remove");
-    if !confirm("DELETE", &format!("/vendors/{}", id))? {
+    let path = path::build("/vendors/{vendorId}", &[&id])?;
+    client.require_writes("DELETE", &path)?;
+    if !confirm("DELETE", &path)? {
         bail!("aborted");
     }
-    let result = client.delete(&format!("/vendors/{}", id), None).await?;
+    let result = client.delete(&path, None).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -360,7 +369,8 @@ async fn upload(
     security_review_id: Option<u64>,
 ) -> Result<()> {
     debug!(vendor_id, file = %file.display(), "vendor upload document");
-    let path = format!("/vendors/{}/documents", vendor_id);
+    let path = path::build("/vendors/{vendorId}/documents", &[&vendor_id])?;
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -388,7 +398,10 @@ async fn questionnaire(
         VendorQuestionnaireAction::List { vendor_id } => {
             debug!(vendor_id, "questionnaire list");
             let all = client
-                .get_all(&format!("/vendors/{}/questionnaires", vendor_id))
+                .get_all(
+                    &path::build("/vendors/{vendorId}/questionnaires", &[&vendor_id])?,
+                    CURSOR_SIZE_MAX,
+                )
                 .await?;
             let result = json!({ "data": all });
             print_value(&result, &config.output_format);
@@ -400,7 +413,10 @@ async fn questionnaire(
         } => {
             debug!(vendor_id, questionnaire_id, "questionnaire get");
             let resp = client
-                .get(&format!("/vendors/{}/questionnaires/{}", vendor_id, questionnaire_id))
+                .get(&path::build(
+                    "/vendors/{vendorId}/questionnaires/{questionnaireId}",
+                    &[&vendor_id, &questionnaire_id],
+                )?)
                 .await?;
             print_value(&resp, &config.output_format);
             Ok(())
@@ -411,7 +427,7 @@ async fn questionnaire(
         } => {
             debug!(vendor_id, questionnaire_id, "questionnaire questions");
             let items = client
-                .get_all(&build_questions_path(vendor_id, questionnaire_id))
+                .get_all(&build_questions_path(vendor_id, questionnaire_id)?, CURSOR_SIZE_MAX)
                 .await?;
             print_value(&json!({ "data": items }), &config.output_format);
             Ok(())
@@ -425,7 +441,9 @@ async fn questionnaire(
             email_subject,
         } => {
             debug!(vendor_id, questionnaire_id, "questionnaire send");
-            if !confirm("POST", &format!("/vendors/{}/questionnaires", vendor_id))? {
+            let path = path::build("/vendors/{vendorId}/questionnaires", &[&vendor_id])?;
+            client.require_writes("POST", &path)?;
+            if !confirm("POST", &path)? {
                 bail!("aborted");
             }
             let mut body = json!({
@@ -437,9 +455,7 @@ async fn questionnaire(
             if let Some(subject) = email_subject {
                 body["emailSubject"] = json!(subject);
             }
-            let result = client
-                .post(&format!("/vendors/{}/questionnaires", vendor_id), body)
-                .await?;
+            let result = client.post(&path, body).await?;
             print_value(&result, &config.output_format);
             Ok(())
         }

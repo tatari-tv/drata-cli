@@ -16,12 +16,12 @@ fn list_path_encodes_entity_type_and_hidden() {
 
 #[test]
 fn get_path_keeps_name_prefix_and_encodes_the_name() {
-    assert_eq!(get_path("42"), "/custom-field-definitions/42");
+    assert_eq!(get_path("42").unwrap(), "/custom-field-definitions/42");
     assert_eq!(
-        get_path("name:Regulatory Owner"),
+        get_path("name:Regulatory Owner").unwrap(),
         "/custom-field-definitions/name:Regulatory%20Owner"
     );
-    assert_eq!(get_path("name:a/b"), "/custom-field-definitions/name:a%2Fb");
+    assert_eq!(get_path("name:a/b").unwrap(), "/custom-field-definitions/name:a%2Fb");
 }
 
 #[test]

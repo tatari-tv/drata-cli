@@ -98,10 +98,10 @@ fn control_create_evidence_flags_default_to_empty_arrays() {
 #[test]
 fn control_list_path_encodes_required_approvals() {
     use crate::cli::RequiredApprovals;
-    let path = build_list_path("1", Some(&RequiredApprovals::NeedsApproval), &["owners".to_string()]);
+    let path = build_list_path("1", Some(&RequiredApprovals::NeedsApproval), &["owners".to_string()]).unwrap();
     assert_eq!(
         path,
         "/workspaces/1/controls?requiredApprovals=NEEDS_APPROVAL&expand%5B%5D=owners"
     );
-    assert_eq!(build_list_path("1", None, &[]), "/workspaces/1/controls");
+    assert_eq!(build_list_path("1", None, &[]).unwrap(), "/workspaces/1/controls");
 }

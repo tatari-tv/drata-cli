@@ -119,3 +119,61 @@ fn error_failed_is_a_non_null_error_and_a_missing_error() {
     assert!(error_failed(&json!({"requestId": 1, "error": "could not process"})));
     assert!(error_failed(&json!({"requestId": 1, "acceptedCount": 1})));
 }
+
+const TOP_LEVEL: Rule = Rule {
+    rows: Rows::TopLevelArray,
+    failed: status_code_failed,
+};
+
+const ARRAY_OR_SINGLE: Rule = Rule {
+    rows: Rows::ArrayOrSingleObject,
+    failed: status_code_failed,
+};
+
+#[test]
+fn top_level_array_mode_reads_the_body_as_the_rows() {
+    let body = json!([{"statusCode": 201}, {"statusCode": 400}]);
+    assert_eq!(rows(&body, &TOP_LEVEL).unwrap().len(), 2);
+    assert_eq!(
+        check(&body, &TOP_LEVEL, None).unwrap_err().to_string(),
+        "1 of 2 items failed"
+    );
+    assert!(check(&json!([{"statusCode": 200}]), &TOP_LEVEL, None).is_ok());
+}
+
+#[test]
+fn top_level_array_mode_rejects_an_object() {
+    let err = rows(&json!({"data": []}), &TOP_LEVEL).unwrap_err().to_string();
+    assert!(err.contains("expected per-item results as a top-level array"), "{err}");
+}
+
+#[test]
+fn array_or_single_object_mode_takes_either_shape() {
+    let bulk = json!([{"statusCode": 200}, {"statusCode": 500}]);
+    assert_eq!(rows(&bulk, &ARRAY_OR_SINGLE).unwrap().len(), 2);
+    assert!(check(&bulk, &ARRAY_OR_SINGLE, None).is_err());
+
+    let single = json!({"statusCode": 200, "id": 9});
+    assert_eq!(rows(&single, &ARRAY_OR_SINGLE).unwrap(), vec![&single]);
+    assert!(check(&single, &ARRAY_OR_SINGLE, None).is_ok());
+    assert!(check(&json!({"statusCode": 422}), &ARRAY_OR_SINGLE, None).is_err());
+}
+
+#[test]
+fn array_or_single_object_mode_rejects_a_scalar() {
+    let err = rows(&json!("ok"), &ARRAY_OR_SINGLE).unwrap_err().to_string();
+    assert!(err.contains("a top-level array or one object"), "{err}");
+}
+
+#[test]
+fn error_rows_are_read_in_top_level_array_mode() {
+    let err: eyre::Report = ApiError {
+        status: StatusCode::MULTI_STATUS,
+        formatted: "x".to_string(),
+        body: json!([{"statusCode": 400}]).to_string(),
+    }
+    .into();
+    let (status, value) = rows_of_error(&err, &TOP_LEVEL).expect("rows");
+    assert_eq!(status, 207);
+    assert!(value.is_array());
+}

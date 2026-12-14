@@ -32,9 +32,15 @@ fn planned(argv: &[&str]) -> Call {
 #[test]
 fn review_path_appends_the_segment() {
     assert_eq!(
-        review_path("v1", 2, "summary/status"),
-        "/vendors/v1/security-reviews/2/summary/status"
+        review_path("1", 2, "summary/status").unwrap(),
+        "/vendors/1/security-reviews/2/summary/status"
     );
+}
+
+#[test]
+fn review_path_rejects_a_non_numeric_vendor_id() {
+    let err = review_path("v1", 2, "summary/status").unwrap_err();
+    assert!(err.downcast_ref::<crate::path::PathIdError>().is_some(), "{err}");
 }
 
 #[test]
@@ -91,7 +97,7 @@ fn every_verb_plans_its_method_and_path() {
         assert_eq!(call.method(), method, "{argv:?}");
         assert_eq!(
             call.path(),
-            format!("/vendors/1/security-reviews/2/{segment}"),
+            ["/vendors/1/security-reviews/2/", segment].concat(),
             "{argv:?}"
         );
     }

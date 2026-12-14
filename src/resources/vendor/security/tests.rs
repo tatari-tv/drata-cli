@@ -47,14 +47,14 @@ fn decision_str_matches_spec() {
 
 #[test]
 fn list_path_no_filters_is_bare() {
-    let path = build_list_path("v1", &[], &[], &[], None, None, None, None, &[]);
-    assert_eq!(path, "/vendors/v1/security-reviews");
+    let path = build_list_path("1", &[], &[], &[], None, None, None, None, &[]).unwrap();
+    assert_eq!(path, "/vendors/1/security-reviews");
 }
 
 #[test]
 fn list_path_encodes_bracketed_array_filters() {
     let path = build_list_path(
-        "v1",
+        "1",
         &[SecurityReviewStatus::InProgress],
         &[SecurityReviewType::SocReport],
         &[SecurityReviewDecision::Approved],
@@ -63,18 +63,19 @@ fn list_path_encodes_bracketed_array_filters() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     // Brackets must be percent-encoded in the key (status%5B%5D=...), matching expand[].
     assert_eq!(
         path,
-        "/vendors/v1/security-reviews?status%5B%5D=IN_PROGRESS&type%5B%5D=SOC_REPORT&decision%5B%5D=APPROVED"
+        "/vendors/1/security-reviews?status%5B%5D=IN_PROGRESS&type%5B%5D=SOC_REPORT&decision%5B%5D=APPROVED"
     );
 }
 
 #[test]
 fn list_path_repeats_multi_value_filters() {
     let path = build_list_path(
-        "v1",
+        "1",
         &[SecurityReviewStatus::NotYetStarted, SecurityReviewStatus::Completed],
         &[],
         &[],
@@ -83,10 +84,11 @@ fn list_path_repeats_multi_value_filters() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(
         path,
-        "/vendors/v1/security-reviews?status%5B%5D=NOT_YET_STARTED&status%5B%5D=COMPLETED"
+        "/vendors/1/security-reviews?status%5B%5D=NOT_YET_STARTED&status%5B%5D=COMPLETED"
     );
 }
 
@@ -352,7 +354,7 @@ fn run_action_rejects_reset_decision_on_finalize() {
 #[test]
 fn list_path_encodes_created_and_updated_bounds() {
     let path = build_list_path(
-        "v1",
+        "1",
         &[],
         &[],
         &[],
@@ -361,10 +363,11 @@ fn list_path_encodes_created_and_updated_bounds() {
         Some("2026-03-01"),
         Some("2026-04-01"),
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(
         path,
-        "/vendors/v1/security-reviews?createdAtFrom=2026-01-01&createdAtTo=2026-02-01\
+        "/vendors/1/security-reviews?createdAtFrom=2026-01-01&createdAtTo=2026-02-01\
          &updatedAtFrom=2026-03-01&updatedAtTo=2026-04-01"
     );
 }
@@ -529,14 +532,14 @@ fn map_with_file_415_rewrites_415_into_actionable_error() {
         body: "unsupported".to_string(),
         formatted: "415 from server".to_string(),
     };
-    let mapped = map_with_file_415(eyre::Report::new(api), "/vendors/v1/security-reviews/with-file");
+    let mapped = map_with_file_415(eyre::Report::new(api), "/vendors/1/security-reviews/with-file");
     let msg = format!("{}", mapped);
     assert!(msg.contains("415"), "message mentions the 415 status");
     assert!(
         msg.contains("drata raw POST"),
         "message points at the raw JSON fallback"
     );
-    assert!(msg.contains("/vendors/v1/security-reviews/with-file"));
+    assert!(msg.contains("/vendors/1/security-reviews/with-file"));
 }
 
 #[test]
@@ -546,7 +549,7 @@ fn map_with_file_415_passes_through_non_415_errors() {
         body: "bad".to_string(),
         formatted: "400 bad request".to_string(),
     };
-    let mapped = map_with_file_415(eyre::Report::new(api), "/vendors/v1/security-reviews/with-file");
+    let mapped = map_with_file_415(eyre::Report::new(api), "/vendors/1/security-reviews/with-file");
     let msg = format!("{}", mapped);
     // A 400 is unchanged - no spurious 415 guidance.
     assert!(!msg.contains("drata raw POST"));

@@ -21,11 +21,12 @@
 use crate::cli::{
     ConnectionAction, ConnectionBodyArgs, ConnectionExpand, ConnectionGetArgs, ConnectionListArgs, ConnectionVerb,
 };
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::spec;
 use eyre::{Result, bail};
@@ -109,11 +110,7 @@ pub fn check_connection_id(provider: Provider, connection_id: &str) -> Result<()
 /// `.../{connectionId}`, the id checked and encoded as one path segment.
 pub fn item_path(provider: Provider, connection_id: &str) -> Result<String> {
     check_connection_id(provider, connection_id)?;
-    Ok(format!(
-        "{}/{}",
-        provider.collection(),
-        encode_path_segment(connection_id)
-    ))
+    path::build(&provider.item_template(), &[&connection_id])
 }
 
 /// `GET` collection with `expand[]`. Pure.
@@ -192,7 +189,7 @@ pub async fn handle(
         ConnectionVerb::List(ConnectionListArgs { expand }) => {
             let path = list_path(provider, expand);
             debug!(path, noun = provider.noun(), "connection list");
-            let items = client.get_all(&path).await?;
+            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
         ConnectionVerb::Get(args) => {
@@ -210,6 +207,7 @@ pub async fn handle(
             let body = read_body(data)?;
             let path = provider.collection();
             debug!(path, noun = provider.noun(), "connection create");
+            client.require_writes("POST", path)?;
             if !confirm("POST", path)? {
                 bail!("aborted");
             }
@@ -225,6 +223,7 @@ pub async fn handle(
             let path = item_path(provider, connection_id)?;
             let payload = read_body(data)?;
             debug!(path, noun = provider.noun(), "connection update");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
@@ -233,6 +232,7 @@ pub async fn handle(
         ConnectionVerb::Remove { connection_id } => {
             let path = item_path(provider, connection_id)?;
             debug!(path, noun = provider.noun(), "connection remove");
+            client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &path)? {
                 bail!("aborted");
             }

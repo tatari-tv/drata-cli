@@ -9,11 +9,12 @@
 //! and `--file` multipart upload (for UPLOADED source type on create).
 
 use crate::cli::{PolicyAction, PolicySourceType};
-use crate::client::{DrataClient, Multipart};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -100,9 +101,9 @@ async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String
     let base = append_expand("/policies", expand);
     if all {
         let mut stdout = io::stdout();
-        client.stream_all(&base, &mut stdout).await?;
+        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(&base).await?;
+        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -112,7 +113,7 @@ async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, policy_id: &str, expand: &[String]) -> Result<()> {
     debug!(policy_id, expand_len = expand.len(), "policy get");
-    let path = append_expand(&format!("/policies/{}", policy_id), expand);
+    let path = append_expand(&path::build("/policies/{policyId}", &[&policy_id])?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -131,6 +132,7 @@ async fn create(
     renewal_date: Option<&str>,
     file: Option<&std::path::Path>,
 ) -> Result<()> {
+    client.require_writes("POST", "/policies")?;
     debug!(has_file = file.is_some(), "policy create");
     // Spec requires name, ownerId, sourceType, renewalDate, and description for
     // both the JSON and multipart shapes. Validate before confirming.
@@ -194,7 +196,9 @@ async fn update(
     renewal_date: Option<&str>,
 ) -> Result<()> {
     debug!(policy_id, "policy update");
-    if !confirm("PUT", &format!("/policies/{}", policy_id))? {
+    let path = path::build("/policies/{policyId}", &[&policy_id])?;
+    client.require_writes("PUT", &path)?;
+    if !confirm("PUT", &path)? {
         bail!("aborted");
     }
     let mut body = json!({});
@@ -204,7 +208,7 @@ async fn update(
     if let Some(id) = owner_id {
         body["ownerId"] = json!(id);
     }
-    let result = client.put(&format!("/policies/{}", policy_id), body).await?;
+    let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -213,7 +217,9 @@ async fn update(
 async fn actions(client: &DrataClient, config: &Config, policy_id: &str) -> Result<()> {
     debug!(policy_id, "policy actions");
     // One unpaginated `{data}` envelope: the op takes no query params, `size` included.
-    let result = client.get(&format!("/policies/{}/actions", policy_id)).await?;
+    let result = client
+        .get(&path::build("/policies/{policyId}/actions", &[&policy_id])?)
+        .await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -221,8 +227,11 @@ async fn actions(client: &DrataClient, config: &Config, policy_id: &str) -> Resu
 #[instrument(skip(client, config))]
 async fn versions(client: &DrataClient, config: &Config, policy_id: &str, expand: &[String]) -> Result<()> {
     debug!(policy_id, expand_len = expand.len(), "policy versions");
-    let base = append_expand(&format!("/policies/{}/policy-versions", policy_id), expand);
-    let all = client.get_all(&base).await?;
+    let base = append_expand(
+        &path::build("/policies/{policyId}/policy-versions", &[&policy_id])?,
+        expand,
+    );
+    let all = client.get_all(&base, CURSOR_SIZE_MAX).await?;
     let result = json!({ "data": all });
     print_value(&result, &config.output_format);
     Ok(())
@@ -232,7 +241,10 @@ async fn versions(client: &DrataClient, config: &Config, policy_id: &str, expand
 async fn get_version(client: &DrataClient, config: &Config, policy_id: &str, version_id: &str) -> Result<()> {
     debug!(policy_id, version_id, "policy version get");
     let resp = client
-        .get(&format!("/policies/{}/policy-versions/{}", policy_id, version_id))
+        .get(&path::build(
+            "/policies/{policyId}/policy-versions/{policyVersionId}",
+            &[&policy_id, &version_id],
+        )?)
         .await?;
     print_value(&resp, &config.output_format);
     Ok(())

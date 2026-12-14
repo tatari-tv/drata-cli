@@ -9,11 +9,12 @@
 //! document upload (multipart POST).
 
 use crate::cli::{DeviceAction, DeviceDocumentType};
-use crate::client::{DrataClient, Multipart};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use eyre::{Result, bail};
 use serde_json::json;
 use std::io;
@@ -56,9 +57,9 @@ async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String
     let base = append_expand("/devices", expand);
     if all {
         let mut stdout = io::stdout();
-        client.stream_all(&base, &mut stdout).await?;
+        client.stream_all(&base, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(&base).await?;
+        let items = client.get_all(&base, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -68,7 +69,7 @@ async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String
 #[instrument(skip(client, config))]
 async fn get(client: &DrataClient, config: &Config, device_id: &str, expand: &[String]) -> Result<()> {
     debug!(device_id, expand_len = expand.len(), "device get");
-    let path = append_expand(&format!("/devices/{}", device_id), expand);
+    let path = append_expand(&path::build("/devices/{deviceId}", &[&device_id])?, expand);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -77,8 +78,11 @@ async fn get(client: &DrataClient, config: &Config, device_id: &str, expand: &[S
 #[instrument(skip(client, config))]
 async fn for_personnel(client: &DrataClient, config: &Config, personnel_id: &str, expand: &[String]) -> Result<()> {
     debug!(personnel_id, expand_len = expand.len(), "device for-personnel");
-    let base = append_expand(&format!("/personnel/{}/devices", personnel_id), expand);
-    let all = client.get_all(&base).await?;
+    let base = append_expand(
+        &path::build("/personnel/{personnelId}/devices", &[&personnel_id])?,
+        expand,
+    );
+    let all = client.get_all(&base, CURSOR_SIZE_MAX).await?;
     let result = json!({ "data": all });
     print_value(&result, &config.output_format);
     Ok(())
@@ -87,7 +91,12 @@ async fn for_personnel(client: &DrataClient, config: &Config, personnel_id: &str
 #[instrument(skip(client, config))]
 async fn apps(client: &DrataClient, config: &Config, device_id: &str) -> Result<()> {
     debug!(device_id, "device apps");
-    let all = client.get_all(&format!("/devices/{}/apps", device_id)).await?;
+    let all = client
+        .get_all(
+            &path::build("/devices/{deviceId}/apps", &[&device_id])?,
+            CURSOR_SIZE_MAX,
+        )
+        .await?;
     let result = json!({ "data": all });
     print_value(&result, &config.output_format);
     Ok(())
@@ -103,7 +112,8 @@ async fn upload(
     doc_type: &DeviceDocumentType,
 ) -> Result<()> {
     debug!(device_id, file = %file.display(), "device upload document");
-    let path = format!("/devices/{}/documents", device_id);
+    let path = path::build("/devices/{deviceId}/documents", &[&device_id])?;
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }

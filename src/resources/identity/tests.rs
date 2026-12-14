@@ -27,11 +27,11 @@ fn identity_paths_for_each_kind() {
         (Kind::Infrastructure, "infrastructure-user-identities"),
         (Kind::VersionControl, "version-control-user-identities"),
     ] {
-        let base = format!("/workspaces/1/{segment}");
-        assert_eq!(collection_path(kind, "1"), base);
-        assert_eq!(list_path(kind, &list_args()), base);
-        assert_eq!(item_path(kind, &target()), format!("{base}/7"));
-        assert_eq!(actions_path(kind, &target()), format!("{base}/7/actions"));
+        let base = ["/workspaces/1/", segment].concat();
+        assert_eq!(collection_path(kind, "1").unwrap(), base);
+        assert_eq!(list_path(kind, &list_args()).unwrap(), base);
+        assert_eq!(item_path(kind, &target()).unwrap(), format!("{base}/7"));
+        assert_eq!(actions_path(kind, &target()).unwrap(), format!("{base}/7/actions"));
         assert_eq!(
             get_path(
                 kind,
@@ -39,12 +39,13 @@ fn identity_paths_for_each_kind() {
                     target: target(),
                     expand: vec![IdentityExpand::User, IdentityExpand::ServiceAccountDesignator],
                 }
-            ),
+            )
+            .unwrap(),
             format!("{base}/7?expand%5B%5D=user&expand%5B%5D=serviceAccountDesignator")
         );
         assert_eq!(
             kind.actions_template(),
-            format!("/workspaces/{{workspaceId}}/{segment}/{{identityId}}/actions")
+            ["/workspaces/{workspaceId}/", segment, "/{identityId}/actions"].concat()
         );
     }
 }
@@ -61,22 +62,21 @@ fn list_path_encodes_every_filter() {
         ..list_args()
     };
     assert_eq!(
-        list_path(Kind::VersionControl, &args),
+        list_path(Kind::VersionControl, &args).unwrap(),
         "/workspaces/1/version-control-user-identities?identityId=1a2b&username=j%20doe&email=j@x.test\
          &clientType=GITHUB&connectionId=9&expand%5B%5D=connection"
     );
 }
 
 #[test]
-fn path_segments_are_encoded() {
+fn a_non_numeric_identity_id_is_rejected() {
+    // The spec types identityId as a number: `a/b` never reaches the wire.
     let t = IdentityRef {
         workspace_id: "1".into(),
         identity_id: "a/b".into(),
     };
-    assert_eq!(
-        item_path(Kind::Infrastructure, &t),
-        "/workspaces/1/infrastructure-user-identities/a%2Fb"
-    );
+    let err = item_path(Kind::Infrastructure, &t).unwrap_err();
+    assert!(err.downcast_ref::<crate::path::PathIdError>().is_some(), "{err}");
 }
 
 #[test]

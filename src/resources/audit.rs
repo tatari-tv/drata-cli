@@ -11,11 +11,12 @@
 pub mod dcf;
 
 use crate::cli::{AuditAction, AuditRequestAction};
-use crate::client::DrataClient;
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::expand::append_expand;
 use crate::output::print_value;
+use crate::path;
 use eyre::Result;
 use serde_json::json;
 use tracing::{debug, instrument};
@@ -50,12 +51,12 @@ pub fn example_if_requested(action: &AuditAction) -> Option<Result<String>> {
 #[instrument(skip(client, config))]
 async fn list(client: &DrataClient, config: &Config, workspace_id: &str, all: bool) -> Result<()> {
     debug!(workspace_id, all, "audit list");
-    let path = format!("/workspaces/{}/audits", workspace_id);
+    let path = path::build("/workspaces/{workspaceId}/audits", &[&workspace_id])?;
     if all {
         let mut stdout = std::io::stdout();
-        client.stream_all(&path, &mut stdout).await?;
+        client.stream_all(&path, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(&path).await?;
+        let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -71,7 +72,13 @@ async fn get(
     expand: &[String],
 ) -> Result<()> {
     debug!(workspace_id, audit_id, expand_len = expand.len(), "audit get");
-    let path = append_expand(&format!("/workspaces/{}/audits/{}", workspace_id, audit_id), expand);
+    let path = append_expand(
+        &path::build(
+            "/workspaces/{workspaceId}/audits/{auditId}",
+            &[&workspace_id, &audit_id],
+        )?,
+        expand,
+    );
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
