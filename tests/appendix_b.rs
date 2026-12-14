@@ -6,7 +6,10 @@
 #[path = "commands/table.rs"]
 mod table;
 
-use clap::Parser;
+#[path = "appendix_b/b4.rs"]
+mod b4;
+
+use clap::{CommandFactory, Parser};
 use drata_cli::backend::Backend;
 use drata_cli::cli::{Cli, OutputFormat};
 use drata_cli::client::DrataClient;
@@ -16,6 +19,51 @@ use drata_cli::path::PathIdError;
 use serde_json::{Value, json};
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+/// A file every multipart test can send.
+const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/LICENSE");
+
+/// The clap command `path` names (subcommand tokens from the root).
+fn command_at(path: &[&str]) -> clap::Command {
+    let mut cmd = Cli::command();
+    cmd.build();
+    let mut current = cmd;
+    for token in path {
+        current = current
+            .find_subcommand(token)
+            .unwrap_or_else(|| panic!("no subcommand {token} in {path:?}"))
+            .clone();
+    }
+    current
+}
+
+/// The one-paragraph help of the command `path` names.
+fn help_about(path: &[&str]) -> String {
+    command_at(path)
+        .get_about()
+        .map(|a| a.to_string())
+        .unwrap_or_default()
+        .trim()
+        .to_string()
+}
+
+/// The help text of `--flag` on the command `path` names.
+fn long_help_of(path: &[&str], flag: &str) -> String {
+    let cmd = command_at(path);
+    let arg = cmd
+        .get_arguments()
+        .find(|a| a.get_long() == Some(flag))
+        .unwrap_or_else(|| panic!("no --{flag} on {path:?}"));
+    arg.get_long_help()
+        .or(arg.get_help())
+        .map(|h| h.to_string())
+        .unwrap_or_default()
+}
+
+/// The rendered `--help` of the command `path` names.
+fn help_text(path: &[&str]) -> String {
+    command_at(path).render_long_help().to_string()
+}
 
 fn test_config() -> Config {
     Config {

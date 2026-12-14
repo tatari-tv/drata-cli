@@ -18,8 +18,8 @@ mod renames;
 mod spec;
 
 use harness::{
-    arg, content_type, domain_rows, flag_for, kebab, leaf, multipart_names, path_segments, possible_values,
-    query_pairs, run,
+    OBJECT_SAMPLES, arg, conflicts, content_type, domain_rows, flag_for, kebab, leaf, multipart_names, path_segments,
+    possible_values, query_pairs, run,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -30,6 +30,7 @@ use wiremock::MockServer;
 /// Phases 3-6 add their areas' tags; Phase 6 deletes this list and the tests
 /// run over every row.
 const CONFORMANCE_DOMAIN: &[&str] = &[
+    "Assets",
     "Audit Requests",
     "Background Checks",
     "Company",
@@ -39,10 +40,16 @@ const CONFORMANCE_DOMAIN: &[&str] = &[
     "Control Tickets",
     "Custom Connections",
     "Custom Data Records",
+    "Device Documents",
+    "Devices",
+    "Events",
     "Evidence",
+    "Evidence Library",
     "Groups",
     "HRIS User Identities",
     "Monitoring Test Tickets",
+    "Personnel",
+    "Policies",
     "Policy Languages",
     "Procurement Connection Mappings",
     "Risk Documents",
@@ -54,6 +61,7 @@ const CONFORMANCE_DOMAIN: &[&str] = &[
     "Ticketing Connections",
     "User Documents",
     "User's Assigned Policies",
+    "Users and Roles",
     "Vendor Agent Reviews",
     "Vendor Criteria",
     "Vendor Questionnaires",
@@ -106,7 +114,36 @@ fn sample(arg: &clap::Arg, schema: &'static Value) -> Result<(Vec<String>, Strin
     Ok((vec![value.to_string()], value.to_string()))
 }
 
-/// Test 1: Per op, an argv setting every query param flag sends each `key=value`.
+/// What a run must find in the query for one param.
+enum Expect {
+    /// `key=value`.
+    Pair(String, String),
+    /// `key` with any value (the row's argv already sets it).
+    Key(String),
+    /// Some `key[...]` (an indexed object filter).
+    Indexed(String),
+}
+
+impl Expect {
+    fn found(&self, pairs: &[(String, String)]) -> bool {
+        match self {
+            Expect::Pair(k, v) => pairs.iter().any(|(pk, pv)| pk == k && pv == v),
+            Expect::Key(k) => pairs.iter().any(|(pk, _)| pk == k),
+            Expect::Indexed(k) => pairs.iter().any(|(pk, _)| pk.starts_with(&format!("{k}["))),
+        }
+    }
+}
+
+/// One run's argv additions and what its request must carry.
+#[derive(Default)]
+struct Run {
+    args: Vec<&'static clap::Arg>,
+    argv: Vec<String>,
+    expect: Vec<Expect>,
+}
+
+/// Test 1: Per op, argvs setting every query param flag send each `key=value`.
+/// Flags clap refuses together go in separate runs.
 #[tokio::test]
 async fn every_query_param_is_sent() {
     let server = MockServer::start().await;
@@ -121,49 +158,63 @@ async fn every_query_param_is_sent() {
             continue;
         }
         let (cmd, _) = leaf(row.argv);
-        let mut argv: Vec<String> = row.argv.iter().map(|s| s.to_string()).collect();
-        let mut expect = Vec::new();
+        let mut runs: Vec<Run> = vec![Run::default()];
         for (name, param) in &wanted {
             let flag = flag_for(row.method, row.path, name);
             let Some(a) = arg(cmd, &flag) else {
                 failures.push(format!("{}: param `{name}` has no flag --{flag}", label(row)));
                 continue;
             };
-            if row.argv.contains(&format!("--{flag}").as_str()) {
-                expect.push(((*name).clone(), None));
+            let (values, expect) = if row.argv.contains(&format!("--{flag}").as_str()) {
+                (None, Expect::Key((*name).clone()))
+            } else if let Some((_, value)) = OBJECT_SAMPLES.iter().find(|(f, _)| *f == flag) {
+                (Some(vec![value.to_string()]), Expect::Indexed((*name).clone()))
+            } else {
+                match sample(a, spec::param_schema(param)) {
+                    Ok((values, wire)) => (Some(values), Expect::Pair((*name).clone(), wire)),
+                    Err(why) => {
+                        failures.push(format!("{}: param `{name}`: {why}", label(row)));
+                        continue;
+                    }
+                }
+            };
+            let at = match runs.iter().position(|r| !r.args.iter().any(|b| conflicts(cmd, a, b))) {
+                Some(at) => at,
+                None => {
+                    runs.push(Run::default());
+                    runs.len() - 1
+                }
+            };
+            let run_for = &mut runs[at];
+            if let Some(values) = values {
+                run_for.argv.push(format!("--{flag}"));
+                run_for.argv.extend(values);
+            }
+            run_for.args.push(a);
+            run_for.expect.push(expect);
+        }
+        for planned in runs {
+            let argv: Vec<String> = row.argv.iter().map(|s| s.to_string()).chain(planned.argv).collect();
+            let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
+            let outcome = run(&server, &refs, row.response).await;
+            if let Err((code, msg)) = &outcome.result {
+                failures.push(format!("{}: `{}` failed ({code}): {msg}", label(row), argv.join(" ")));
                 continue;
             }
-            match sample(a, spec::param_schema(param)) {
-                Ok((values, wire)) => {
-                    argv.push(format!("--{flag}"));
-                    argv.extend(values);
-                    expect.push(((*name).clone(), Some(wire)));
+            let Some(req) = outcome.requests.first() else {
+                failures.push(format!("{}: `{}` sent nothing", label(row), argv.join(" ")));
+                continue;
+            };
+            let pairs = query_pairs(req);
+            for expect in planned.expect {
+                if !expect.found(&pairs) {
+                    let what = match &expect {
+                        Expect::Pair(k, v) => format!("{k}={v}"),
+                        Expect::Key(k) => k.clone(),
+                        Expect::Indexed(k) => format!("{k}[...]"),
+                    };
+                    failures.push(format!("{}: `{what}` missing from {:?}", label(row), req.url.query()));
                 }
-                Err(why) => failures.push(format!("{}: param `{name}`: {why}", label(row))),
-            }
-        }
-        let refs: Vec<&str> = argv.iter().map(String::as_str).collect();
-        let outcome = run(&server, &refs, row.response).await;
-        if let Err((code, msg)) = &outcome.result {
-            failures.push(format!("{}: `{}` failed ({code}): {msg}", label(row), argv.join(" ")));
-            continue;
-        }
-        let Some(req) = outcome.requests.first() else {
-            failures.push(format!("{}: `{}` sent nothing", label(row), argv.join(" ")));
-            continue;
-        };
-        let pairs = query_pairs(req);
-        for (name, wire) in expect {
-            let hit = pairs
-                .iter()
-                .any(|(k, v)| *k == name && wire.as_ref().is_none_or(|w| v == w));
-            if !hit {
-                failures.push(format!(
-                    "{}: `{name}={}` missing from {:?}",
-                    label(row),
-                    wire.unwrap_or_default(),
-                    req.url.query()
-                ));
             }
         }
     }

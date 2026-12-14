@@ -725,3 +725,38 @@ fn monitor_rows_show_the_test_id_the_verbs_take() {
     assert!(out.contains("90000"), "testId missing from\n{out}");
     assert!(!out.contains("264"), "row id leaked into the table\n{out}");
 }
+
+/// Appendix C (Phase 3): the asset create/get/update and user get responses
+/// grew in the live spec. Each, built from the spec's own property examples
+/// (`null` where there is none), still picks its table and shows its name.
+#[test]
+fn grown_asset_and_user_responses_keep_their_tables() {
+    let cases: [(Value, RowRenderer, &str); 4] = [
+        (
+            spec_response_object("post", "/assets", "201", true),
+            render_assets,
+            "MacBook Pro 16-inch",
+        ),
+        (
+            spec_response_object("get", "/assets/{assetId}", "200", true),
+            render_assets,
+            "MacBook Pro 16-inch",
+        ),
+        (
+            spec_response_object("put", "/assets/{assetId}", "200", true),
+            render_assets,
+            "MacBook Pro 16-inch",
+        ),
+        (
+            spec_response_object("get", "/users/{userId}", "200", true),
+            render_users,
+            "@",
+        ),
+    ];
+    for (row, want, cell) in cases {
+        let got = pick_renderer(&row).unwrap_or_else(|| panic!("no renderer for {row}"));
+        assert!(std::ptr::fn_addr_eq(got, want), "wrong renderer for {row}");
+        let out = render(&row, DEFAULT_WIDTH).unwrap();
+        assert!(out.contains(cell), "`{cell}` missing from\n{out}");
+    }
+}

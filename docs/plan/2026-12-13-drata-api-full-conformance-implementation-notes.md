@@ -140,3 +140,63 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 - Three single-object GETs declare `cursor`, `sort` and `sortDir` in the spec (`GET /events/{eventId}`, `/workspaces/{workspaceId}/controls/{controlId}`, `/workspaces/{workspaceId}/monitoring-tests/{testId}`). When Phases 3-4 add those tags, `every_query_param_is_sent` will require `--sort` / `--sort-dir` on `event get`, `control get` and `monitor get`. Add the flags as the rule says, or is this spec noise the doc should rule on (the doc forbids exemption lists)?
 - B3-19 names the flag `risk update --clear-vendor`; `nullable_fields_can_be_cleared` requires `--clear-<field>`, i.e. `--clear-vendor-id`. Phase 4 must pick one; the test's rule gives `--clear-vendor-id` unless a rename row is added
 - Running the harness over every tag (informational, not committed) leaves failures only in tags owned by Phases 3-6; none are path-encoding regressions
+
+## Orchestrator decisions after Phase 2
+
+### Design decisions
+- Phase 2 open question 1 (`event get`, `control get`, `monitor get` declare `sort`, `sortDir`, `cursor` in the spec): add `--sort` / `--sort-dir` on those three, passed through as the spec declares. `cursor` stays drain-owned. The doc's rule is a flag for every spec query param and no exemption list, so the spec, not usefulness, decides.
+- Phase 2 open question 2 (`risk update --clear-vendor` vs. the nullable test's `--clear-vendor-id`): keep `--clear-vendor`, the spelling in B3-19 and the Phase 4 success criterion, and add one row to `tests/conformance/renames.rs` mapping `vendorId`'s clear flag to it. The rename table is the doc's mechanism for exactly this.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- Rename row vs. amending the Phase 4 criterion to `--clear-vendor-id`: the rename row, because the criterion is sound and a criterion is never amended to fit the code.
+
+### Open questions
+- None.
+
+## Phase 3: Conformance, evidence / personnel / policy / users / assets / devices / events
+
+### Design decisions
+- `CONFORMANCE_DOMAIN` gains the area's eight tags: Assets, Device Documents, Devices, Events, Evidence Library, Personnel, Policies, Users and Roles. All ten conformance tests pass over them
+- File size: the area's clap types left `src/cli.rs` (1251 -> 785 lines) per the doc's rule: `src/cli/device.rs`, `src/cli/asset.rs`, `src/cli/user.rs`, `src/cli/event.rs`, `src/cli/evidence/library.rs` (the Evidence Library beside `evidence-item`), and `PolicyAction` with its args into `src/cli/policy.rs`
+- Every `--expand` in the area is a `ValueEnum` of its op's own spec enum (devices: `DeviceExpand`, `DeviceGetExpand` adds `deviceApps`; policies: list/get/version-list/version enums; assets, users, roles, events, personnel, evidence library and its versions). Filters use `QueryPath` + `wire_name`, so the wire value is the clap name
+- `event list --type`: `src/cli/event.rs` `EventTypeParser`, a clap `TypedValueParser` whose values are the embedded spec's `EventTypeEnum` (915 values), read lazily (only when `--type` is parsed or listed), case-insensitive, normalized to the spec spelling, `hide_possible_values` so `--help` stays readable. The 17 values the live spec added (Appendix C) are accepted by construction; `event_type_takes_the_live_spec_additions` pins them
+- `event get` takes `--sort` / `--sort-dir` (`SortArgs`), passed through, per the orchestrator decision after Phase 2
+- Policy create: `src/resources/policy.rs` `build_create` returns `Payload::Json | Multipart` like `policy version create`. Rules on the merged body before the confirm: the five required fields; UPLOADED needs `--file` (B4-05), EXTERNAL needs `--external-file-id` (B4-02) and takes no file, UPLOADED takes no external id; `assignedTo: GROUP` needs `groupIds` (spec "Required when", both create and modify, `check_groups`)
+- Policy update: `--owner-id` removed outright (B4-01), not redirected; `--clear-disclaimer` sends `null`; `--renewal-date` and `--renewal-schedule` conflict in clap and on the merged body (the spec calls them mutually exclusive)
+- `policy create --example` is the spec's example with `sourceType: EXTERNAL` (`create_example`): the spec's own example pairs UPLOADED with `externalFileId`, which no request can send. `evidence create --example` keeps only `url` of the spec example's four JSON artifact sources, for the same reason. B4-32 / B4-33 and `create_example_is_a_sendable_body` feed each example back through `--data @file` and assert the body goes out unchanged
+- Evidence library create/update: `src/resources/evidence.rs` `check_body(body, has_file, Mode)` runs on the merged body for both transports: at most one artifact source; a source requires `filedAt` and `renewalScheduleType` (and `ownerId` on create); `CUSTOM` requires `renewalDate` (B4-03, B4-04). `require_writes` runs right after the path is built, before this validation
+- `Multipart::add_body_fields` (`src/client.rs`): a merged JSON body as form fields, an array as one field per element under the same name; a `null` or an object is an error naming the key ("drop --file to send JSON"). Used by policy create and evidence create/update with `--file`
+- Nullable fields with a flag got `--clear-*` (enforced by `nullable_fields_can_be_cleared`): evidence create/update `description`, `implementationGuidance`, `renewalDate`, `ticketUrl`, `controlIds`; update also `renewalScheduleType`, `url`; policy update `disclaimer`
+- Scalar body fields and id arrays get flags; `customFields` (an array of objects) rides `--data` on policy create/update, asset create/update and personnel update (B4-11, B4-20, B4-21, Appendix C). Help on those verbs says so
+- Personnel update: `check_update_body` refuses `OUT_OF_SCOPE` without a non-empty `notHumanReason` on the merged body (B4-12); `--not-human-reason` help now explains OUT_OF_SCOPE (B4-30). `personnel list --compliance-status` is its own enum, `PersonnelComplianceStatus` (spec `ComplianceCheckStatusEnum`, 5 values), not search's 6-value enum
+- Device: `device list | for-personnel` share `DeviceFilters` (`externalId`, `macAddress`, `serialNumber`, `sourceType`, `expand[]`), list adds `--personnel-id` (B4-14, B4-15); the `device` group help and module doc no longer say read-only (B4-29)
+- Users: `UserFilters` (`--first-name`, `--last-name`, `--expand`) on `user list | role-users`; `--expand` on `user get | roles | role` (B4-22..B4-25)
+- Evidence Library help: the five ops the spec supersedes end `(superseded by \`evidence-item <verb>\`)` (`get-version`: `evidence-item get --expand artifacts`); `remove` is not superseded in the spec and carries no label; the `evidence` group help points at `evidence-item` (B4-34)
+- Conformance harness, test 1 (`every_query_param_is_sent`): flags clap refuses together (declared on either side, `harness::conflicts`) go in separate runs, so `personnel search --facet` and `--count` are each proven; indexed object filters (`customFields[0][...]`) take a sample from `harness::OBJECT_SAMPLES` and must arrive as some `name[...]` key. Bite check: with `personnel search` not sending `customFields`, the test fails naming `customFields[...]` on both search ops
+- Rename rows added (`tests/conformance/renames.rs`): `facets[]` -> `facet`, `groupIds[]` / `groupIds` -> `group-id`, `idpConnectionIds[]` -> `idp-connection-id`, `hrisConnectionIds[]` -> `hris-connection-id`, `customFields` -> `custom-field`, `customRangeFields` -> `custom-range-field` (every op); `createdAtStartDate` -> `created-at-start`, `createdAtEndDate` -> `created-at-end` (`GET /events`); `controlIds` -> `control-id` on the two evidence library writes and `PUT /policies/{policyId}`
+- Appendix B: `tests/appendix_b/b4.rs` (module of `tests/appendix_b.rs`) holds `b4_01`..`b4_27`, `b4_29`..`b4_34`; with `b4_28` and `b4_35`, `cargo test --test appendix_b b4_` runs 35. Bite checks, each run once with the fix reverted: `b4_01` fails with `--owner-id` restored on update (parses), `b4_02` with `--external-file-id` and its rule removed, `b4_03` with the update artifact rules skipped (the `--file` alone update is sent), `b4_04` with the CUSTOM rule skipped on create (sent)
+- Appendix C rows owned by Phase 3: assets POST/GET/PUT and user GET responses grew: `src/output/table/tests.rs` `grown_asset_and_user_responses_keep_their_tables` feeds each op's spec response (every property, `null` where the spec has no example) to the table and checks the renderer and a cell. Evidence `minimum: 1`: `tests/evidence.rs` `evidence_ids_below_one_never_reach_the_wire` puts `0` in each of the 31 id positions of the 16 changed ops: exit 2, zero requests; `evidence_library_400_prints_the_server_message`. `GET /events` type: above. Policies `customFields`: `tests/policy.rs` `policy_custom_fields_ride_data_and_expand`
+- README: policy, evidence library and event examples show the new flags; a note that `policy update` has no `--owner-id`
+
+### Deviations
+- `tests/logging.rs` `a_rejected_inline_credential_never_reaches_the_log`: the evidence create case now expects the `command=evidence create` span, not `create{workspace_id=...}`. The `create` function was folded into the handler (validation runs in `build_payload`); the test's point, the secret never logged, is unchanged
+- Command table: the `POST /policies` row gains `--external-file-id 5`. Its old argv (EXTERNAL with no file id) is exactly the invalid request B4-02 names, and is now refused before HTTP
+- Unit tests that built `PolicyAction`, `EvidenceAction`, `AssetAction`, `DeviceAction`, `UserAction`, `EventAction` as struct literals now parse argv through clap (the variants' fields changed); the device "variants are exhaustive" test became filter tests
+- `--clear-*` exists on create too for the evidence library's nullable fields: the spec marks them nullable on the create body, and `nullable_fields_can_be_cleared` has no create/update distinction
+- `base64File` has no flag (evidence library create/update): it is a whole file as a base64 string (the spec example even shows an object), `--file` already uploads a file, and `--data` carries it. Help names it
+- Evidence library update does not require `--owner-id` with an artifact: the spec requires it only "if not already assigned", which the client cannot know; the server answers 400
+- `event list --type` is a spec-backed value parser, not a derived `ValueEnum` (the doc's "every spec enum ... is a ValueEnum"): 915 hand-copied variants would drift at the next refresh. Same effect (possible values are exactly the spec's, `enum_flags_match_spec` reads them), correct seam
+- `event list --connection-id` / `--user-id`: the spec says a null or blank value returns events with no connection / user; the flags take an id only. No flag sends blank
+- Help text: "Owner personnel ID" on `asset create` and `policy create` now says user ID (the spec's `ownerId` is a user)
+
+### Tradeoffs
+- Multipart arrays as repeated same-name fields vs a JSON-array string in one field: repeated fields are the form encoding a multipart parser turns into an array; a JSON string needs a server-side transform the spec does not document. Unverified live (open question)
+- The one-artifact-source rule client-side vs leaving it to the server: the spec states it as a rule of the request ("Only one artifact source"), and a refused request before the confirm costs nothing; it is the same class as the required-when checks B4-03/B4-04 ask for
+- Splitting test 1 into runs by clap conflicts vs a per-op list of argvs: the split is computed from clap, so a new conflicting flag needs no table entry
+
+### Open questions
+- Multipart array encoding (`groupIds` on `policy create --file`, `controlIds` on `evidence create|update --file`) is unverified against the live server. Phase 19's shakedown should exercise one, or record it unverified
+- `event list` filters for "events with no connection / no user" (the spec's null/blank `connectionId` / `userId`): add `--no-connection` / `--no-user`, or leave unexposed?

@@ -1,9 +1,12 @@
 //! clap types for `drata evidence-item ...`: the spec's Evidence tag, whose
 //! resource is the "Evidence Item" (`/workspaces/{w}/evidence`). The Evidence
-//! Library (`drata evidence`, `/workspaces/{w}/evidence-library`) keeps its
-//! `EvidenceAction` in `src/cli.rs`; the two nouns address different resources.
+//! Library (`drata evidence`, `/workspaces/{w}/evidence-library`) has its
+//! `EvidenceAction` in `library.rs`; the two nouns address different resources.
 
-use super::{RenewalScheduleType, SortArgs};
+mod library;
+pub use library::*;
+
+use super::SortArgs;
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 

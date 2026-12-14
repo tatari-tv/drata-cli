@@ -1,45 +1,22 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::cli::{EvidenceAction, RenewalScheduleType};
+use crate::cli::{Cli, Commands};
+use clap::Parser;
 use serde_json::json;
+
+fn action(argv: &[&str]) -> EvidenceAction {
+    let cli = Cli::try_parse_from(["drata", "evidence"].iter().chain(argv)).unwrap();
+    match cli.command {
+        Commands::Evidence { action } => action,
+        other => panic!("not an evidence command: {other:?}"),
+    }
+}
 
 #[test]
 fn example_only_for_create_with_flag() {
-    let create_example = EvidenceAction::Create {
-        data: None,
-        workspace_id: Some("w1".to_string()),
-        name: None,
-        description: None,
-        renewal_schedule_type: None,
-        filed_at: None,
-        owner_id: None,
-        file: None,
-        file_key: None,
-        example: true,
-    };
-    assert!(example_if_requested(&create_example).is_some());
-
-    let create_no_example = EvidenceAction::Create {
-        data: None,
-        workspace_id: Some("w1".to_string()),
-        name: Some("e".to_string()),
-        description: None,
-        renewal_schedule_type: None,
-        filed_at: None,
-        owner_id: None,
-        file: None,
-        file_key: None,
-        example: false,
-    };
-    assert!(example_if_requested(&create_no_example).is_none());
-
-    let list = EvidenceAction::List {
-        list: Default::default(),
-        workspace_id: "w1".to_string(),
-        all: false,
-        expand: vec![],
-    };
-    assert!(example_if_requested(&list).is_none());
+    assert!(example_if_requested(&action(&["create", "--example"])).is_some());
+    assert!(example_if_requested(&action(&["create", "w1", "--name", "e"])).is_none());
+    assert!(example_if_requested(&action(&["list", "1"])).is_none());
 }
 
 #[test]
@@ -51,7 +28,6 @@ fn renewal_schedule_type_str_roundtrips() {
 }
 
 fn parse(args: &[&str]) -> Result<crate::cli::Cli, clap::Error> {
-    use clap::Parser;
     crate::cli::Cli::try_parse_from(["drata", "evidence", "create", "1", "--name", "n"].iter().chain(args))
 }
 
@@ -81,25 +57,6 @@ fn evidence_create_file_key_requires_owner_and_filed_at() {
         );
         assert!(err.to_string().contains(missing), "{err}");
     }
-    assert!(
-        parse(&[
-            "--file-key",
-            "k",
-            "--owner-id",
-            "7",
-            "--filed-at",
-            "2026-11-01",
-            "--renewal-schedule-type",
-            "one_year",
-        ])
-        .is_ok()
-    );
-}
-
-#[test]
-fn evidence_create_file_requires_the_same_companions() {
-    let err = parse(&["--file", "/dev/null"]).unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
 }
 
 #[test]
@@ -121,45 +78,64 @@ fn evidence_create_file_and_file_key_conflict() {
 }
 
 #[test]
-fn evidence_create_without_artifact_needs_no_companions() {
-    assert!(parse(&[]).is_ok());
+fn an_artifact_source_needs_its_companions_on_the_merged_body() {
+    let body = json!({"name": "n", "url": "https://x"});
+    let err = check_body(&body, false, Mode::Create).unwrap_err();
+    assert!(err.to_string().contains("--filed-at"), "{err}");
+    let full = json!({"name": "n", "url": "https://x", "filedAt": "2026-01-01", "renewalScheduleType": "ONE_YEAR", "ownerId": 7});
+    check_body(&full, false, Mode::Create).unwrap();
+    // Update needs no owner (the item may already have one).
+    let update = json!({"ticketUrl": "https://t", "filedAt": "2026-01-01", "renewalScheduleType": "ONE_YEAR"});
+    check_body(&update, false, Mode::Update).unwrap();
+    // The multipart file part is a source too.
+    let err = check_body(&json!({}), true, Mode::Update).unwrap_err();
+    assert!(err.to_string().contains("--file adds an artifact"), "{err}");
 }
 
 #[test]
-fn evidence_create_body_carries_file_key_source() {
-    let fields = CreateFields {
-        description: None,
-        renewal_schedule_type: Some(&RenewalScheduleType::OneYear),
-        filed_at: Some("2026-11-01"),
-        owner_id: Some(7),
-    };
-    let body = build_create_body(Some("n"), &fields, Some("acct/evidence-library/1/x/f.txt"), None).unwrap();
-    assert_eq!(
-        body,
-        json!({
-            "name": "n",
-            "renewalScheduleType": "ONE_YEAR",
-            "filedAt": "2026-11-01",
-            "ownerId": 7,
-            "fileKey": "acct/evidence-library/1/x/f.txt",
-        })
-    );
+fn custom_renewal_needs_a_date_and_sources_are_exclusive() {
+    let err = check_body(
+        &json!({"name": "n", "renewalScheduleType": "CUSTOM"}),
+        false,
+        Mode::Create,
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("--renewal-date"), "{err}");
+    check_body(
+        &json!({"name": "n", "renewalScheduleType": "CUSTOM", "renewalDate": "2027-01-01"}),
+        false,
+        Mode::Create,
+    )
+    .unwrap();
+    let err = check_body(&json!({"name": "n", "url": "u", "fileKey": "k"}), false, Mode::Create).unwrap_err();
+    assert!(err.to_string().contains("one artifact source"), "{err}");
 }
 
 #[test]
-fn evidence_create_form_carries_filed_at_and_owner() {
-    let fields = CreateFields {
-        description: Some("d"),
-        renewal_schedule_type: Some(&RenewalScheduleType::SixMonths),
-        filed_at: Some("2026-11-01"),
-        owner_id: Some(7),
+fn file_payload_carries_the_flags_as_fields() {
+    let mut flags = Flags::new();
+    flags
+        .set("name", "n")
+        .set("filedAt", "2026-11-01")
+        .set("ownerId", 7)
+        .set("renewalScheduleType", "SIX_MONTHS")
+        .set("controlIds", vec![1, 2]);
+    let Payload::Multipart(form) =
+        build_payload(flags, Some(std::path::Path::new("/tmp/a.pdf")), None, Mode::Create).unwrap()
+    else {
+        panic!("not multipart");
     };
-    let form = build_create_form(std::path::Path::new("/tmp/a.pdf"), "n", &fields);
     let get = |k: &str| form.fields.iter().find(|(n, _)| n == k).map(|(_, v)| v.as_str());
     assert_eq!(form.files.len(), 1);
-    assert_eq!(form.files[0].field, "file");
     assert_eq!(get("filedAt"), Some("2026-11-01"));
     assert_eq!(get("ownerId"), Some("7"));
     assert_eq!(get("renewalScheduleType"), Some("SIX_MONTHS"));
-    assert_eq!(get("fileKey"), None);
+    assert_eq!(form.fields.iter().filter(|(n, _)| n == "controlIds").count(), 2);
+}
+
+#[test]
+fn create_example_is_a_sendable_body() {
+    let example: Value = serde_json::from_str(&create_example().unwrap()).unwrap();
+    assert!(example.get("url").is_some());
+    check_body(&example, false, Mode::Create).unwrap();
 }

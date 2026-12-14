@@ -371,3 +371,36 @@ async fn page_requests_are_paced_under_the_rate_limit() {
         interval
     );
 }
+
+#[test]
+fn body_fields_flatten_scalars_and_arrays() {
+    let mut form = Multipart::new();
+    form.add_body_fields(&serde_json::json!({"name": "n", "ownerId": 7, "groupIds": [1, 2], "on": true}))
+        .unwrap();
+    let mut fields = form.fields.clone();
+    fields.sort();
+    assert_eq!(
+        fields,
+        vec![
+            ("groupIds".to_string(), "1".to_string()),
+            ("groupIds".to_string(), "2".to_string()),
+            ("name".to_string(), "n".to_string()),
+            ("on".to_string(), "true".to_string()),
+            ("ownerId".to_string(), "7".to_string()),
+        ]
+    );
+}
+
+#[test]
+fn body_fields_refuse_null_and_objects() {
+    for body in [
+        serde_json::json!({"disclaimer": null}),
+        serde_json::json!({"customFields": [{"id": 1, "value": 2}]}),
+        serde_json::json!({"x": {"a": 1}}),
+    ] {
+        let err = Multipart::new().add_body_fields(&body).unwrap_err().to_string();
+        let key = body.as_object().unwrap().keys().next().unwrap().clone();
+        assert!(err.contains(&format!("`{key}`")), "{err}");
+    }
+    assert!(Multipart::new().add_body_fields(&serde_json::json!([1])).is_err());
+}

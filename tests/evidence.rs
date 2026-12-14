@@ -301,3 +301,85 @@ async fn artifact_verbs_send_their_bodies() {
         "{q}"
     );
 }
+
+/// Appendix C (Phase 3): the live spec gave every evidence and evidence
+/// library path id `minimum: 1`. Each id position, given `0`, is refused
+/// before any request (exit 2), on all 16 changed ops.
+#[tokio::test]
+async fn evidence_ids_below_one_never_reach_the_wire() {
+    // `#` marks an id position; every other id is `1`.
+    let cases: [&[&str]; 16] = [
+        &["evidence-item", "list", "#"],
+        &[
+            "evidence-item",
+            "create",
+            "#",
+            "--name",
+            "x",
+            "--url",
+            "https://e.x",
+            "--filed-at",
+            "2026-11-01",
+        ],
+        &["evidence-item", "upload", "#", "--file", FIXTURE],
+        &["evidence", "list", "#"],
+        &["evidence", "create", "#", "--name", "n"],
+        &["evidence", "remove", "#", "#"],
+        &["evidence", "get", "#", "#"],
+        &["evidence", "update", "#", "#", "--name", "n"],
+        &["evidence", "get-version", "#", "#", "#"],
+        &["evidence-item", "remove", "#", "#"],
+        &["evidence-item", "get", "#", "#"],
+        &["evidence-item", "update", "#", "#", "--name", "y"],
+        &["evidence-item", "artifact", "list", "#", "#"],
+        &["evidence-item", "artifact", "remove", "#", "#", "#"],
+        &["evidence-item", "artifact", "update", "#", "#", "#", "--name", "z"],
+        &[
+            "evidence-item",
+            "artifact",
+            "run-action",
+            "#",
+            "#",
+            "#",
+            "--action",
+            "archive",
+        ],
+    ];
+    let mut checked = 0;
+    for template in cases {
+        let ids: Vec<usize> = (0..template.len()).filter(|i| template[*i] == "#").collect();
+        for zero_at in &ids {
+            let argv: Vec<&str> = template
+                .iter()
+                .enumerate()
+                .map(|(i, t)| match (*t, i == *zero_at) {
+                    ("#", true) => "0",
+                    ("#", false) => "1",
+                    (other, _) => other,
+                })
+                .chain(["--yes"])
+                .collect();
+            let r = run(&argv, object(), true, default_confirm(true)).await;
+            let err = r.result.expect_err(&format!("{argv:?} must be refused"));
+            assert_eq!(drata_cli::exit_code(&err), 2, "{argv:?}: {err:#}");
+            assert!(r.requests.is_empty(), "{argv:?} sent a request");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 31, "every id position of the 16 ops");
+}
+
+/// Appendix C (Phase 3): the evidence library ops gained a 400 answer; its
+/// server message prints.
+#[tokio::test]
+async fn evidence_library_400_prints_the_server_message() {
+    let answer = ResponseTemplate::new(400).set_body_json(json!({
+        "name": "BadRequest",
+        "statusCode": 400,
+        "code": 400,
+        "message": "evidenceLibraryId must not be less than 1",
+    }));
+    let r = run(&["evidence", "get", "1", "2"], answer, true, default_confirm(true)).await;
+    let err = format!("{:#}", r.result.expect_err("400 is an error"));
+    assert!(err.contains("evidenceLibraryId must not be less than 1"), "{err}");
+}

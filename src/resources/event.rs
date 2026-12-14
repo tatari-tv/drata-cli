@@ -4,17 +4,49 @@
 //! Confirmed camelCase fields from spec: `userId`, `connectionId`,
 //! `requestDescription`, `testName`, `testId`, `createdAt`.
 //!
-//! Download-job creation/status is deferred to `raw` (requires event ID and a
-//! multi-step polling workflow; `raw` is sufficient for occasional use).
+//! `event list` takes every filter the op declares. The date range
+//! (`--created-at-start`, `--created-at-end`) keeps a lookup from paging the
+//! whole tenant. Event PDF download jobs are not curated yet.
 
 use crate::cli::EventAction;
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::output::print_value;
 use crate::path;
-use crate::resources::list::{Output, print_list_as};
+use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{Output, ordered, print_list_as};
 use eyre::Result;
 use tracing::{debug, instrument};
+
+/// The `event list` path with every given filter. Pure.
+pub fn list_path(action: &EventAction) -> Option<String> {
+    let EventAction::List {
+        event_type,
+        source,
+        category,
+        connection_id,
+        user_id,
+        workspace_id,
+        created_at_start,
+        created_at_end,
+        expand,
+        ..
+    } = action
+    else {
+        return None;
+    };
+    let mut q = QueryPath::new("/events");
+    q.push_opt("type", event_type.as_deref())
+        .push_opt("source", source.as_ref().map(wire_name))
+        .push_opt("category", category.as_ref().map(wire_name))
+        .push_opt("connectionId", *connection_id)
+        .push_opt("userId", *user_id)
+        .push_opt("workspaceId", *workspace_id)
+        .push_opt("createdAtStartDate", created_at_start.as_deref())
+        .push_opt("createdAtEndDate", created_at_end.as_deref())
+        .push_each("expand[]", expand.iter().map(wire_name));
+    Some(q.finish())
+}
 
 pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config) -> Result<()> {
     match action {
@@ -22,15 +54,25 @@ pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config)
             all,
             limit,
             list: list_args,
+            ..
         } => {
             debug!(all, ?limit, "event list");
             let output = Output {
                 all: *all,
                 limit: limit.map(|n| n as usize),
             };
-            print_list_as(client, config, "/events", list_args, output).await
+            let path = list_path(action).unwrap_or_else(|| "/events".to_string());
+            print_list_as(client, config, &path, list_args, output).await
         }
-        EventAction::Get { event_id } => get(client, config, event_id).await,
+        EventAction::Get {
+            event_id,
+            expand,
+            order,
+        } => {
+            let mut q = QueryPath::new(path::build("/events/{eventId}", &[&event_id])?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            get(client, config, &ordered(q.finish(), order)).await
+        }
     }
 }
 
@@ -39,9 +81,9 @@ pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config)
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, event_id: &str) -> Result<()> {
-    debug!(event_id, "event get");
-    let resp = client.get(&path::build("/events/{eventId}", &[&event_id])?).await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "event get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }

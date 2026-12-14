@@ -5,30 +5,63 @@
 //! Confirmed camelCase fields from spec: `firstName`, `lastName`, `jobTitle`,
 //! `createdAt`, `drataTermsAgreedAt`.
 
-use crate::cli::UserAction;
+use crate::cli::{UserAction, UserFilters};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::output::print_value;
 use crate::path;
+use crate::query::{QueryPath, wire_name};
 use crate::resources::list::{Output, print_list, print_list_as};
 use eyre::Result;
 use tracing::{debug, instrument};
 
+/// `base` with the shared user filters appended. Pure.
+pub fn filtered(base: impl Into<String>, filters: &UserFilters) -> String {
+    let mut q = QueryPath::new(base);
+    q.push_opt("firstName", filters.first_name.as_deref())
+        .push_opt("lastName", filters.last_name.as_deref())
+        .push_each("expand[]", filters.expand.iter().map(wire_name));
+    q.finish()
+}
+
+/// `base` with `expand[]` once per value. Pure.
+fn expanded<E: clap::ValueEnum>(base: impl Into<String>, expand: &[E]) -> String {
+    let mut q = QueryPath::new(base);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    q.finish()
+}
+
 pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config) -> Result<()> {
     match action {
-        UserAction::List { all, list: list_args } => {
+        UserAction::List {
+            all,
+            filters,
+            list: list_args,
+        } => {
             debug!(all, "user list");
-            print_list_as(client, config, "/users", list_args, Output { all: *all, limit: None }).await
+            let path = filtered("/users", filters);
+            print_list_as(client, config, &path, list_args, Output { all: *all, limit: None }).await
         }
-        UserAction::Get { user_id } => get(client, config, user_id).await,
-        UserAction::Roles { list } => {
+        UserAction::Get { user_id, expand } => {
+            let path = expanded(path::build("/users/{userId}", &[&user_id])?, expand);
+            get(client, config, &path).await
+        }
+        UserAction::Roles { expand, list } => {
             debug!("user roles list");
-            print_list(client, config, "/roles", list).await
+            print_list(client, config, &expanded("/roles", expand), list).await
         }
-        UserAction::Role { role_id } => role(client, config, role_id).await,
-        UserAction::RoleUsers { role_id, all, list } => {
+        UserAction::Role { role_id, expand } => {
+            let path = expanded(path::build("/roles/{roleId}", &[&role_id])?, expand);
+            get(client, config, &path).await
+        }
+        UserAction::RoleUsers {
+            role_id,
+            all,
+            filters,
+            list,
+        } => {
             debug!(role_id, all, "user role-users list");
-            let path = path::build("/roles/{roleId}/users", &[&role_id])?;
+            let path = filtered(path::build("/roles/{roleId}/users", &[&role_id])?, filters);
             print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
         }
     }
@@ -39,17 +72,9 @@ pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config) 
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, user_id: &str) -> Result<()> {
-    debug!(user_id, "user get");
-    let resp = client.get(&path::build("/users/{userId}", &[&user_id])?).await?;
-    print_value(&resp, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn role(client: &DrataClient, config: &Config, role_id: &str) -> Result<()> {
-    debug!(role_id, "user role get");
-    let resp = client.get(&path::build("/roles/{roleId}", &[&role_id])?).await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "user/role get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }

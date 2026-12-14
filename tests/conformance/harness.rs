@@ -65,6 +65,18 @@ pub fn possible_values(arg: &clap::Arg) -> Vec<String> {
         .collect()
 }
 
+/// True when clap refuses `a` and `b` together, declared on either side.
+pub fn conflicts(cmd: &clap::Command, a: &clap::Arg, b: &clap::Arg) -> bool {
+    let declared =
+        |x: &clap::Arg, y: &clap::Arg| cmd.get_arg_conflicts_with(x).iter().any(|c| c.get_id() == y.get_id());
+    declared(a, b) || declared(b, a)
+}
+
+/// Sample argv values for the flags of indexed object filters, whose shape
+/// (`<id|name>=<value>`) no spec type spells. The request carries the param
+/// as indexed keys (`customFields[0][customFieldId]=7`).
+pub const OBJECT_SAMPLES: &[(&str, &str)] = &[("custom-field", "7=v1"), ("custom-range-field", "7=1..9")];
+
 /// `fooBar[]` -> `foo-bar`: clap's long-flag naming for a spec name.
 pub fn kebab(name: &str) -> String {
     let name = name.trim_end_matches("[]");

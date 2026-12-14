@@ -138,10 +138,10 @@ async fn a_rejected_inline_credential_never_reaches_the_log() {
             ],
             "command=control create",
         ),
-        // No --name: rejected after the span is entered, before the confirm.
+        // No --name: rejected after the command span is entered, before the confirm.
         (
             vec!["evidence", "create", "1", "--description", SECRET],
-            "create{workspace_id=Some(\"1\")",
+            "command=evidence create",
         ),
     ];
     for (argv, span) in cases {

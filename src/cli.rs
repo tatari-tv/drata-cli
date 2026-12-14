@@ -9,9 +9,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 mod access;
+mod asset;
 mod audit;
 mod connection;
 mod custom;
+mod device;
+mod event;
 mod evidence;
 mod exclusion;
 mod identity;
@@ -23,11 +26,15 @@ mod risk;
 mod safebase;
 mod ticket;
 mod upload;
+mod user;
 mod vendor;
 pub use access::*;
+pub use asset::*;
 pub use audit::*;
 pub use connection::*;
 pub use custom::*;
+pub use device::*;
+pub use event::*;
 pub use evidence::*;
 pub use exclusion::*;
 pub use identity::*;
@@ -39,6 +46,7 @@ pub use risk::*;
 pub use safebase::*;
 pub use ticket::*;
 pub use upload::*;
+pub use user::*;
 pub use vendor::*;
 
 #[derive(Parser, Debug)]
@@ -183,7 +191,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: ControlAction,
     },
-    /// Query devices (read-only; custom-connection devices via raw)
+    /// List and get devices, and upload a device's compliance documents
     Device {
         #[command(subcommand)]
         action: DeviceAction,
@@ -238,7 +246,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: PolicyAction,
     },
-    /// Manage evidence library items in a workspace
+    /// Manage evidence library items in a workspace (superseded by `evidence-item`)
     Evidence {
         #[command(subcommand)]
         action: EvidenceAction,
@@ -618,304 +626,6 @@ pub enum ControlAction {
 }
 
 // ---------------------------------------------------------------------------
-// Devices
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DeviceDocumentType {
-    PasswordManagerEvidence,
-    AutoUpdatesEvidence,
-    HardDriveEncryptionEvidence,
-    AntivirusEvidence,
-    LockScreenEvidence,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum DeviceAction {
-    /// List all devices
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a device by ID
-    Get {
-        /// Device ID
-        device_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// List devices for a personnel member
-    ForPersonnel {
-        /// Personnel ID
-        personnel_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// List apps installed on a device
-    Apps {
-        /// Device ID
-        device_id: String,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Upload a document for a device (multipart with --file, JSON with --data)
-    Upload {
-        /// Device ID
-        device_id: String,
-        /// Path to the file to upload (sent multipart; required unless --data)
-        #[arg(long, required_unless_present = "data", conflicts_with = "data")]
-        file: Option<std::path::PathBuf>,
-        /// Document type (required by the spec, unless --data carries `type`)
-        #[arg(long = "type", value_enum, ignore_case = true, required_unless_present = "data")]
-        doc_type: Option<DeviceDocumentType>,
-        /// JSON request body (e.g. `base64File` and `type`): inline JSON, @file, or - for stdin;
-        /// --type, when given, overwrites its `type`
-        #[arg(long)]
-        data: Option<String>,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Policies
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PolicySourceType {
-    Uploaded,
-    External,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum PolicyAction {
-    /// List all policies
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a policy by ID
-    Get {
-        /// Policy ID
-        policy_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create a policy (supports multipart --file for uploaded policies)
-    Create {
-        /// Policy name (required unless --example)
-        #[arg(long)]
-        name: Option<String>,
-        /// Owner personnel ID (required unless --example)
-        #[arg(long)]
-        owner_id: Option<u64>,
-        /// Source type (required unless --example)
-        #[arg(long, value_enum, ignore_case = true)]
-        source_type: Option<PolicySourceType>,
-        /// Description (required unless --example)
-        #[arg(long)]
-        description: Option<String>,
-        /// Renewal date, ISO 8601 e.g. 2026-01-01 (required unless --example)
-        #[arg(long)]
-        renewal_date: Option<String>,
-        /// Path to a file to upload (for UPLOADED source type; multipart)
-        #[arg(long, conflicts_with = "data")]
-        file: Option<std::path::PathBuf>,
-        /// JSON request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a policy
-    Update {
-        /// Policy ID
-        policy_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        owner_id: Option<u64>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long)]
-        renewal_date: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-    },
-    /// List available actions on a policy
-    Actions {
-        /// Policy ID
-        policy_id: String,
-    },
-    /// List policy versions
-    Versions {
-        /// Policy ID
-        policy_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a specific policy version, or create one / replace its file
-    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
-    Version {
-        /// Policy ID
-        #[arg(required = true)]
-        policy_id: Option<String>,
-        /// Version ID
-        #[arg(required = true)]
-        version_id: Option<String>,
-        #[command(subcommand)]
-        action: Option<PolicyVersionAction>,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Evidence Library
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RenewalScheduleType {
-    OneMonth,
-    TwoMonths,
-    ThreeMonths,
-    SixMonths,
-    OneYear,
-    Custom,
-    None,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum EvidenceAction {
-    /// List evidence library items in a workspace
-    List {
-        /// Workspace ID
-        workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get an evidence library item by ID
-    Get {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create an evidence library item (supports multipart --file)
-    Create {
-        /// Workspace ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        workspace_id: Option<String>,
-        /// Item name
-        #[arg(long)]
-        name: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Renewal schedule type (required with --file or --file-key)
-        #[arg(long, value_enum, ignore_case = true)]
-        renewal_schedule_type: Option<RenewalScheduleType>,
-        /// Date the artifact was filed, YYYY-MM-DD (required with --file or --file-key)
-        #[arg(long)]
-        filed_at: Option<String>,
-        /// Owner user ID (required with --file or --file-key)
-        #[arg(long)]
-        owner_id: Option<u64>,
-        /// Path to a file to upload as the artifact (multipart)
-        #[arg(
-            long,
-            conflicts_with = "file_key",
-            requires = "filed_at",
-            requires = "owner_id",
-            requires = "renewal_schedule_type"
-        )]
-        file: Option<std::path::PathBuf>,
-        /// Pre-uploaded S3 object key to use as the artifact (from `POST /upload-urls`)
-        #[arg(
-            long,
-            requires = "filed_at",
-            requires = "owner_id",
-            requires = "renewal_schedule_type"
-        )]
-        file_key: Option<String>,
-        /// JSON request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long, conflicts_with = "file")]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update an evidence library item (supports multipart --file)
-    Update {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long, value_enum, ignore_case = true)]
-        renewal_schedule_type: Option<RenewalScheduleType>,
-        /// Path to a file to upload (multipart)
-        #[arg(long)]
-        file: Option<std::path::PathBuf>,
-        /// JSON request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long, conflicts_with = "file")]
-        data: Option<String>,
-    },
-    /// Remove an evidence library item
-    Remove {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-    },
-    /// Get a specific version of an evidence library item
-    GetVersion {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-        /// Version ID
-        version_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-}
-
-// ---------------------------------------------------------------------------
 // Frameworks
 // ---------------------------------------------------------------------------
 
@@ -979,109 +689,6 @@ pub enum FrameworkAction {
     },
 }
 
-// ---------------------------------------------------------------------------
-// Assets
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum AssetType {
-    Physical,
-    Virtual,
-}
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum AssetClassType {
-    Hardware,
-    Policy,
-    Document,
-    Personnel,
-    Software,
-    Code,
-    Container,
-    Compute,
-    Networking,
-    Database,
-    Storage,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum AssetAction {
-    /// List all assets
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Stop after this many items (pages stop as soon as it is reached)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "count")]
-        limit: Option<u64>,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get an asset by ID
-    Get {
-        /// Asset ID
-        asset_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create an asset
-    Create {
-        /// Asset name (required unless --example)
-        #[arg(long)]
-        name: Option<String>,
-        /// Description (required unless --example)
-        #[arg(long)]
-        description: Option<String>,
-        /// Asset type, PHYSICAL or VIRTUAL (required unless --example)
-        #[arg(long, value_enum, ignore_case = true)]
-        asset_type: Option<AssetType>,
-        /// Asset class types (space-separated or repeated; at least one
-        /// required unless --example)
-        #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
-        asset_class_types: Vec<AssetClassType>,
-        /// Owner personnel ID (required unless --example)
-        #[arg(long)]
-        owner_id: Option<u64>,
-        /// Free-form notes
-        #[arg(long)]
-        notes: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update an asset
-    Update {
-        /// Asset ID
-        asset_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long, value_enum, ignore_case = true)]
-        asset_type: Option<AssetType>,
-        #[arg(long)]
-        notes: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-    },
-    /// Delete an asset by ID
-    Remove {
-        /// Asset ID
-        asset_id: String,
-    },
-}
-
-// ---------------------------------------------------------------------------
 // Company
 // ---------------------------------------------------------------------------
 
@@ -1167,71 +774,6 @@ pub enum RegisterAction {
     Remove {
         /// Risk register ID
         register_id: String,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Users and Roles
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum UserAction {
-    /// List all users
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a user by ID
-    Get {
-        /// User ID
-        user_id: String,
-    },
-    /// List all roles
-    Roles {
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a role by ID
-    Role {
-        /// Role ID
-        role_id: String,
-    },
-    /// List users assigned to a role
-    RoleUsers {
-        /// Role ID
-        role_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Events
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum EventAction {
-    /// List all events
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Stop after this many items (pages stop as soon as it is reached)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "count")]
-        limit: Option<u64>,
-        #[command(flatten)]
-        list: ListArgs<CreatedAtSort>,
-    },
-    /// Get an event by ID
-    Get {
-        /// Event ID
-        event_id: String,
     },
 }
 

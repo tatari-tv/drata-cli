@@ -245,14 +245,15 @@ drata group list
 ### Policies
 
 ```
-drata policy list
-drata policy get <policy_id>
-drata policy create --example
+drata policy list --status ACTIVE --reviewer-status READY_FOR_REVIEW --expand owner customFields
+drata policy get <policy_id> --expand controls
+drata policy create --example        # the EXTERNAL (JSON) shape; feed it back with --data @file
 drata policy create --name "Security Policy" --owner-id 42 --source-type UPLOADED --description "..." --renewal-date 2027-01-01 --file ./policy.pdf
-drata policy update <policy_id> --name "Updated Policy"
+drata policy create --name "Security Policy" --owner-id 42 --source-type EXTERNAL --external-file-id 2055 --description "..." --renewal-date 2027-01-01
+drata policy update <policy_id> --name "Updated Policy" --renewal-schedule ONE_YEAR --clear-disclaimer
 drata policy actions <policy_id>
-drata policy versions <policy_id>
-drata policy version <policy_id> <version_id>
+drata policy versions <policy_id> --current true
+drata policy version <policy_id> <version_id> --expand downloadUrl
 drata policy version create <policy_id> --example
 drata policy version create <policy_id> --source-type UPLOADED --owner-id 42 --material-change false --renewal-date 2027-01-01 --file ./policy-v2.pdf
 drata policy version replace-file <policy_id> <version_id> --file ./policy-v2.pdf --language fr-FR
@@ -262,14 +263,25 @@ drata policy-language versions --policy-id 7 --expand policy
 drata policy-language get <id> --expand downloadPdfUrl
 ```
 
+`policy update` has no `--owner-id`: `ownerId` is not a field of the modify
+body, and the server ignored it. The owner changes through its own operation,
+`PUT /policies/{policyId}/owner`. Custom fields go in `--data` as `customFields`.
+
 ### Evidence Library
 
+The spec supersedes these with the Evidence Item operations (`drata evidence-item`
+below); each verb's help names its replacement. An artifact source (`--file`,
+`--file-key`, `--url`, `--ticket-url`, or `base64File` in `--data`) needs
+`--filed-at` and `--renewal-schedule-type` (and `--owner-id` on create), and
+`CUSTOM` needs `--renewal-date`.
+
 ```
-drata evidence list <workspace_id>
+drata evidence list <workspace_id> --status EXPIRED --expand controls
 drata evidence get <workspace_id> <evidence_id>
 drata evidence create <workspace_id> --example
 drata evidence create <workspace_id> --name "SOC 2 Report" --renewal-schedule-type ONE_YEAR --filed-at 2026-11-01 --owner-id 42 --file ./report.pdf
 drata evidence update <workspace_id> <evidence_id> --renewal-schedule-type SIX_MONTHS
+drata evidence update <workspace_id> <evidence_id> --file ./report.pdf --filed-at 2026-11-01 --renewal-schedule-type CUSTOM --renewal-date 2027-06-01
 drata evidence remove <workspace_id> <evidence_id>
 drata evidence get-version <workspace_id> <evidence_id> <version_id>
 ```
@@ -471,8 +483,9 @@ drata audit request dcf-suggestion run-action <workspace_id> <audit_id> <request
 ### Events
 
 ```
-drata event list
-drata event get <event_id>
+drata event list --created-at-start 2026-12-01T00:00:00Z --created-at-end 2026-12-02T00:00:00Z
+drata event list --type POLICY_DOWNLOADED --user-id 42 --expand user
+drata event get <event_id> --expand metadata
 drata event list --all       # stream all pages as NDJSON
 drata event list --limit 100 # stop after 100 events
 ```

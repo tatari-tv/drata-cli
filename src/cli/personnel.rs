@@ -31,6 +31,28 @@ pub enum ComplianceCheckStatus {
     NotAssessed,
 }
 
+/// A compliance status `personnel list` filters on (spec `ComplianceCheckStatusEnum`;
+/// `personnel search` takes the wider `ComplianceCheckStatusPublicV2Enum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PersonnelComplianceStatus {
+    Misconfigured,
+    Pass,
+    Fail,
+    Excluded,
+    NotAssessed,
+}
+
+/// Sub-collections a personnel read can expand (spec `PersonnelExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum PersonnelExpand {
+    CustomFields,
+    ComplianceChecks,
+    ReasonProvider,
+    User,
+}
+
 /// Spec `PersonnelSyncStatusPublicV2Enum`.
 #[derive(ValueEnum, Clone, Debug)]
 #[clap(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -172,25 +194,31 @@ pub enum PersonnelAction {
         /// Stream all pages as NDJSON instead of buffering
         #[arg(long, conflicts_with = "count")]
         all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
+        /// Only personnel with these employment statuses (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        employment_status: Vec<EmploymentStatus>,
+        /// Only personnel with these overall compliance statuses (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        compliance_status: Vec<PersonnelComplianceStatus>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<PersonnelExpand>,
         #[command(flatten)]
         list: ListArgs,
     },
-    /// Get a personnel record by ID
+    /// Get a personnel record by ID (or `email:<address>`)
     Get {
-        /// Personnel ID
+        /// Personnel ID, or `email:<address>`
         personnel_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<PersonnelExpand>,
     },
-    /// Update a personnel record
+    /// Update a personnel record (custom fields go in --data `customFields`)
     Update {
-        /// Personnel ID
+        /// Personnel ID, or `email:<address>`
         personnel_id: String,
-        /// Employment status
+        /// Employment status (OUT_OF_SCOPE requires --not-human-reason)
         #[arg(long, value_enum, ignore_case = true)]
         employment_status: Option<EmploymentStatus>,
         /// Start date (ISO 8601)
@@ -199,7 +227,8 @@ pub enum PersonnelAction {
         /// Separation date (ISO 8601)
         #[arg(long)]
         separated_at: Option<String>,
-        /// Reason if not a human (e.g. SERVICE_ACCOUNT)
+        /// Free text explaining why the person is OUT_OF_SCOPE (required with
+        /// --employment-status OUT_OF_SCOPE)
         #[arg(long)]
         not_human_reason: Option<String>,
         /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys

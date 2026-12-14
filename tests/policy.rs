@@ -202,3 +202,57 @@ async fn policy_actions_sends_no_query_string() {
     assert_eq!(req.url.path(), "/policies/7/actions");
     assert_eq!(req.url.query(), None, "the op takes no query params");
 }
+
+/// Appendix C (Phase 3): the live spec added `customFields` to the policy
+/// create and modify bodies and to `expand[]` on list and get. The body field
+/// rides `--data`, merged with the flags; `--expand customFields` is a value.
+#[tokio::test]
+async fn policy_custom_fields_ride_data_and_expand() {
+    let fields = r#"{"customFields": [{"name": "Business unit", "value": "Finance"}]}"#;
+    let req = sent(
+        &[
+            "policy",
+            "create",
+            "--name",
+            "n",
+            "--owner-id",
+            "1",
+            "--source-type",
+            "EXTERNAL",
+            "--external-file-id",
+            "5",
+            "--description",
+            "d",
+            "--renewal-date",
+            "2027-01-01",
+            "--data",
+            fields,
+        ],
+        Response::Object,
+    )
+    .await;
+    assert_eq!(body(&req)["customFields"][0]["value"], "Finance");
+    let req = sent(
+        &["policy", "update", "7", "--name", "n", "--data", fields],
+        Response::Object,
+    )
+    .await;
+    assert_eq!(
+        body(&req),
+        json!({"customFields": [{"name": "Business unit", "value": "Finance"}], "name": "n"})
+    );
+    for argv in [
+        vec!["policy", "list", "--expand", "customFields"],
+        vec!["policy", "get", "7", "--expand", "customFields"],
+    ] {
+        let req = sent(&argv, Response::Page).await;
+        assert!(
+            req.url
+                .query()
+                .unwrap_or_default()
+                .contains("expand%5B%5D=customFields"),
+            "{argv:?}: {:?}",
+            req.url.query()
+        );
+    }
+}

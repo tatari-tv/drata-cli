@@ -1,48 +1,64 @@
-//! `drata device ...` - devices (read-only curated surface).
+//! `drata device ...` - devices, their apps, and their compliance documents.
 //!
-//! The custom-connection create/delete ops require a `connectionId` and are
-//! left to `raw` (they have a different path prefix `/custom-connections/`).
+//! Reads: `/devices`, `/devices/{deviceId}`, `/personnel/{personnelId}/devices`,
+//! `/devices/{deviceId}/apps`. Write: `device upload`, a multipart (or JSON)
+//! POST to `/devices/{deviceId}/documents`. Custom-connection devices
+//! (`/custom-connections/{connectionId}/devices`) are a different resource.
 //! Confirmed camelCase response fields: `osVersion`, `serialNumber`, `macAddress`,
 //! `lastCheckedAt`, `sourceType`, `isDeviceCompliant`.
-//!
-//! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation,
-//! document upload (multipart POST).
 
-use crate::cli::{DeviceAction, DeviceDocumentType};
+use crate::cli::{DeviceAction, DeviceDocumentType, DeviceFilters, DeviceGetExpand};
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
-use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
+use crate::query::{QueryPath, wire_name};
 use crate::resources::list::{Output, print_list, print_list_as};
 use eyre::{Result, bail};
 use tracing::{debug, instrument};
+
+/// `base` with the shared device filters appended. Pure.
+pub fn filtered(base: String, filters: &DeviceFilters) -> QueryPath {
+    let mut q = QueryPath::new(base);
+    q.push_opt("externalId", filters.external_id.as_deref())
+        .push_opt("macAddress", filters.mac_address.as_deref())
+        .push_opt("serialNumber", filters.serial_number.as_deref())
+        .push_opt("sourceType", filters.source_type.as_ref().map(wire_name))
+        .push_each("expand[]", filters.expand.iter().map(wire_name));
+    q
+}
 
 pub async fn handle(action: &DeviceAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         DeviceAction::List {
             all,
-            expand,
+            personnel_id,
+            filters,
             list: list_args,
         } => {
-            debug!(all, expand_len = expand.len(), "device list");
-            let path = append_expand("/devices", expand);
-            print_list_as(client, config, &path, list_args, Output { all: *all, limit: None }).await
+            debug!(all, ?personnel_id, "device list");
+            let mut q = filtered("/devices".to_string(), filters);
+            q.push_opt("personnelId", *personnel_id);
+            print_list_as(
+                client,
+                config,
+                &q.finish(),
+                list_args,
+                Output { all: *all, limit: None },
+            )
+            .await
         }
         DeviceAction::Get { device_id, expand } => get(client, config, device_id, expand).await,
         DeviceAction::ForPersonnel {
             personnel_id,
-            expand,
+            filters,
             list,
         } => {
-            debug!(personnel_id, expand_len = expand.len(), "device for-personnel");
-            let path = append_expand(
-                &path::build("/personnel/{personnelId}/devices", &[&personnel_id])?,
-                expand,
-            );
-            print_list(client, config, &path, list).await
+            debug!(personnel_id, "device for-personnel");
+            let base = path::build("/personnel/{personnelId}/devices", &[&personnel_id])?;
+            print_list(client, config, &filtered(base, filters).finish(), list).await
         }
         DeviceAction::Apps { device_id, list } => {
             debug!(device_id, "device apps");
@@ -90,10 +106,11 @@ fn device_document_type_str(t: &DeviceDocumentType) -> &'static str {
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, device_id: &str, expand: &[String]) -> Result<()> {
+async fn get(client: &DrataClient, config: &Config, device_id: &str, expand: &[DeviceGetExpand]) -> Result<()> {
     debug!(device_id, expand_len = expand.len(), "device get");
-    let path = append_expand(&path::build("/devices/{deviceId}", &[&device_id])?, expand);
-    let resp = client.get(&path).await?;
+    let mut q = QueryPath::new(path::build("/devices/{deviceId}", &[&device_id])?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let resp = client.get(&q.finish()).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }

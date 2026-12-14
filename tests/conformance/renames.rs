@@ -43,6 +43,15 @@ pub const RENAMES: &[Rename] = &[
     every("ownerIds[]", "owner-id"),
     every("frameworkIds[]", "framework-id"),
     every("artifactTypes[]", "artifact-type"),
+    every("facets[]", "facet"),
+    every("groupIds[]", "group-id"),
+    every("groupIds", "group-id"),
+    every("idpConnectionIds[]", "idp-connection-id"),
+    every("hrisConnectionIds[]", "hris-connection-id"),
+    // Indexed object filters (`customFields[0][customFieldId]=...`) take one
+    // `<id|name>=<value>` (or `=<gte>..<lte>`) per flag value.
+    every("customFields", "custom-field"),
+    every("customRangeFields", "custom-range-field"),
     // Boolean filters drop the `is` prefix.
     every("isDraft", "draft"),
     every("isDone", "done"),
@@ -51,6 +60,23 @@ pub const RENAMES: &[Rename] = &[
     every("vendorAssessmentId", "assessment-id"),
     // `q` on `/groups` is a name substring.
     on("GET", "/groups", "q", "name"),
+    // The event list's date range: the `Date` suffix adds nothing to a flag.
+    on("GET", "/events", "createdAtStartDate", "created-at-start"),
+    on("GET", "/events", "createdAtEndDate", "created-at-end"),
+    // Linked controls take one singular flag repeated or space-separated.
+    on(
+        "POST",
+        "/workspaces/{workspaceId}/evidence-library",
+        "controlIds",
+        "control-id",
+    ),
+    on(
+        "PUT",
+        "/workspaces/{workspaceId}/evidence-library/{evidenceLibraryId}",
+        "controlIds",
+        "control-id",
+    ),
+    on("PUT", "/policies/{policyId}", "controlIds", "control-id"),
     // Evidence items filter on their computed status.
     on(
         "GET",

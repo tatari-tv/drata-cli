@@ -131,6 +131,36 @@ impl Multipart {
         self
     }
 
+    /// Append every key of a merged JSON body as text fields: a string as is,
+    /// a number or boolean as its JSON text, an array as one field per element
+    /// under the same name. A `null` or an object has no multipart form, so it
+    /// is an error naming the key rather than a silently dropped field.
+    pub fn add_body_fields(&mut self, body: &Value) -> Result<&mut Self> {
+        let Some(map) = body.as_object() else {
+            bail!("a multipart body needs a JSON object of fields");
+        };
+        for (key, value) in map {
+            let items: Vec<&Value> = match value {
+                Value::Array(items) => items.iter().collect(),
+                other => vec![other],
+            };
+            for item in items {
+                let text = match item {
+                    Value::String(s) => s.clone(),
+                    Value::Number(_) | Value::Bool(_) => item.to_string(),
+                    Value::Null => {
+                        bail!("`{key}` is null: a multipart upload cannot send null; drop --file to send JSON")
+                    }
+                    Value::Array(_) | Value::Object(_) => {
+                        bail!("`{key}` holds an object: a multipart upload cannot send it; drop --file to send JSON")
+                    }
+                };
+                self.fields.push((key.clone(), text));
+            }
+        }
+        Ok(self)
+    }
+
     /// True when the body carries no files and no fields.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.fields.is_empty()

@@ -344,6 +344,8 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "1",
             "--source-type",
             "EXTERNAL",
+            "--external-file-id",
+            "5",
             "--description",
             "d",
             "--renewal-date",
