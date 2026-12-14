@@ -360,3 +360,20 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 7 follow-up: id columns by what they hold, process-level exit code
+
+### Design decisions
+- Id columns are now protected by header name and every column that holds an id has such a header. I scanned each `render_table` call for extractors reading a `*Id` key under a non-`_ID` header and renamed those headers: `ACCOUNT` -> `ACCOUNT_ID` (SafeBase members), `CONNECTION` -> `CONNECTION_ID`, `TARGET` -> `TARGET_ID`, `ASSESSMENT` -> `ASSESSMENT_ID`, `WORKSPACE` -> `WORKSPACE_ID`, `REQUEST` -> `REQUEST_ID`. Rename chosen over per-table marking: no new parameter on about sixty renderers, and the header says what the column holds. No existing test pinned the old headers
+- `tests/safebase_binary.rs` runs the built binary (`CARGO_BIN_EXE_drata`) against wiremock: `safebase member list --email nobody@example.com`, 404 answered, asserts exit code 0 and stdout parsing to `{"data": []}`. Observed stdout is the pretty form `{` / `"data": []` / `}`
+- Bite checks: header back to `ACCOUNT` fails `the_member_account_id_column_is_never_truncated`; `get` instead of `try_get` fails the binary test
+
+### Deviations
+- The binary had no way to point at a mock server, so `DrataClient::new` (`src/client.rs`) reads `DRATA_TEST_BASE_URL` under `#[cfg(debug_assertions)]` only. A release build compiles it out, so no installed binary can be told to send a key elsewhere. This is a production-code seam added for the test
+
+### Tradeoffs
+- A debug-only env override vs a public `--base-url` flag/config key: the flag would let a release binary send a credential to any host; the debug gate keeps the release attack surface unchanged
+- Pretty JSON compared as parsed values vs raw string: the output format is a TTY/pipe decision, not part of this criterion
+
+### Open questions
+- Should the debug-only `DRATA_TEST_BASE_URL` seam be documented anywhere (README), or stay test-internal?

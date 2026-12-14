@@ -807,3 +807,12 @@ fn account_get_table_has_only_the_fields_the_endpoint_returns() {
     );
     assert!(out.contains("acme.com"), "{out}");
 }
+
+#[test]
+fn the_member_account_id_column_is_never_truncated() {
+    let account = "a".repeat(40);
+    let rows = json!({"data": [{"accountId": account, "firstName": "Ada", "lastName": "Lovelace",
+                                "email": "ada@example.com", "lastSeen": "2026-11-06T00:00:00Z"}]});
+    let out = render_as(&rows, 60, Table::SafebaseMembers).unwrap();
+    assert!(out.lines().nth(1).unwrap().starts_with(&account), "{out}");
+}

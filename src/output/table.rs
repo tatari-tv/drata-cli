@@ -330,7 +330,7 @@ fn render_questionnaires(rows: &[Value], width: usize) -> String {
 
 fn render_tickets(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "EXTERNAL_ID", "DONE", "CONNECTION", "CREATED", "UPDATED"],
+        &["ID", "EXTERNAL_ID", "DONE", "CONNECTION_ID", "CREATED", "UPDATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -376,7 +376,7 @@ fn render_item_results(rows: &[Value], width: usize) -> String {
 
 fn render_compliance_exclusions(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "TARGET", "CHECKS", "REASON", "START", "END"],
+        &["ID", "TARGET_ID", "CHECKS", "REASON", "START", "END"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -446,7 +446,7 @@ fn render_scoped_groups(rows: &[Value], width: usize) -> String {
 
 fn render_groups(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "NAME", "EXTERNAL_ID", "CONNECTION", "UPDATED"],
+        &["ID", "NAME", "EXTERNAL_ID", "CONNECTION_ID", "UPDATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -623,7 +623,7 @@ fn render_identities(rows: &[Value], width: usize) -> String {
             "USERNAME",
             "EMAIL",
             "USER_ID",
-            "CONNECTION",
+            "CONNECTION_ID",
             "SERVICE_ACCOUNT",
         ],
         rows,
@@ -679,7 +679,7 @@ fn render_retests(rows: &[Value], width: usize) -> String {
 
 fn render_findings(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "TEXT", "SOURCE", "ASSESSMENT", "CREATED"],
+        &["ID", "TEXT", "SOURCE", "ASSESSMENT_ID", "CREATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -789,7 +789,7 @@ fn render_risk_levels(rows: &[Value], width: usize) -> String {
 
 fn render_criteria_creations(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "WORKSPACE", "STATUS", "CREATED"],
+        &["ID", "WORKSPACE_ID", "STATUS", "CREATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -1069,7 +1069,7 @@ fn render_monitors(rows: &[Value], width: usize) -> String {
 
 fn render_dcf_suggestions(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "REQUEST", "DCF", "CONTROL", "CONFIDENCE", "STATUS"],
+        &["ID", "REQUEST_ID", "DCF", "CONTROL", "CONFIDENCE", "STATUS"],
         rows,
         &[
             |r| scalar_field(r, "id"),

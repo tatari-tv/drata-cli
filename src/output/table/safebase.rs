@@ -37,7 +37,7 @@ pub(super) fn render_account(rows: &[Value], width: usize) -> String {
 
 pub(super) fn render_members(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ACCOUNT", "NAME", "EMAIL", "LAST SEEN"],
+        &["ACCOUNT_ID", "NAME", "EMAIL", "LAST SEEN"],
         rows,
         &[
             |r| scalar_field(r, "accountId"),

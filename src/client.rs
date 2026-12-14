@@ -266,7 +266,11 @@ impl DrataClient {
     #[instrument(skip(api_key))]
     pub fn new(backend: Backend, api_key: String, region: Option<&str>, allow_writes: bool) -> Result<Self> {
         debug!(%backend, ?region, allow_writes, "building DrataClient");
-        let base_url = backend.base_url(region)?;
+        let base_url = backend.base_url(region)?.to_string();
+        // Debug builds only: lets a test run the built binary against a mock
+        // server. A release binary has no way to redirect the credential.
+        #[cfg(debug_assertions)]
+        let base_url = std::env::var("DRATA_TEST_BASE_URL").unwrap_or(base_url);
         let auth = backend.auth_header(&api_key)?;
         let http = Client::builder()
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -277,7 +281,7 @@ impl DrataClient {
         Ok(Self {
             http,
             backend,
-            base_url: base_url.to_string(),
+            base_url,
             auth,
             allow_writes,
             page_interval: MIN_PAGE_INTERVAL,
