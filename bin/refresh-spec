@@ -16,8 +16,10 @@ from what the embedded spec would generate. `--index-only` regenerates the
 index from the embedded spec without touching the network, for offline use
 and for proving the generator is byte-stable.
 
-A missing key anywhere on the extraction path exits 1 naming the key and
-leaves the embedded spec untouched. Stdlib only, so it runs anywhere python3
+`--check` and `--index-only` conflict (exit 2). The extracted spec must carry
+`openapi`, `info.version`, `servers[].url` and `paths`; a missing key anywhere
+exits 1 naming it and leaves both the embedded spec and the index untouched.
+Both files are rendered before either is written. Stdlib only, so it runs anywhere python3
 does. Deliberately not part of `otto ci`: CI must not depend on Drata's docs
 site being up.
 """
@@ -63,9 +65,26 @@ def extract_spec(page_data):
     except json.JSONDecodeError as err:
         raise ExtractError(f"page-data: `{'.'.join(PAGE_DATA_PATH)}` is not valid JSON: {err}") from err
     spec = dig(store, STORE_PATH, "redocStore")
-    if not isinstance(spec, dict) or "paths" not in spec:
-        raise ExtractError("redocStore: missing key `definition.data.paths`")
+    validate_spec(spec)
     return spec
+
+
+def validate_spec(spec):
+    """Every key the spec file and the index need, checked before either is written."""
+    label = "redocStore"
+    prefix = ".".join(STORE_PATH)
+    if not isinstance(spec, dict):
+        raise ExtractError(f"{label}: `{prefix}` is not an object")
+    for key, kind in (("openapi", str), ("info", dict), ("servers", list), ("paths", dict)):
+        if key not in spec:
+            raise ExtractError(f"{label}: missing key `{prefix}.{key}`")
+        if not isinstance(spec[key], kind):
+            raise ExtractError(f"{label}: `{prefix}.{key}` is not a {kind.__name__}")
+    if "version" not in spec["info"]:
+        raise ExtractError(f"{label}: missing key `{prefix}.info.version`")
+    for i, server in enumerate(spec["servers"]):
+        if not isinstance(server, dict) or "url" not in server:
+            raise ExtractError(f"{label}: missing key `{prefix}.servers[{i}].url`")
 
 
 def fetch_page_data(url):
@@ -130,8 +149,9 @@ def diff_report(embedded, live):
 
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument("--check", action="store_true", help="compare only; exit 1 when the live spec differs")
-    parser.add_argument("--index-only", action="store_true", help="offline: regenerate the endpoint index from the embedded spec")
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="compare only; exit 1 when the live spec differs; never writes")
+    mode.add_argument("--index-only", action="store_true", help="offline: regenerate the endpoint index from the embedded spec")
     parser.add_argument("--index", type=Path, default=DEFAULT_INDEX, help="endpoint index path")
     parser.add_argument("--url", default=PAGE_DATA_URL, help="page-data URL to fetch")
     parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC, help="embedded spec path")
@@ -167,9 +187,12 @@ def main(argv):
 
     for line in diff_report(embedded, live):
         print(line)
-    args.spec.write_text(render(live), encoding="utf-8")
+    # Both files are rendered before either is written, so a spec the index
+    # cannot be generated from never replaces the embedded one.
+    spec_text, index_text = render(live), render_index(live)
+    args.spec.write_text(spec_text, encoding="utf-8")
     print(f"refresh-spec: wrote {args.spec}")
-    args.index.write_text(render_index(live), encoding="utf-8")
+    args.index.write_text(index_text, encoding="utf-8")
     print(f"refresh-spec: wrote {args.index}")
     return 0
 

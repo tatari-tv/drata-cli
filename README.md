@@ -945,8 +945,11 @@ A refresh also rewrites `docs/drata/endpoint-index.md` from the new spec.
 differs from what the embedded spec generates. `--index-only` never touches
 the network.
 
-`--check` never writes. A page-data shape it cannot read exits 1 naming the
-missing key and leaves the committed spec untouched. Neither form runs in
+`--check` never writes, and `--check --index-only` is a usage error (exit 2).
+The fetched spec must carry `openapi`, `info.version`, `servers[].url` and
+`paths`; a page-data shape missing any of them exits 1 naming the key, and both
+the committed spec and the index stay untouched (both are rendered before
+either is written). Neither form runs in
 `otto ci`, so CI never depends on Drata's docs site. A refresh that adds an
 operation leaves `raw_only_is_empty` red until the operation's command and
 command-table row land.
