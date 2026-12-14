@@ -353,6 +353,30 @@ fn grown_workflow_response_prints_whole() {
     assert!(render(&body, DEFAULT_WIDTH).is_none());
 }
 
+#[test]
+fn grown_vendor_mapping_responses_print_whole() {
+    // The live spec grew both vendor-mapping responses (Appendix C, Phase
+    // 16). Fed every key of the spec's response, no sniff claims either, so
+    // `connection vendor-mapping get | set` print it whole as JSON.
+    let path = "/connections/{connectionId}/vendor-mapping";
+    for method in ["get", "put"] {
+        let body = spec_response_object(method, path, "200", true);
+        for key in [
+            "aiMappingSuggested",
+            "clientType",
+            "connectionId",
+            "credentialType",
+            "dryRun",
+            "vendorMapping",
+            "vendorTypes",
+        ] {
+            assert!(body.get(key).is_some(), "{method}: `{key}` missing from {body}");
+        }
+        assert!(pick_renderer(&body).is_none(), "{method}: a renderer claimed {body}");
+        assert!(render(&body, DEFAULT_WIDTH).is_none());
+    }
+}
+
 const MONITOR: &str = "/workspaces/{workspaceId}/monitoring-tests/{testId}";
 
 #[test]

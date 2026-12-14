@@ -225,3 +225,25 @@ fn reset_rows_fail_unless_success_is_true() {
     assert!(success_failed(&json!({"controlId": 1, "success": false})));
     assert!(success_failed(&json!({"controlId": 1})));
 }
+
+#[test]
+fn hris_rows_fail_unless_status_code_is_2xx() {
+    assert!(!status_code_not_2xx(&json!({"statusCode": 201, "data": {}})));
+    assert!(!status_code_not_2xx(&json!({"statusCode": 200, "data": null})));
+    assert!(status_code_not_2xx(
+        &json!({"statusCode": 400, "data": null, "error": {}})
+    ));
+    assert!(status_code_not_2xx(&json!({"statusCode": 302, "data": null})));
+    assert!(status_code_not_2xx(&json!({"data": {}})));
+}
+
+#[test]
+fn hris_rule_reads_a_top_level_array() {
+    let value = json!([{"statusCode": 201, "data": {}}, {"statusCode": 400, "data": null, "error": {}}]);
+    assert_eq!(
+        check(&value, &HRIS, None).unwrap_err().to_string(),
+        "1 of 2 items failed"
+    );
+    assert!(check(&json!([{"statusCode": 200, "data": null}]), &HRIS, None).is_ok());
+    assert!(check(&json!({"data": []}), &HRIS, None).is_err());
+}

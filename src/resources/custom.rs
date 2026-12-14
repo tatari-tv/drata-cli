@@ -5,7 +5,7 @@
 //! | `custom-field list` | GET | `/custom-field-definitions` |
 //! | `custom-field get` | GET | `/custom-field-definitions/{customFieldId}` (id or `name:<name>`) |
 //! | `custom-field create` | POST | `/custom-field-definitions` |
-//! | `custom-connection resource-attribute` | GET | `/workspaces/{w}/custom-connections/{c}/resources/{r}/attributes` |
+//! | `custom-connection ...` | | `connection.rs` |
 
 pub mod connection;
 pub mod field;
@@ -85,18 +85,12 @@ pub async fn handle_field(
     Ok(())
 }
 
-#[instrument(skip_all)]
-pub async fn handle_connection(action: &CustomConnectionAction, client: &DrataClient, config: &Config) -> Result<()> {
-    match action {
-        CustomConnectionAction::ResourceAttribute {
-            workspace_id,
-            connection_id,
-            resource_id,
-        } => {
-            let path = connection::attributes_path(workspace_id, connection_id, resource_id)?;
-            debug!(path, "custom-connection resource-attribute");
-            print_value(&client.get(&path).await?, &config.output_format);
-            Ok(())
-        }
-    }
+/// `drata custom-connection ...`: every verb is in `connection.rs`.
+pub async fn handle_connection(
+    action: &CustomConnectionAction,
+    client: &DrataClient,
+    config: &Config,
+    confirm: &ConfirmFn,
+) -> Result<()> {
+    connection::handle(action, client, config, confirm).await
 }

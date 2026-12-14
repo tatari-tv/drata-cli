@@ -256,7 +256,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: ConnectionAction,
     },
-    /// Inspect Custom Connections
+    /// Manage Custom Connections, their HRIS identities and devices
     CustomConnection {
         #[command(subcommand)]
         action: CustomConnectionAction,

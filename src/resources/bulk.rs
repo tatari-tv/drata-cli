@@ -95,6 +95,13 @@ pub const EACH: Rule = Rule {
     failed: error_failed,
 };
 
+/// HRIS identity upsert: the body is the array of rows, each with a per-item
+/// `statusCode`.
+pub const HRIS: Rule = Rule {
+    rows: Rows::TopLevelArray,
+    failed: status_code_not_2xx,
+};
+
 /// Control requirement-mapping reset: rows under `results`, each with a
 /// `success` flag.
 pub const RESET: Rule = Rule {
@@ -141,6 +148,15 @@ pub fn status_code_failed(row: &Value) -> bool {
     row.get("statusCode")
         .and_then(Value::as_u64)
         .is_none_or(|code| code >= 400)
+}
+
+/// A row whose per-item `statusCode` is not 2xx failed; one without a numeric
+/// `statusCode` failed too, since the spec requires the key. A 200 with `data:
+/// null` (nothing changed) is a success. Pure.
+pub fn status_code_not_2xx(row: &Value) -> bool {
+    row.get("statusCode")
+        .and_then(Value::as_u64)
+        .is_none_or(|code| !(200..300).contains(&code))
 }
 
 /// The rows of a per-item response, in the rule's shape. Anything else is a

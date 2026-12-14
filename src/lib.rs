@@ -74,6 +74,7 @@ pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
         Commands::Monitor { action } => resources::monitor::example_if_requested(action),
         Commands::ComplianceCheckExclusion { action } => resources::compliance::example_if_requested(action),
         Commands::CustomField { action } => resources::custom::example_if_requested(action),
+        Commands::CustomConnection { action } => resources::custom::connection::example_if_requested(action),
         Commands::InfrastructureIdentity { action } => resources::identity::example_if_requested_infrastructure(action),
         Commands::VersionControlIdentity { action } => {
             resources::identity::example_if_requested_version_control(action)
@@ -291,7 +292,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             resources::connection::handle(action, client, config, confirm).await?;
         }
         Commands::CustomConnection { action } => {
-            resources::custom::handle_connection(action, client, config).await?;
+            resources::custom::handle_connection(action, client, config, confirm).await?;
         }
         Commands::Policy { action } => {
             resources::policy::handle(action, client, config, confirm).await?;

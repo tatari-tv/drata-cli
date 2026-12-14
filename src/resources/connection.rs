@@ -17,6 +17,12 @@
 //! documented "Never returned in any response". The one sensitive-looking field
 //! a read returns is the AWS `externalId`, which the operator needs to write the
 //! role's trust policy.
+//!
+//! `connection vendor-mapping get | set` (`mapping.rs`) reads and writes the
+//! vendor mapping of a procurement connection (Ironclad, Tropic):
+//! `GET | PUT /connections/{connectionId}/vendor-mapping`.
+
+pub mod mapping;
 
 use crate::cli::{
     ConnectionAction, ConnectionBodyArgs, ConnectionExpand, ConnectionGetArgs, ConnectionListArgs, ConnectionVerb,
@@ -157,17 +163,23 @@ fn example(method: &str, template: &str) -> Result<String> {
         .ok_or_else(|| eyre::eyre!("operation `{method} {template}` has no JSON request body"))
 }
 
-fn provider_verb(action: &ConnectionAction) -> (Provider, &ConnectionVerb) {
+/// The provider and verb of a Standard Connection action; `None` for
+/// `vendor-mapping`, which is not a provider.
+fn provider_verb(action: &ConnectionAction) -> Option<(Provider, &ConnectionVerb)> {
     match action {
-        ConnectionAction::Aws { verb } => (Provider::Aws, verb),
-        ConnectionAction::Azure { verb } => (Provider::Azure, verb),
-        ConnectionAction::Gcp { verb } => (Provider::Gcp, verb),
-        ConnectionAction::Gitlab { verb } => (Provider::Gitlab, verb),
+        ConnectionAction::Aws { verb } => Some((Provider::Aws, verb)),
+        ConnectionAction::Azure { verb } => Some((Provider::Azure, verb)),
+        ConnectionAction::Gcp { verb } => Some((Provider::Gcp, verb)),
+        ConnectionAction::Gitlab { verb } => Some((Provider::Gitlab, verb)),
+        ConnectionAction::VendorMapping { .. } => None,
     }
 }
 
 pub fn example_if_requested(action: &ConnectionAction) -> Option<Result<String>> {
-    let (provider, verb) = provider_verb(action);
+    if let ConnectionAction::VendorMapping { action } = action {
+        return mapping::example_if_requested(action);
+    }
+    let (provider, verb) = provider_verb(action)?;
     match verb {
         ConnectionVerb::Create(ConnectionBodyArgs { example: true, .. }) => {
             Some(example("POST", provider.collection()))
@@ -187,7 +199,12 @@ pub async fn handle(
     config: &Config,
     confirm: &ConfirmFn,
 ) -> Result<()> {
-    let (provider, verb) = provider_verb(action);
+    if let ConnectionAction::VendorMapping { action } = action {
+        return mapping::handle(action, client, config, confirm).await;
+    }
+    let Some((provider, verb)) = provider_verb(action) else {
+        bail!("internal: `connection` action with no provider");
+    };
     match verb {
         ConnectionVerb::List(ConnectionListArgs { expand, list }) => {
             let path = list_path(provider, expand);

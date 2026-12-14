@@ -255,4 +255,22 @@ pub const RENAMES: &[Rename] = &[
         "vendorTypeIds",
         "vendor-type-id",
     ),
+    // Custom connection id lists and provider types take one singular flag,
+    // repeated or space-separated.
+    on("POST", "/custom-connections", "providerTypes", "provider-type"),
+    on("POST", "/custom-connections", "workspaceIds", "workspace-id"),
+    // `--dry-run` on a write would read as "send nothing"; the body field is a
+    // mode the write sets.
+    on(
+        "PUT",
+        "/connections/{connectionId}/vendor-mapping",
+        "dryRun",
+        "dry-run-mode",
+    ),
+    on(
+        "PUT",
+        "/connections/{connectionId}/vendor-mapping",
+        "vendorTypes",
+        "vendor-type",
+    ),
 ];

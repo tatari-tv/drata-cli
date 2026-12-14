@@ -4,6 +4,9 @@
 use super::SortArgs;
 use clap::{Subcommand, ValueEnum};
 
+mod connection;
+pub use connection::*;
+
 /// The resource a custom field is placed on (spec `CustomFieldsEntityTypeEnum`).
 #[derive(ValueEnum, Clone, Debug)]
 #[clap(rename_all = "SCREAMING_SNAKE_CASE")]
@@ -84,18 +87,5 @@ pub enum CustomFieldAction {
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum CustomConnectionAction {
-    /// The fields of a Custom Connection resource that custom monitoring test logic can evaluate
-    ResourceAttribute {
-        /// Workspace ID
-        workspace_id: String,
-        /// Custom Connection ID, or `name:<clientAlias>`
-        connection_id: String,
-        /// Custom Resource ID, or `name:<resource name>`
-        resource_id: String,
     },
 }

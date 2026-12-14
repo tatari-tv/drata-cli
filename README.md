@@ -397,9 +397,41 @@ drata connection aws update <connection_id> --data @aws-connection.json
 drata connection aws remove <connection_id>
 ```
 
-### Custom Connections
+`connection vendor-mapping` reads and sets the vendor mapping of a procurement
+connection (Ironclad, Tropic). The JSONata `vendorMapping` object goes through `--data`;
+`--dry-run-mode false` makes Drata create and update vendors from the procurement records.
 
 ```
+drata connection vendor-mapping get <connection_id>
+drata connection vendor-mapping set <connection_id> --dry-run-mode true --vendor-type vendor supplier
+drata connection vendor-mapping set <connection_id> --data @mapping.json
+```
+
+### Custom Connections
+
+`hris-identity upsert` takes one record from its flags, or the whole array (1 to 1000
+records) from `--data`, never both. Each record's result row carries its own
+`statusCode`: every row prints, and the command exits 1 if any row is not 2xx.
+`<user_identity_id>` is Drata's numeric id or `identity-id:<your id>`. `device list`
+reads `/connections/<id>/devices`; `device upsert | remove` write the custom connection's
+devices.
+
+```
+drata custom-connection list [--name <name>] [--workspace-id <id>] [--expand workspaces]
+drata custom-connection get <connection_id>
+drata custom-connection create --name HR --provider-type HRIS
+drata custom-connection create --example
+drata custom-connection update <connection_id> --description "HR feed"
+drata custom-connection remove <connection_id>
+drata custom-connection hris-identity list <connection_id>
+drata custom-connection hris-identity get <connection_id> identity-id:emp-001
+drata custom-connection hris-identity upsert <connection_id> --identity-id emp-001 --email jane@acme.com
+drata custom-connection hris-identity upsert <connection_id> --data @identities.json
+drata custom-connection hris-identity remove <connection_id> <user_identity_id>
+drata custom-connection device list <connection_id> [--serial-number <sn>]
+drata custom-connection device upsert <connection_id> --personnel-id email:jane@acme.com \
+  --platform-name MACOS --platform-version 15.1 --serial-number <sn>
+drata custom-connection device remove <connection_id> <device_id>
 drata custom-connection resource-attribute <workspace_id> <connection_id> <resource_id>
 drata custom-field list
 drata custom-field get <custom_field_id>
@@ -798,17 +830,14 @@ drata safebase document upload <file> --name <n> [--type <t>] [--replace <docume
 
 The following tags are intentionally left as raw-only (reachable via `drata raw`):
 
-- **Procurement Connection Mappings** - narrow vendor-procurement integration
 - **Custom Data Records** - complex session-based upload workflow
 - **Tasks** - workspace-scoped task management; sufficient via raw for scripting
-- **HRIS User Identities** - connections-based, specialized use case
 - **Control Notes / Owners** - sub-resource management, raw covers these
 - **Risk Documents / Notes / Library** - sub-resource management, raw covers these
 - **Device Documents** - document sub-resources, raw covers get/list/delete
 - **Background Checks** - single POST endpoint
 - **Vendor Types** - vendor sub-resources via raw
 - **User Documents / Assigned Policies** - user sub-resources via raw
-- **Custom Connections** - connection management via raw; only `custom-connection resource-attribute` is curated
 - **Framework requirement create/update** - plus legacy requirement endpoints
 
 Every operation is reachable (curated + raw); coverage is verified by the CI

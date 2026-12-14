@@ -113,10 +113,13 @@ mod audit;
 #[path = "risk.rs"]
 mod risk;
 
+#[path = "custom.rs"]
+mod custom;
+
 /// Every row: the vendor rows (`tests/commands/vendor.rs`), the task and
 /// framework-requirement rows (`tests/commands/task.rs`), the ticket rows
 /// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`), the
-/// audit rows (`tests/commands/audit.rs`), the Phase 14 risk rows (`tests/commands/risk.rs`) and the rest. Split across files only to stay under the 1500-line limit.
+/// audit rows (`tests/commands/audit.rs`), the Phase 14 risk rows (`tests/commands/risk.rs`), the Phase 16 custom-connection and vendor-mapping rows (`tests/commands/custom.rs`) and the rest. Split across files only to stay under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
     vendor::VENDOR_ROWS
         .iter()
@@ -125,11 +128,13 @@ pub fn rows() -> impl Iterator<Item = &'static Row> {
         .chain(user::USER_ROWS)
         .chain(audit::AUDIT_ROWS)
         .chain(risk::RISK_ROWS)
+        .chain(custom::CUSTOM_ROWS)
         .chain(NON_VENDOR_ROWS)
 }
 
 /// Every row not under `vendor`, `vendor-*`, `vendor security-review`, `task`,
-/// `framework requirement`, `ticketing-connection`, `user` or `audit`.
+/// `framework requirement`, `ticketing-connection`, `user`, `audit`, the
+/// Phase 14 risk ops or the Phase 16 custom-connection and vendor-mapping ops.
 const NON_VENDOR_ROWS: &[Row] = &[
     // device documents
     row(
