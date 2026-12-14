@@ -9,6 +9,9 @@ use serde_json::json;
 use wiremock::matchers::{any, body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
+#[path = "support/raw.rs"]
+mod raw;
+
 async fn ro_client(server: &MockServer) -> DrataClient {
     DrataClient::new(Backend::Drata, "test-key".to_string(), Some("us"), false)
         .expect("client builds")
@@ -552,4 +555,71 @@ fn require_writes_passes_a_get_and_a_write_enabled_key() {
     assert_eq!((guard.method.as_str(), guard.path.as_str()), ("POST", "/vendors"));
     let rw = DrataClient::new(Backend::Drata, "k".to_string(), Some("us"), true).unwrap();
     assert!(rw.require_writes("DELETE", "/vendors/1").is_ok());
+}
+
+/// Run the built binary against `base` through the debug-only
+/// `DRATA_TEST_BASE_URL`, a key from the environment and an empty config home.
+async fn run_binary(base: String, argv: &[&str]) -> std::process::Output {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    tokio::task::spawn_blocking({
+        let dir = scratch.path().to_path_buf();
+        move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_drata"))
+                .args(&argv)
+                .env("DRATA_TEST_BASE_URL", base)
+                .env("DRATA_API_KEY", "drata-test-key")
+                .env_remove("DRATA_PROFILE")
+                .env("XDG_CONFIG_HOME", &dir)
+                .env("XDG_DATA_HOME", &dir)
+                .output()
+                .expect("run drata")
+        }
+    })
+    .await
+    .expect("join")
+}
+
+/// Audit round 3, must-fix 1: a 200 whose body is cut short (Content-Length
+/// 500, 8 bytes sent) is a failed read, never `null` and success.
+#[tokio::test(flavor = "multi_thread")]
+async fn truncated_2xx_body_exits_non_zero() {
+    let base = raw::start(std::sync::Arc::new(|_: &str, _: &str| {
+        raw::truncated(500, "{\"id\": 1")
+    }))
+    .await;
+    for argv in [
+        &["raw", "GET", "/company", "--output", "json"][..],
+        &["company", "get", "--output", "json"][..],
+    ] {
+        let out = run_binary(base.clone(), argv).await;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{argv:?} stdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(!stdout.contains("null"), "{argv:?} printed {stdout}");
+        assert!(stderr.contains("Failed to read the response body"), "{argv:?} {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn truncated_2xx_body_is_an_error_in_the_client() {
+    let base = raw::start(std::sync::Arc::new(|_: &str, _: &str| {
+        raw::truncated(500, "{\"id\": 1")
+    }))
+    .await;
+    let client = DrataClient::new(Backend::Drata, "test-key".to_string(), Some("us"), false)
+        .expect("client builds")
+        .with_base_url(base);
+    let err = client
+        .get("/company")
+        .await
+        .expect_err("a cut-short body is not success");
+    assert!(
+        format!("{err:#}").contains("Failed to read the response body"),
+        "{err:#}"
+    );
 }

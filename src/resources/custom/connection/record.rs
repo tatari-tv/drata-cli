@@ -11,7 +11,8 @@
 //! `upsert` (and `session upsert`, which shares `build_upsert`) answers 200
 //! with a bulk array of rows, or one object for a single record. Every row
 //! prints, and the command fails when any row failed or its outcome is unknown
-//! (`bulk::CUSTOM_DATA`).
+//! (`bulk::CUSTOM_DATA`), or when the response holds fewer rows than records
+//! sent (`bulk::check_accounted`).
 
 use super::send;
 use crate::UsageError;
@@ -111,7 +112,8 @@ pub fn build_update(data: &str) -> Result<Value> {
 
 /// `require_writes`, then one confirm for the batch naming the path and the
 /// record count, then the POST through `bulk::CUSTOM_DATA`: every row prints,
-/// and any failed or unknown row fails the command.
+/// and any failed or unknown row, or fewer rows than records sent, fails the
+/// command.
 pub(super) async fn upsert(
     client: &DrataClient,
     config: &Config,
@@ -125,7 +127,7 @@ pub(super) async fn upsert(
     if !confirm("POST", &format!("{path} ({records} records)"))? {
         bail!("aborted");
     }
-    bulk::post(client, config, path, body, bulk::CUSTOM_DATA).await
+    bulk::post_upsert(client, config, path, body, bulk::CUSTOM_DATA, records).await
 }
 
 /// The `--example` skeleton of `method template`'s JSON request body.

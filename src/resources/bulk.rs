@@ -13,7 +13,9 @@
 //! a row under `data` (rule `EACH`).
 //!
 //! The rule (plan Overview): print every row, then exit 1 if any row reports a
-//! failure status. Some bulk ops answer a non-2xx (409, 422, 500) when no item
+//! failure status. The three upserts (HRIS identity, custom data record,
+//! session) also exit 1 when the response accounts for fewer rows than the
+//! records sent (`check_accounted`). Some bulk ops answer a non-2xx (409, 422, 500) when no item
 //! succeeded, still with every row; those rows print too, and the command fails
 //! naming the HTTP status.
 
@@ -212,6 +214,30 @@ pub fn check(value: &Value, rule: &Rule, http_status: Option<u16>) -> Result<()>
     }
 }
 
+/// `check`, plus the count rule for ops whose rows answer the items sent
+/// (the upserts): a response that accounts for fewer rows than the `sent`
+/// items (`[]` included) fails naming both counts, even when every returned
+/// row succeeded. The missing items have no outcome, and a script must never
+/// run `session run-action --action complete` (which deletes every record not
+/// in the session) after an upsert it cannot account for. Pure.
+pub fn check_accounted(value: &Value, rule: &Rule, http_status: Option<u16>, sent: usize) -> Result<()> {
+    let rows = rows(value, rule)?;
+    let returned = rows.len();
+    if returned < sent {
+        let status = http_status.map(|s| format!("HTTP {s}: ")).unwrap_or_default();
+        let failures = rows.iter().filter(|r| (rule.failed)(r)).count();
+        let failed = match failures {
+            0 => String::new(),
+            n => format!("; {n} of {returned} items failed"),
+        };
+        bail!(
+            "{status}sent {sent} items, the response accounts for {returned}: {} items have no outcome{failed}",
+            sent - returned
+        );
+    }
+    check(value, rule, http_status)
+}
+
 /// The per-item body of a non-2xx answer, when it carries one. Under
 /// `ArrayOrSingleObject` only an array counts: a single object on a non-2xx is
 /// the server's error body, which `format_api_error` reports.
@@ -226,9 +252,33 @@ fn rows_of_error(err: &eyre::Report, rule: &Rule) -> Option<(u16, Value)> {
 }
 
 /// POST a bulk body, print every result row, then fail if any row failed.
-#[instrument(skip(client, config, body))]
 pub async fn post(client: &DrataClient, config: &Config, path: &str, body: Value, rule: Rule) -> Result<()> {
-    debug!(path, "bulk post");
+    post_inner(client, config, path, body, rule, None).await
+}
+
+/// `post` for an upsert of `sent` items: also fails when the response
+/// accounts for fewer rows than were sent (`check_accounted`).
+pub async fn post_upsert(
+    client: &DrataClient,
+    config: &Config,
+    path: &str,
+    body: Value,
+    rule: Rule,
+    sent: usize,
+) -> Result<()> {
+    post_inner(client, config, path, body, rule, Some(sent)).await
+}
+
+#[instrument(skip(client, config, body))]
+async fn post_inner(
+    client: &DrataClient,
+    config: &Config,
+    path: &str,
+    body: Value,
+    rule: Rule,
+    sent: Option<usize>,
+) -> Result<()> {
+    debug!(path, ?sent, "bulk post");
     let (value, http_status) = match client.post(path, body).await {
         Ok(value) => (value, None),
         Err(err) => match rows_of_error(&err, &rule) {
@@ -237,7 +287,10 @@ pub async fn post(client: &DrataClient, config: &Config, path: &str, body: Value
         },
     };
     print_value(&value, &config.output_format);
-    let result = check(&value, &rule, http_status);
+    let result = match sent {
+        Some(sent) => check_accounted(&value, &rule, http_status, sent),
+        None => check(&value, &rule, http_status),
+    };
     debug!(path, ok = result.is_ok(), "bulk post complete");
     result
 }

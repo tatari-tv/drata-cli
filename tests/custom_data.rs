@@ -184,7 +184,11 @@ async fn upsert_sends_data_whole_with_one_confirm_naming_the_count() {
         Mock::given(method("POST"))
             .and(path(at))
             .and(body_json(serde_json::from_str::<Value>(THREE_RECORDS).unwrap()))
-            .respond_with(ResponseTemplate::new(200).set_body_json(json!([{"id": "e1", "statusCode": 200}])))
+            .respond_with(ResponseTemplate::new(200).set_body_json(json!([
+                {"id": "e1", "statusCode": 200},
+                {"id": "e2", "statusCode": 200},
+                {"id": "e3", "statusCode": 201}
+            ])))
             .expect(1)
             .mount(&server)
             .await;
@@ -207,6 +211,24 @@ async fn upsert_sends_data_whole_with_one_confirm_naming_the_count() {
             1,
             "{label}: the refused run sent nothing"
         );
+    }
+}
+
+/// Audit round 3, must-fix 3: the inverse of what
+/// `upsert_sends_data_whole_with_one_confirm_naming_the_count` used to pin.
+/// Three records sent and one row (or none) back is not success: two records
+/// have no outcome, so the command exits 1 naming both counts, after printing
+/// what came back.
+#[tokio::test]
+async fn upsert_answered_with_fewer_rows_than_sent_exits_1_naming_both_counts() {
+    for (answer, returned) in [(json!([{"id": "e1", "statusCode": 200}]), 1), (json!([]), 0)] {
+        for (label, at, argv) in upserts() {
+            let (_server, out) = upsert_answering(at, &argv, THREE_RECORDS, 200, answer.clone()).await;
+            assert_eq!(out.status.code(), Some(1), "{label} {answer}: stderr: {}", stderr(&out));
+            assert_eq!(stdout_json(&out), answer, "{label}: the rows still print");
+            let want = format!("sent 3 items, the response accounts for {returned}");
+            assert!(stderr(&out).contains(&want), "{label}: {}", stderr(&out));
+        }
     }
 }
 

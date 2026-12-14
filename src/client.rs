@@ -61,6 +61,19 @@ pub struct EnvelopeError {
     pub formatted: String,
 }
 
+/// A 2xx whose body was read whole but is not JSON. Typed so a caller can
+/// tell "the server answered, unreadably" from "the server said no": the
+/// SafeBase upload treats it as an open outcome and looks the document up.
+#[derive(Debug, Error)]
+#[error("Failed to parse response JSON from {method} {url} ({status})")]
+pub struct UnparsableBodyError {
+    pub status: StatusCode,
+    pub method: String,
+    pub url: String,
+    #[source]
+    pub source: serde_json::Error,
+}
+
 /// Raised when a non-GET request is attempted on a client whose resolved
 /// credential is not write-enabled. Fails closed: writes are off by default.
 /// Names the backend whose credential blocked the write.
@@ -353,9 +366,10 @@ impl DrataClient {
 
     /// Turn a non-429 response into the call's result. A non-2xx is an
     /// `ApiError` formatted by `format_api_error` (content type included, so a
-    /// non-JSON page prints one line). A 2xx with an empty body is `Null`,
-    /// whatever the status (204, or a 200/201 with nothing in it); any other
-    /// 2xx body must parse as JSON.
+    /// non-JSON page prints one line). A 2xx whose body was read and is empty
+    /// (nothing but whitespace) is `Null`, whatever the status (204, or a 200/201 with
+    /// nothing in it). A 2xx whose body failed to read is an error, never
+    /// `Null`; any other 2xx body must parse as JSON (`UnparsableBodyError`).
     async fn read_response(&self, method: &Method, url: &str, resp: reqwest::Response) -> Result<Value> {
         let status = resp.status();
         let content_type = resp
@@ -363,9 +377,14 @@ impl DrataClient {
             .get(reqwest::header::CONTENT_TYPE)
             .and_then(|v| v.to_str().ok())
             .map(str::to_string);
-        let body = resp.text().await.unwrap_or_default();
+        let read = resp.text().await;
 
         if !status.is_success() {
+            // The status is the answer; a body that fails to read only costs the detail.
+            let body = read.unwrap_or_else(|e| {
+                warn!(%method, %url, %status, error = %e, "error body unreadable");
+                String::new()
+            });
             debug!(%method, %url, %status, body = %body, "API request failed");
             return Err(ApiError {
                 status,
@@ -374,6 +393,11 @@ impl DrataClient {
             }
             .into());
         }
+
+        // A 2xx whose body never arrived whole (truncated, timed out) is not
+        // an empty body: the read error is the result.
+        let body =
+            read.with_context(|| format!("Failed to read the response body from {} {} ({})", method, url, status))?;
 
         if body.trim().is_empty() {
             debug!(%status, "empty success body");
@@ -384,8 +408,12 @@ impl DrataClient {
             return self.check_envelope(method, url, status, Value::Null);
         }
 
-        let json: Value = serde_json::from_str(&body)
-            .with_context(|| format!("Failed to parse response JSON from {} {} ({})", method, url, status))?;
+        let json: Value = serde_json::from_str(&body).map_err(|source| UnparsableBodyError {
+            status,
+            method: method.to_string(),
+            url: url.to_string(),
+            source,
+        })?;
         debug!(%status, "request succeeded");
         self.check_envelope(method, url, status, json)
     }

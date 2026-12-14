@@ -112,6 +112,20 @@ fn outcome_is_open_only_for_transport_errors() {
     assert!(!outcome_is_open(&eyre!("API error 400")));
 }
 
+#[test]
+fn outcome_is_open_for_a_2xx_body_that_is_not_json() {
+    let source = serde_json::from_str::<Value>("{").expect_err("not JSON");
+    let err: eyre::Report = crate::client::UnparsableBodyError {
+        status: reqwest::StatusCode::OK,
+        method: "PUT".to_string(),
+        url: "u".to_string(),
+        source,
+    }
+    .into();
+    assert!(outcome_is_open(&err));
+    assert!(outcome_is_open(&err.wrap_err("step 3")));
+}
+
 #[cfg(unix)]
 #[test]
 fn load_caps_the_read_when_the_length_lies() {

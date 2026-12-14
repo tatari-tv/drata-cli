@@ -308,3 +308,30 @@ fn a_single_object_error_body_is_not_read_as_rows() {
     assert_eq!(status, 422);
     assert!(value.is_array());
 }
+
+#[test]
+fn check_accounted_fails_when_fewer_rows_come_back_than_were_sent() {
+    let one = json!([{"id": "e1", "statusCode": 200}]);
+    let err = check_accounted(&one, &CUSTOM_DATA, None, 3).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "sent 3 items, the response accounts for 1: 2 items have no outcome"
+    );
+    let err = check_accounted(&json!([]), &HRIS, Some(207), 2).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "HTTP 207: sent 2 items, the response accounts for 0: 2 items have no outcome"
+    );
+    assert!(check_accounted(&one, &CUSTOM_DATA, None, 1).is_ok());
+    // A single-object answer is one row.
+    assert!(check_accounted(&json!({"id": "e1"}), &CUSTOM_DATA, None, 1).is_ok());
+    // A full count still runs the row rule.
+    let failed = json!([{"statusCode": 400}]);
+    assert!(check_accounted(&failed, &HRIS, None, 1).is_err());
+    // Short and failed: both named.
+    let err = check_accounted(&failed, &HRIS, None, 2).unwrap_err();
+    assert_eq!(
+        err.to_string(),
+        "sent 2 items, the response accounts for 1: 1 items have no outcome; 1 of 1 items failed"
+    );
+}

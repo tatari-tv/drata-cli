@@ -441,7 +441,8 @@ drata connection vendor-mapping set <connection_id> --data @mapping.json
 
 `hris-identity upsert` takes one record from its flags, or the whole array (1 to 1000
 records) from `--data`, never both. Each record's result row carries its own
-`statusCode`: every row prints, and the command exits 1 if any row is not 2xx.
+`statusCode`: every row prints, and the command exits 1 if any row is not 2xx, or if
+fewer rows come back than records were sent.
 `<user_identity_id>` is Drata's numeric id or `identity-id:<your id>`. `device list`
 reads `/connections/<id>/devices`; `device upsert | remove` write the custom connection's
 devices.
@@ -450,7 +451,10 @@ devices.
 `{"data": {...}}` for one record or `{"data": [{...}, ...]}` for many. The server answers
 one row per record (one object for a single record): every row prints, and the command
 exits 1 if any row has a non-2xx `statusCode` or an `error`, or carries none of `id`,
-`statusCode` and `error`. Session records stay inactive until `session run-action
+`statusCode` and `error`. It also exits 1, naming both counts, when the response holds
+fewer rows than records sent (`[]` included): the missing records have no outcome, so a
+script never reaches `session run-action --action complete` after an upsert it cannot
+account for. Session records stay inactive until `session run-action
 --action complete`, which permanently deletes every record of the resource that is not
 in the session (irreversible; a stderr preamble says so before the confirm).
 

@@ -248,7 +248,8 @@ The item flags send one record; --data sends the whole array (1 to 1000 records)
 takes no item flags. Omitted fields keep their value; a --clear-* flag (or null in \
 --data) clears one. Other fields (managerId, managerName, secondaryEmail, isContractor) \
 go through --data. The server answers one row per record, each with its own statusCode: \
-every row prints, and the command exits 1 if any row's statusCode is not 2xx.";
+every row prints, and the command exits 1 if any row's statusCode is not 2xx, or if \
+the response holds fewer rows than records sent (the missing records have no outcome).";
 
 #[derive(Subcommand, Debug)]
 pub enum CustomDeviceAction {

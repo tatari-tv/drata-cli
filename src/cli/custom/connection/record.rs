@@ -153,7 +153,8 @@ for many. A record whose id matches an existing record updates it; any other is 
 join the resource's ACTIVE session when one exists.\n\n",
     "The server answers one row per record (one object for a single record): every row prints, and \
 the command exits 1 if any row has a statusCode that is not 2xx or an error, or if a row carries \
-none of id, statusCode and error (an unknown outcome)."
+none of id, statusCode and error (an unknown outcome), or if the response holds fewer rows than \
+records sent (`[]` included: the missing records have no outcome)."
 );
 
 const SESSION_UPSERT_HELP: &str = concat!(
@@ -162,8 +163,9 @@ for many. The records stay inactive until `session run-action --action complete`
 session; `--action cancel` discards them.\n\n",
     "The server answers one row per record (one object for a single record): every row prints, and \
 the command exits 1 if any row has a statusCode that is not 2xx or an error, or if a row carries \
-none of id, statusCode and error (an unknown outcome). Do not complete a session after an upsert \
-that exited non-zero."
+none of id, statusCode and error (an unknown outcome), or if the response holds fewer rows than \
+records sent (`[]` included: the missing records have no outcome). Do not complete a session after \
+an upsert that exited non-zero."
 );
 
 const SESSION_RUN_ACTION_HELP: &str = "\

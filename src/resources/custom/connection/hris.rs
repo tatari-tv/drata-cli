@@ -10,7 +10,8 @@
 //!
 //! `upsert` answers 200, 201 or 207 with one row per record, each carrying its
 //! own `statusCode`: every row prints, and the command fails when any row's
-//! `statusCode` is not 2xx (`bulk::HRIS`).
+//! `statusCode` is not 2xx (`bulk::HRIS`), or when fewer rows come back than
+//! records were sent (`bulk::check_accounted`).
 
 use super::send;
 use crate::UsageError;
@@ -178,7 +179,7 @@ pub async fn handle(
             if !confirm("POST", &format!("{path} ({records} records)"))? {
                 bail!("aborted");
             }
-            bulk::post(client, config, &path, body, bulk::HRIS).await
+            bulk::post_upsert(client, config, &path, body, bulk::HRIS, records).await
         }
         HrisIdentityAction::Remove {
             connection_id,

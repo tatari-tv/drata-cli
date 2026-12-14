@@ -107,6 +107,23 @@ async fn hris_upsert_with_every_row_2xx_exits_0() {
     assert_eq!(stdout_json(&out), rows);
 }
 
+/// Audit round 3, must-fix 3: three identities sent and fewer rows back
+/// (`[]` included) exits 1 naming both counts, even when every returned row
+/// is 2xx.
+#[tokio::test]
+async fn hris_upsert_answered_with_fewer_rows_than_sent_exits_1() {
+    for (rows, returned) in [
+        (json!([{"statusCode": 201, "data": {"id": 1, "identityId": "e1"}}]), 1),
+        (json!([]), 0),
+    ] {
+        let (_server, out) = upsert_answering(200, rows.clone()).await;
+        assert_eq!(out.status.code(), Some(1), "{rows}: stderr: {}", stderr(&out));
+        assert_eq!(stdout_json(&out), rows);
+        let want = format!("sent 3 items, the response accounts for {returned}");
+        assert!(stderr(&out).contains(&want), "stderr: {}", stderr(&out));
+    }
+}
+
 #[tokio::test]
 async fn hris_upsert_item_flags_send_one_record() {
     let server = MockServer::start().await;
