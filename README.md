@@ -978,7 +978,7 @@ This release changes these command lines:
 - `policy update --owner-id` is removed (use `policy owner set`)
 - `access-review app users set --user` / `--role` take separate argv values (repeat per user) instead of `:`-joined strings
 - `vendor security-review create-with-file` no longer prints a `drata raw` hint on 415; it retries as JSON
-- control and risk ticket ids must be numeric
+- every path id the spec types as a number refuses a non-numeric or zero value with exit 2 before any request (e.g. `vendor get v1`, `monitor get ws1 2`, `connection gitlab get x`, which exited 1 before); this includes control and risk ticket ids
 - `register create --owner-ids` / `--workspace-ids` with no values is a parse error (create has nothing to clear)
 - commands that already took `--data` now merge it with flags instead of rejecting the combination
 - flags that took free strings now take the spec's enum values (`--expand`, vendor `--category` / `--risk` / `--status`, and others); a value outside the spec exits 2

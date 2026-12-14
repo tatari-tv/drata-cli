@@ -436,14 +436,14 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
 
 ## Acceptance Criteria
 
-- [ ] `cargo test --test coverage -- --nocapture` prints `curated coverage: 345/345`
-- [ ] `cargo test --test coverage raw_only_is_empty -- --exact` reports `1 passed`
-- [ ] `cargo test --test conformance` reports `10 passed`
-- [ ] `cargo test --test appendix_b` reports `81 passed`
-- [ ] `jq '[.paths[] | to_entries[] | select(.key|test("^(get|post|put|patch|delete)$"))] | length' spec/drata-openapi-v2.json` prints `345`
-- [ ] `rg -c "tickets/action-create" src tests` exits 1
-- [ ] `drata user assigned-policy --help` exits 0
-- [ ] `otto ci` exits 0
+- [x] `cargo test --test coverage -- --nocapture` prints `curated coverage: 345/345`
+- [x] `cargo test --test coverage raw_only_is_empty -- --exact` reports `1 passed`
+- [x] `cargo test --test conformance` reports `10 passed`
+- [x] `cargo test --test appendix_b` reports `81 passed`
+- [x] `jq '[.paths[] | to_entries[] | select(.key|test("^(get|post|put|patch|delete)$"))] | length' spec/drata-openapi-v2.json` prints `345`
+- [x] `rg -c "tickets/action-create" src tests` exits 1
+- [x] `drata user assigned-policy --help` exits 0
+- [x] `otto ci` exits 0
 - [ ] `drata --version` prints the Phase 19 release, and this doc's Shakedown Results has a status for every op
 - [ ] soc2-policy-docs `bin/checks/acks.py` has no `drata raw` call
 
@@ -511,11 +511,16 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
 - Phase 19: release of this repo; live writes on Tatari's Drata tenant limited to the list in Phase 19
 - Phase 20: `tatari-tv/soc2-policy-docs` `bin/checks/acks.py`, its tests and `Dockerfile` (`ARG DRATA_VERSION` pins v0.3.3 today). Ship order: Phase 19 release first, then the Phase 20 PR
 - `tatari-skills` `vendor-eval` uses `drata vendor list | create`, `whoami`, `raw`: flags only grow. Nothing breaks
-- Breaking CLI changes, listed in the release PR body and README:
-  - `ticket link` and `ticket create` target the live endpoints (same flags)
+- Breaking CLI changes, listed in the release PR body and README (the README's Breaking changes section is the canonical list):
+  - `ticket link` and `ticket create` target the live endpoints
+  - `ticket link --ticket-url` removed; the ticket URL is positional (found in Phase 0)
   - `policy update --owner-id` removed (use `policy owner set`)
   - `access-review app users set --user` and `--role` take separate argv values instead of `:`-joined strings
   - `create-with-file` no longer prints a `drata raw` hint on 415; it retries as JSON
+  - every path id the spec types as a number refuses a non-numeric or zero value with exit 2 before any request, control and risk ticket ids included (Phases 1-2)
+  - `register create --owner-ids` / `--workspace-ids` with no values is a parse error (Phase 4)
+  - commands that already took `--data` merge it with flags instead of rejecting the combination (Phase 2)
+  - free-string flags now take the spec's enum values; a value outside the spec exits 2 (Phases 3-6)
 
 ### Performance
 - No change. Drains pace pages (150 ms) and stop at `MAX_PAGES`; `--wait` polls every 2 s within one deadline

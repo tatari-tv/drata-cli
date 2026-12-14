@@ -71,6 +71,6 @@ fn event_type_takes_the_live_spec_additions() {
         "VENDOR_CATALOG_RECORD_MERGED",
     ] {
         let path = list_path(&action(&["list", "--type", added])).unwrap();
-        assert_eq!(path, format!("/events?type={added}"));
+        assert_eq!(path, ["/events?type=", added].concat());
     }
 }

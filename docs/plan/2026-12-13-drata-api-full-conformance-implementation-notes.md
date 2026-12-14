@@ -714,3 +714,46 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 11: Control sub-resources (recorded after the fact by the orchestrator)
+
+The Phase 11 worker committed ed0506d without appending its section; the implementation audit caught the gap. Recorded here from its report and the commit.
+
+### Design decisions
+- `UsageError` added in `src/lib.rs`, mapped to exit 2 by `exit_code`: clap's `required_if_eq` compares the raw argv word, so it misses aliases and case for a `--rationale` that is required only with `markOutOfScope`.
+- `ControlActionKind` offers the spec's camelCase values as possible values (conformance test 6) with `mark-in-scope` / `mark-out-of-scope` as aliases.
+- Control ids on the new Phase 11 paths take digits only, because the spec types them as numbers there; `code:<CODE>` exits 2.
+- Rename rows for `includeUserIds[]`, `excludeUserIds`, `ownerUserIds` and the reset `controlIds`.
+
+### Deviations
+- `control run-action` validates its body before `require_writes`, so a missing `--rationale` exits 2 on any key. The doc's guard order (require_writes -> preamble -> confirm) is about prompts: no prompt and no request happen before either check, so no write can pass. Phase 14 resolved the same tension the other way in its tests (adding `--allow-writes`). Both orders are kept; neither lets a request out on a read-only key (`tests/guard.rs` passes).
+- `--data`, `--example` and `--owner-user-id` beyond the synopsis, per the Architecture rule.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+## Orchestrator: implementation audit (round 2 by panel count, first Mode 2 round)
+
+Synthesis: `~/.cache/review-panel/runs/cda79c45/synthesis.md`. Architect returned; Staff Engineer timed out (rc 124, no review); the panel agent ran the acceptance criteria and 10 old-vs-new probes itself.
+
+### Design decisions
+- Must-fix folded: README Breaking changes now says every numeric path id refuses a non-numeric or zero value with exit 2 (was "control and risk ticket ids must be numeric").
+- Cheap wins folded:
+  - Phase 11 notes section added above.
+  - `src/resources/event/tests.rs` assertion rewritten without `format!("/...")`, so the Phase 1 criterion `rg -U 'format!\(\s*"/' src/resources` exits 1 again. The criterion is sound (it targets path builders); the test literal was the stray match, so the code changed, not the criterion.
+  - Design doc Blast Radius breaking list brought up to the README's nine items.
+  - Acceptance Criteria 1-8 ticked; 9-10 stay open for Phases 19-20.
+- Deferred: missing-field refusals exit 1 on older commands and 2 on Phase 8-18 commands. The doc requires neither; recorded as a consistency note for a later change, not this build.
+- Rejected Architect findings: "appendix_b reports 82" (it reports 81 after ea6ea4d); the debug-only base URL and the `ticket link` change as undisclosed (both are in these notes); a probe claiming v0.3.3 accepted `event list --connection-id ""` (v0.3.3 has no such flag).
+
+### Deviations
+- None.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
