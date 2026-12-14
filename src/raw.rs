@@ -56,9 +56,10 @@ fn example_skeleton(backend: Backend, method: &str, path: &str) -> Result<String
                     path
                 )),
                 None => Err(eyre!(
-                    "no operation `{} {}` in the {backend} spec; check the method and path template (e.g. /vendors/{{id}})",
+                    "no operation `{} {}` in the {backend} spec; check the method and path template (e.g. {})",
                     method.to_uppercase(),
-                    path
+                    path,
+                    backend.example_path()
                 )),
             }
         }

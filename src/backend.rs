@@ -51,6 +51,14 @@ impl fmt::Display for Backend {
 }
 
 impl Backend {
+    /// A path template of this backend, for the "check the path" hint.
+    pub fn example_path(self) -> &'static str {
+        match self {
+            Backend::Drata => "/vendors/{id}",
+            Backend::Safebase => "/document/{id}",
+        }
+    }
+
     /// The base URL requests are sent under. Drata resolves `region`
     /// (us/eu/apac, default us) and rejects an unknown one, so the key is never
     /// sent to an unintended endpoint. SafeBase has one region and rejects any.

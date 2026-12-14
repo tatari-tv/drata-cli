@@ -37,6 +37,7 @@ pub fn render(value: &Value, width: usize) -> Option<String> {
 pub enum Table {
     IdentityActions,
     SafebaseAccounts,
+    SafebaseAccount,
     SafebaseMembers,
     SafebaseDocuments,
     SafebaseDocumentTypes,
@@ -50,6 +51,7 @@ pub fn render_as(value: &Value, width: usize, table: Table) -> Option<String> {
     let renderer: RowRenderer = match table {
         Table::IdentityActions => render_identity_actions,
         Table::SafebaseAccounts => safebase::render_accounts,
+        Table::SafebaseAccount => safebase::render_account,
         Table::SafebaseMembers => safebase::render_members,
         Table::SafebaseDocuments => safebase::render_documents,
         Table::SafebaseDocumentTypes => safebase::render_document_types,
@@ -1134,8 +1136,16 @@ fn render_security_reviews(rows: &[Value], width: usize) -> String {
 
 type FieldFn = fn(&Value) -> String;
 
-/// Render a table, shrinking the widest column one char at a time until it fits
-/// `width`. Two spaces between columns.
+/// An id column (`ID`, `EXTERNAL_ID`): its cells are copied into other
+/// commands, so a cut one is useless.
+fn is_id_header(header: &str) -> bool {
+    header == "ID" || header.ends_with("_ID")
+}
+
+/// Render a table, shrinking the widest non-id column one char at a time until
+/// it fits `width`. Id columns are never shrunk: when they alone do not fit,
+/// the line runs past `width` and the terminal wraps it, the id whole. Two
+/// spaces between columns.
 fn render_table(headers: &[&str], rows: &[Value], fields: &[FieldFn], width: usize) -> String {
     let mut grid: Vec<Vec<String>> = Vec::with_capacity(rows.len() + 1);
     grid.push(headers.iter().map(|s| s.to_string()).collect());
@@ -1151,6 +1161,7 @@ fn render_table(headers: &[&str], rows: &[Value], fields: &[FieldFn], width: usi
         }
     }
 
+    let protected: Vec<bool> = headers.iter().map(|h| is_id_header(h)).collect();
     let sep = "  ";
     let sep_total = sep.len() * cols.saturating_sub(1);
     loop {
@@ -1161,7 +1172,7 @@ fn render_table(headers: &[&str], rows: &[Value], fields: &[FieldFn], width: usi
         let widest = widths
             .iter()
             .enumerate()
-            .filter(|(_, w)| **w > 1)
+            .filter(|(i, w)| **w > 1 && !protected[*i])
             .max_by_key(|(_, w)| **w)
             .map(|(i, _)| i);
         match widest {

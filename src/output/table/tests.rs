@@ -774,3 +774,36 @@ fn grown_asset_and_user_responses_keep_their_tables() {
         assert!(out.contains(cell), "`{cell}` missing from\n{out}");
     }
 }
+
+#[test]
+fn a_73_char_kb_id_at_width_80_prints_in_full() {
+    let id = format!("dccaf15d-095a-46b1-bd53-dd5411a7870a~{}", "e".repeat(36));
+    assert_eq!(id.chars().count(), 73);
+    let rows = json!({"data": [{"id": id, "source": "manual", "accessLevel": "public",
+                                "content": "some long answer text", "modifiedAt": "2026-11-06T00:00:00Z"}]});
+    let out = render_as(&rows, 80, Table::SafebaseKbEntries).unwrap();
+    assert!(out.lines().nth(1).unwrap().starts_with(&id), "{out}");
+}
+
+#[test]
+fn id_columns_never_shrink_and_other_columns_shrink_first() {
+    let id = "x".repeat(30);
+    let rows = json!({"data": [{"id": id, "name": "n".repeat(60), "category": "c", "risk": "r",
+                                "status": "s", "renewalDate": "d"}]});
+    let out = render(&rows, 60).unwrap();
+    let row = out.lines().nth(1).unwrap();
+    assert!(row.starts_with(&id), "{out}");
+    assert!(row.contains('…'), "the name shrank: {out}");
+    assert!(row.chars().count() <= 60, "{out}");
+}
+
+#[test]
+fn account_get_table_has_only_the_fields_the_endpoint_returns() {
+    let one = json!({"id": "a-1", "name": "Acme", "domains": ["acme.com"]});
+    let out = render_as(&one, 120, Table::SafebaseAccount).unwrap();
+    assert_eq!(
+        out.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["ID", "NAME", "DOMAINS"]
+    );
+    assert!(out.contains("acme.com"), "{out}");
+}

@@ -52,6 +52,15 @@ fn example_skeleton_unknown_op_errors() {
 }
 
 #[test]
+fn example_skeleton_unknown_op_hint_names_a_path_of_that_backend() {
+    let drata = example_skeleton(Backend::Drata, "post", "/no/such/path").unwrap_err();
+    assert!(drata.to_string().contains("/vendors/{id}"), "{drata}");
+    let safebase = example_skeleton(Backend::Safebase, "post", "/no/such/path").unwrap_err();
+    assert!(safebase.to_string().contains("(e.g. /document/{id})"), "{safebase}");
+    assert!(!safebase.to_string().contains("/vendors"), "{safebase}");
+}
+
+#[test]
 fn example_skeleton_get_has_no_body() {
     let err = example_skeleton(Backend::Drata, "get", "/vendors").unwrap_err();
     assert!(err.to_string().contains("no JSON request body"));

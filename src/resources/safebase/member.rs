@@ -17,10 +17,14 @@ pub async fn execute(action: &SafebaseMemberAction, client: &DrataClient, confir
         SafebaseMemberAction::List { email, sfdc_account_id } => {
             let path = list_path(email.as_deref(), sfdc_account_id.as_deref());
             debug!(path, "safebase member list");
-            let resp = client.get(&path).await?;
+            // SafeBase answers 404 for a lookup that matches no account: an empty list.
+            let rows = match client.try_get(&path).await? {
+                Some(resp) => items_at(&resp, "", "member list")?.clone(),
+                None => Vec::new(),
+            };
             Ok(Reply::Rows {
                 table: Table::SafebaseMembers,
-                rows: items_at(&resp, "", "member list")?.clone(),
+                rows,
             })
         }
         SafebaseMemberAction::Add {

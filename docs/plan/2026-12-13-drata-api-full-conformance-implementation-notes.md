@@ -339,3 +339,24 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 7: SafeBase shakedown leftovers
+
+### Design decisions
+- Item 3: `src/output/table.rs` gains `Table::SafebaseAccount` (renderer `render_account` in `src/output/table/safebase.rs`: `ID NAME DOMAINS`); `account get` uses it, `account list` keeps `SafebaseAccounts`. A named table, not a sniff, per the module's rule for SafeBase rows
+- Item 5: `render_table` (`src/output/table.rs`) never shrinks an id column, found by header: `ID` or a header ending `_ID` (`is_id_header`). The widest other column shrinks first. This applies to every table, Drata and SafeBase, as the shakedown says the mechanism is shared
+- Item 6: `Backend::example_path` (`src/backend.rs`) gives the hint path per backend (`/vendors/{id}` for Drata, `/document/{id}` for SafeBase, present in the embedded SafeBase spec); `src/raw.rs` `example_skeleton` uses it
+- Item 7: `src/resources/safebase/member.rs` `member list` reads with `client.try_get`; a 404 yields an empty row set, which prints `{"data":[]}` and exits 0. Any other status still fails, and a 2xx without a `result` array is still an error
+- Inverted `tests/safebase_reads.rs` `account_get_reads_one_account`: it asserted `false` (the always-blank NDA column's value); it now asserts the table has no `MEMBERS`, `NDA` or `LAST SEEN` column
+- Bite checks, each fix reverted by one-line mutation, each failed and passed restored: item 3 (`account get` back on `SafebaseAccounts`) fails `account_get_reads_one_account`; item 5 (protection disabled) fails `a_73_char_kb_id_at_width_80_prints_in_full` and `id_columns_never_shrink_and_other_columns_shrink_first`; item 6 (hint hardcoded to `/vendors/{id}`) fails `example_skeleton_unknown_op_hint_names_a_path_of_that_backend`; item 7 (`get` instead of `try_get`) fails `member_list_answered_404_is_an_empty_list`
+
+### Deviations
+- "An id that still does not fit wraps whole" is implemented as: the id column keeps its full width and the line runs past `width`, so the terminal wraps it with the id uncut; no custom multi-line row layout. At width 80 a 73-char KB id leaves the other columns at one char (`…`), the id printed whole
+- Item 7 applies to any `member list` lookup answered 404 (email or `--sfdc-account-id`), not only `--email`, since the same 404 means the same thing
+
+### Tradeoffs
+- Id columns found by header name vs a per-renderer flag: one place, covers all tables, at the cost that a column whose header is not `ID`/`*_ID` (SafeBase members' `ACCOUNT`) is not protected
+- Wrap-by-overflow vs a stacked row layout: the overflow is the smallest change that never cuts an id; a stacked layout is a new output format nobody asked for
+
+### Open questions
+- None.

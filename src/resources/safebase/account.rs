@@ -18,7 +18,7 @@ pub async fn fetch<W: Write>(action: &SafebaseAccountAction, client: &DrataClien
         SafebaseAccountAction::Get { id } => {
             debug!(id, "safebase account get");
             let resp = client.get(&account_path(id)?).await?;
-            Ok(reply_from(&resp, Table::SafebaseAccounts))
+            Ok(reply_from(&resp, Table::SafebaseAccount))
         }
         SafebaseAccountAction::Url { id } => {
             debug!(id, "safebase account url");
