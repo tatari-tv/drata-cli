@@ -32,8 +32,8 @@ use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags, read_data};
 use crate::output::print_value;
 use crate::path;
-use crate::query::QueryPath;
-use crate::resources::list::{listed, print_count, print_list};
+use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{listed, ordered, print_count, print_list};
 use crate::resources::{bulk, ticket};
 use crate::spec;
 use eyre::{Result, bail};
@@ -347,49 +347,75 @@ async fn run(call: Call, client: &DrataClient, config: &Config, confirm: &Confir
 pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         MonitorAction::List {
-            workspace_id,
-            all,
-            draft,
-            name,
-            list: list_args,
+            all, list: list_args, ..
         } => {
-            let path = listed(build_list_path(workspace_id, *draft, name.as_deref())?, list_args);
+            let path = listed(build_list_path(action)?, list_args);
             if list_args.count {
                 return print_count(client, config, &path).await;
             }
             list(client, config, &path, *all).await
         }
-        MonitorAction::Get { workspace_id, test_id } => get(client, config, workspace_id, test_id).await,
+        MonitorAction::Get {
+            workspace_id,
+            test_id,
+            expand,
+            order,
+        } => {
+            let mut q = QueryPath::new(one_test_path(workspace_id, test_id)?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            get(client, config, &ordered(q.finish(), order)).await
+        }
         MonitorAction::Update {
             workspace_id,
             test_id,
             name,
             enabled,
             description,
+            clear_description,
             data,
         } => {
             let mut flags = Flags::new();
             flags
                 .set_opt("name", name.as_deref())
                 .set_opt("enabled", *enabled)
-                .set_opt("description", description.as_deref());
+                .set_opt("description", description.as_deref())
+                .set_if("description", *clear_description, Value::Null);
             update(client, config, confirm, workspace_id, test_id, flags, data.as_deref()).await
         }
         MonitorAction::Exclusions {
             workspace_id,
             test_id,
+            target_id,
+            expand,
             list,
-        } => print_list(client, config, &test_path(workspace_id, test_id, "exclusions")?, list).await,
+        } => {
+            let mut q = QueryPath::new(test_path(workspace_id, test_id, "exclusions")?);
+            q.push_opt("targetId", target_id.as_deref())
+                .push_each("expand[]", expand.iter().map(wire_name));
+            print_list(client, config, &q.finish(), list).await
+        }
         MonitorAction::Failures {
             workspace_id,
             test_id,
+            include_exclusions,
+            expand,
             list,
-        } => print_list(client, config, &test_path(workspace_id, test_id, "failures")?, list).await,
+        } => {
+            let mut q = QueryPath::new(test_path(workspace_id, test_id, "failures")?);
+            q.push_opt("includeExclusions", include_exclusions.then_some(true))
+                .push_each("expand[]", expand.iter().map(wire_name));
+            print_results(client, config, &listed(q.finish(), list), list.count).await
+        }
         MonitorAction::Passes {
             workspace_id,
             test_id,
+            expand,
             list,
-        } => print_list(client, config, &test_path(workspace_id, test_id, "passes")?, list).await,
+        } => {
+            let mut q = QueryPath::new(test_path(workspace_id, test_id, "passes")?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            print_results(client, config, &listed(q.finish(), list), list.count).await
+        }
         MonitorAction::Ticket { action } => {
             let (parent, op) = ticket::monitor_target(action)?;
             ticket::handle(client, config, confirm, parent, op).await
@@ -410,12 +436,60 @@ pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Confi
 // Verbs
 // ---------------------------------------------------------------------------
 
-/// Build the `GET .../monitoring-tests` path with the `draft` and `name`
-/// filters. Pure.
-fn build_list_path(workspace_id: &str, draft: Option<bool>, name: Option<&str>) -> Result<String> {
+/// Build the `GET .../monitoring-tests` path with every given filter. An
+/// error for any other verb. Pure.
+pub fn build_list_path(action: &MonitorAction) -> Result<String> {
+    let MonitorAction::List {
+        workspace_id,
+        draft,
+        name,
+        check_result_status,
+        check_status,
+        check_type,
+        test_source,
+        expand,
+        ..
+    } = action
+    else {
+        bail!("internal: monitor build_list_path on another verb");
+    };
     let mut q = QueryPath::new(tests_path(workspace_id)?);
-    q.push_opt("draft", draft).push_opt("name", name);
+    q.push_opt("draft", *draft)
+        .push_opt("name", name.as_deref())
+        .push_opt("checkResultStatus", check_result_status.as_ref().map(wire_name))
+        .push_opt("checkStatus", check_status.as_ref().map(wire_name))
+        .push_opt("type", check_type.as_ref().map(wire_name))
+        .push_opt("testSource", test_source.as_ref().map(wire_name))
+        .push_each("expand[]", expand.iter().map(wire_name));
     Ok(q.finish())
+}
+
+/// The failures or passes body: every item under `data`, beside the first
+/// page's other top-level keys (`lastCheck`), which a plain drain drops. Pure.
+pub fn results_body(items: Vec<Value>, envelope: serde_json::Map<String, Value>) -> Value {
+    let mut body = envelope;
+    body.insert("data".to_string(), Value::Array(items));
+    Value::Object(body)
+}
+
+/// Every failure or pass of `path`, as `monitor failures | passes` prints it:
+/// `{data, lastCheck}`.
+#[instrument(skip(client))]
+pub async fn fetch_results(client: &DrataClient, path: &str) -> Result<Value> {
+    let (items, envelope) = client.get_all_envelope(path, CURSOR_SIZE_MAX).await?;
+    debug!(items = items.len(), keys = envelope.len(), "monitor results drained");
+    Ok(results_body(items, envelope))
+}
+
+/// `monitor failures | passes`: `--count` prints the total; otherwise every
+/// page, printed with the envelope's `lastCheck`.
+#[instrument(skip(client, config))]
+async fn print_results(client: &DrataClient, config: &Config, path: &str, count: bool) -> Result<()> {
+    if count {
+        return print_count(client, config, path).await;
+    }
+    print_value(&fetch_results(client, path).await?, &config.output_format);
+    Ok(())
 }
 
 #[instrument(skip(client, config))]
@@ -433,9 +507,9 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
 }
 
 #[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, workspace_id: &str, test_id: &str) -> Result<()> {
-    debug!(workspace_id, test_id, "monitor get");
-    let resp = client.get(&one_test_path(workspace_id, test_id)?).await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "monitor get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }

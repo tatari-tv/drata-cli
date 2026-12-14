@@ -1,8 +1,85 @@
 //! clap types for `drata monitor ...`: monitoring tests, their custom-test
 //! recipes, retests, exclusions and codebase exclusions.
 
-use super::{ListArgs, MonitorTicketAction};
+use super::{ListArgs, MonitorTicketAction, SortArgs};
 use clap::{Args, Subcommand, ValueEnum};
+
+/// A test's result status (spec `CheckResultStatusEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckResultStatus {
+    Ready,
+    Passed,
+    Failed,
+    Error,
+    Preaudit,
+}
+
+/// A test's system status (spec `CheckStatusEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckStatus {
+    Unused,
+    New,
+    Enabled,
+    Disabled,
+    Testing,
+}
+
+/// The check type of a test's monitor instances (spec `CheckTypeEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckType {
+    Policy,
+    InDrata,
+    Agent,
+    Infrastructure,
+    VersionControl,
+    Identity,
+    Ticketing,
+    Hris,
+    Observability,
+    Custom,
+}
+
+/// Where a test comes from (spec `TestSourceEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TestSource {
+    Drata,
+    Custom,
+    External,
+    Acorn,
+    DrataLibrary,
+}
+
+/// Sub-collections `monitor list` and `monitor get` can expand (spec
+/// `MonitorExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum MonitorExpand {
+    Controls,
+    MonitorInstances,
+    DisablingUser,
+}
+
+/// Sub-collections `monitor failures` and `monitor passes` can expand (spec
+/// `MonitorTestFailureExpandEnum` and `MonitorTestPassExpandEnum`, the same
+/// value).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum MonitorResultExpand {
+    Tags,
+}
+
+/// Sub-collections `monitor exclusions` can expand (spec
+/// `MonitorExclusionExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum MonitorExclusionExpand {
+    Connection,
+    ExclusionDesignator,
+}
 
 /// The two ids every per-test verb addresses.
 #[derive(Args, Clone, Debug)]
@@ -36,9 +113,24 @@ pub enum MonitorAction {
         /// Filter on draft state (true or false)
         #[arg(long)]
         draft: Option<bool>,
-        /// Filter by test name
+        /// Filter by test name (prefix, case-insensitive)
         #[arg(long)]
         name: Option<String>,
+        /// Only tests with this result status
+        #[arg(long, value_enum, ignore_case = true)]
+        check_result_status: Option<CheckResultStatus>,
+        /// Only tests with this system status
+        #[arg(long, value_enum, ignore_case = true)]
+        check_status: Option<CheckStatus>,
+        /// Only tests whose monitor instances are of this check type
+        #[arg(long = "type", value_enum, ignore_case = true)]
+        check_type: Option<CheckType>,
+        /// Only tests from this source (DRATA built-in, CUSTOM user-created, ...)
+        #[arg(long, value_enum, ignore_case = true)]
+        test_source: Option<TestSource>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorExpand>,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -48,6 +140,11 @@ pub enum MonitorAction {
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorExpand>,
+        #[command(flatten)]
+        order: SortArgs,
     },
     /// Update a monitoring test
     Update {
@@ -62,8 +159,11 @@ pub enum MonitorAction {
         #[arg(long)]
         enabled: Option<bool>,
         /// Description
-        #[arg(long)]
+        #[arg(long, conflicts_with = "clear_description")]
         description: Option<String>,
+        /// Clear the description (sends `description: null`)
+        #[arg(long)]
+        clear_description: bool,
         /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
@@ -74,24 +174,39 @@ pub enum MonitorAction {
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Only exclusions of this target resource ID
+        #[arg(long)]
+        target_id: Option<String>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorExclusionExpand>,
         #[command(flatten)]
         list: ListArgs,
     },
-    /// List recent failures for a monitoring test
+    /// List recent failures for a monitoring test; prints `{data, lastCheck}`
     Failures {
         /// Workspace ID
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Include excluded failures (each item's `status` says OPEN or EXCLUDED)
+        #[arg(long)]
+        include_exclusions: bool,
+        /// Sub-collections to expand (space-separated; `tags` adds cloud resource tags)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorResultExpand>,
         #[command(flatten)]
         list: ListArgs,
     },
-    /// List recent passes for a monitoring test
+    /// List recent passes for a monitoring test; prints `{data, lastCheck}`
     Passes {
         /// Workspace ID
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Sub-collections to expand (space-separated; `tags` adds cloud resource tags)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorResultExpand>,
         #[command(flatten)]
         list: ListArgs,
     },

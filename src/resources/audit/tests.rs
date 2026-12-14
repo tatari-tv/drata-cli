@@ -7,6 +7,7 @@ fn audit_actions_are_constructible() {
         order: Default::default(),
         workspace_id: "ws1".to_string(),
         all: false,
+        expand: vec![],
     };
     assert!(matches!(list, AuditAction::List { .. }));
 

@@ -5,6 +5,18 @@
 //! the conformance tests can find the flag a param or field maps to. A row
 //! scoped to one op (`op: Some((METHOD, path))`) wins over a row for every op
 //! (`op: None`).
+//!
+//! The same holds for the flag that clears a nullable body field: it is
+//! `--clear-<field>` unless a `Role::Clear` row names another.
+
+/// Which flag of a param or field a row names.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    /// The flag that sets the value.
+    Set,
+    /// The flag that sends `null` (a nullable body field).
+    Clear,
+}
 
 pub struct Rename {
     /// `None`: every op. `Some((method, path))`: only that op.
@@ -13,10 +25,16 @@ pub struct Rename {
     pub name: &'static str,
     /// The long flag, without `--`.
     pub flag: &'static str,
+    pub role: Role,
 }
 
 const fn every(name: &'static str, flag: &'static str) -> Rename {
-    Rename { op: None, name, flag }
+    Rename {
+        op: None,
+        name,
+        flag,
+        role: Role::Set,
+    }
 }
 
 const fn on(method: &'static str, path: &'static str, name: &'static str, flag: &'static str) -> Rename {
@@ -24,8 +42,23 @@ const fn on(method: &'static str, path: &'static str, name: &'static str, flag: 
         op: Some((method, path)),
         name,
         flag,
+        role: Role::Set,
     }
 }
+
+const fn clear_on(method: &'static str, path: &'static str, name: &'static str, flag: &'static str) -> Rename {
+    Rename {
+        op: Some((method, path)),
+        name,
+        flag,
+        role: Role::Clear,
+    }
+}
+
+const CONTROLS: &str = "/workspaces/{workspaceId}/controls";
+const CONTROL: &str = "/workspaces/{workspaceId}/controls/{controlId}";
+const RISKS: &str = "/risk-registers/{riskRegisterId}/risks";
+const RISK: &str = "/risk-registers/{riskRegisterId}/risks/{riskId}";
 
 pub const RENAMES: &[Rename] = &[
     // `--count` asks for the total only: one request with `size=1` and
@@ -41,6 +74,8 @@ pub const RENAMES: &[Rename] = &[
     every("vendorRiskLevelIds[]", "vendor-risk-level-id"),
     every("vendorTypeIds[]", "vendor-type-id"),
     every("ownerIds[]", "owner-id"),
+    every("workspaceIds[]", "workspace-id"),
+    every("excludeIds", "exclude-id"),
     every("frameworkIds[]", "framework-id"),
     every("artifactTypes[]", "artifact-type"),
     every("facets[]", "facet"),
@@ -56,6 +91,16 @@ pub const RENAMES: &[Rename] = &[
     every("isDraft", "draft"),
     every("isDone", "done"),
     every("isArchived", "archived"),
+    every("isReady", "ready"),
+    every("isEnabled", "enabled"),
+    every("isInScope", "in-scope"),
+    every("isMonitored", "monitored"),
+    // Risk search's membership filters take one singular flag repeated or
+    // space-separated.
+    every("controls[]", "control"),
+    every("ownerEmails[]", "owner-email"),
+    every("reviewerEmails[]", "reviewer-email"),
+    every("vendorNames[]", "vendor-name"),
     // The related assessment of a security-review note or observation.
     every("vendorAssessmentId", "assessment-id"),
     // `q` on `/groups` is a name substring.
@@ -84,4 +129,27 @@ pub const RENAMES: &[Rename] = &[
         "evidenceStatuses[]",
         "status",
     ),
+    // A control's id lists take one singular flag repeated or space-separated.
+    on("POST", CONTROLS, "reportIds", "report-id"),
+    on("POST", CONTROLS, "policyIds", "policy-id"),
+    on("POST", CONTROLS, "requirementIds", "requirement-id"),
+    on("POST", CONTROLS, "ownersIds", "owner-id"),
+    on("POST", CONTROLS, "testIds", "test-id"),
+    on("PUT", CONTROL, "reportIds", "report-id"),
+    on("PUT", CONTROL, "policyIds", "policy-id"),
+    on("PUT", CONTROL, "requirementIds", "requirement-id"),
+    on("PUT", CONTROL, "ownersIds", "owner-id"),
+    on("PUT", CONTROL, "testIds", "test-id"),
+    // A risk's `[{"id": N}]` arrays take the ids, one singular flag each.
+    on("POST", RISKS, "categories", "category-id"),
+    on("POST", RISKS, "owners", "owner-id"),
+    on("POST", RISKS, "reviewers", "reviewer-id"),
+    on("POST", RISKS, "controls", "control-id"),
+    on("PUT", RISK, "categories", "category-id"),
+    on("PUT", RISK, "owners", "owner-id"),
+    on("PUT", RISK, "reviewers", "reviewer-id"),
+    on("PUT", RISK, "controls", "control-id"),
+    // `vendorId: null` detaches the vendor: the flag names the link, not the id
+    // (design doc, Appendix B3-19).
+    clear_on("PUT", RISK, "vendorId", "clear-vendor"),
 ];

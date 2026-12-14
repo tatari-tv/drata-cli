@@ -1,51 +1,86 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
-use crate::cli::{RiskAction, RiskTreatmentPlan};
+use crate::cli::{RiskAction, RiskStatus};
+use serde_json::json;
 
-#[test]
-fn example_only_for_create_with_flag() {
-    let create_example = RiskAction::Create {
-        data: None,
-        register_id: Some("1".to_string()),
-        title: None,
-        description: None,
-        treatment_plan: None,
-        impact: None,
-        likelihood: None,
-        status: None,
-        vendor_id: None,
-        example: true,
+/// The `RiskAction` `drata risk <args>` parses to.
+fn parse(args: &[&str]) -> RiskAction {
+    use crate::cli::{Cli, Commands};
+    use clap::Parser;
+    let cli = Cli::try_parse_from(["drata", "risk"].iter().chain(args)).unwrap();
+    let Commands::Risk { action } = cli.command else {
+        panic!("expected risk");
     };
-    assert!(example_if_requested(&create_example).is_some());
-
-    let create_no_example = RiskAction::Create {
-        data: None,
-        register_id: Some("1".to_string()),
-        title: Some("t".to_string()),
-        description: None,
-        treatment_plan: None,
-        impact: None,
-        likelihood: None,
-        status: None,
-        vendor_id: None,
-        example: false,
-    };
-    assert!(example_if_requested(&create_no_example).is_none());
-
-    let list = RiskAction::List {
-        list: Default::default(),
-        register_id: "1".to_string(),
-        all: false,
-        expand: vec![],
-    };
-    assert!(example_if_requested(&list).is_none());
+    action
 }
 
 #[test]
-fn treatment_plan_str_roundtrips() {
-    assert_eq!(treatment_plan_str(&RiskTreatmentPlan::Untreated), "UNTREATED");
-    assert_eq!(treatment_plan_str(&RiskTreatmentPlan::Accept), "ACCEPT");
-    assert_eq!(treatment_plan_str(&RiskTreatmentPlan::Mitigate), "MITIGATE");
+fn example_only_for_create_with_flag() {
+    assert!(example_if_requested(&parse(&["create", "--example"])).is_some());
+    assert!(example_if_requested(&parse(&["create", "1", "--title", "t"])).is_none());
+    assert!(example_if_requested(&parse(&["list", "1"])).is_none());
+}
+
+#[test]
+fn body_flags_send_id_objects_and_nulls() {
+    let RiskAction::Update { body, .. } = parse(&[
+        "update",
+        "1",
+        "2",
+        "--treatment-plan",
+        "MITIGATE",
+        "--owner-id",
+        "3",
+        "4",
+        "--control-id",
+        "7",
+        "--clear-identified-at",
+    ]) else {
+        panic!("expected update");
+    };
+    let body = data::merge_value(None, body_flags(&body)).unwrap();
+    assert_eq!(
+        body,
+        json!({
+            "treatmentPlan": "MITIGATE",
+            "identifiedAt": null,
+            "owners": [{"id": 3}, {"id": 4}],
+            "controls": [{"id": 7}],
+        })
+    );
+}
+
+#[test]
+fn list_path_sends_every_filter() {
+    let action = parse(&[
+        "list",
+        "1",
+        "--title",
+        "pw",
+        "--status",
+        "active",
+        "--min-score",
+        "5",
+        "--max-score",
+        "25",
+        "--vendor-id",
+        "8",
+    ]);
+    let (path, _) = list_path(&action).unwrap();
+    assert_eq!(
+        path,
+        "/risk-registers/1/risks?title=pw&status=ACTIVE&minScore=5&maxScore=25&vendorId=8"
+    );
+    assert!(list_path(&parse(&["get", "1", "2"])).is_err());
+}
+
+#[test]
+fn list_scores_outside_one_to_twenty_five_are_refused() {
+    use crate::cli::Cli;
+    use clap::Parser;
+    for bad in ["0", "26"] {
+        assert!(Cli::try_parse_from(["drata", "risk", "list", "1", "--min-score", bad]).is_err());
+    }
 }
 
 fn search_args() -> RiskSearchArgs {
@@ -66,6 +101,13 @@ fn search_args() -> RiskSearchArgs {
         owner_emails: vec![],
         reviewer_emails: vec![],
         vendor_names: vec![],
+        vendor_linked: false,
+        anticipated_completion_date_gte: None,
+        anticipated_completion_date_lte: None,
+        completed_date_gte: None,
+        completed_date_lte: None,
+        custom_field: vec![],
+        custom_range_field: vec![],
         expand: vec![],
         facet: vec![],
     }
@@ -87,12 +129,27 @@ fn search_path_encodes_arrays_scores_and_expand() {
     a.q = Some("a b".into());
     a.status = vec![RiskStatus::Active, RiskStatus::Closed];
     a.residual_score_gte = Some(5.0);
-    a.expand = vec![crate::cli::RiskSearchExpand::CustomFields];
+    a.expand = vec![crate::cli::RiskExpand::CustomFields];
     a.vendor_names = vec!["Okta".into()];
     let path = build_search(&a).unwrap().0.finish();
     assert_eq!(
         path,
         "/risks-search?q=a%20b&status%5B%5D=ACTIVE&status%5B%5D=CLOSED&residualScoreGte=5&vendorNames%5B%5D=Okta&expand%5B%5D=customFields"
+    );
+}
+
+#[test]
+fn search_sends_vendor_linked_dates_and_custom_fields() {
+    let mut a = search_args();
+    a.vendor_linked = true;
+    a.completed_date_lte = Some("2026-01-02T00:00:00Z".into());
+    a.custom_field = vec!["42=Fin".into()];
+    a.custom_range_field = vec!["Score=..9".into()];
+    assert_eq!(
+        build_search(&a).unwrap().0.finish(),
+        "/risks-search?vendorLinked=true&completedDateLte=2026-01-02T00:00:00Z\
+         &customFields%5B0%5D%5BcustomFieldId%5D=42&customFields%5B0%5D%5Bvalue%5D=Fin\
+         &customRangeFields%5B0%5D%5Bname%5D=Score&customRangeFields%5B0%5D%5Blte%5D=9"
     );
 }
 

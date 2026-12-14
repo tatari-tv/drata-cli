@@ -1,26 +1,26 @@
 //! `drata risk ...` - risks in a risk register.
 //!
 //! Paths are all nested under `/risk-registers/{riskRegisterId}/risks`.
-//! Confirmed camelCase from spec: `treatmentPlan`, `identifiedAt`, `residualImpact`.
-//! Enum fields promoted to `clap::ValueEnum`: `treatmentPlan` (UNTREATED/ACCEPT/
-//! TRANSFER/AVOID/MITIGATE), `status` (ACTIVE/ARCHIVED/CLOSED).
-//!
-//! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation,
-//! document upload (multipart POST).
+//! Create and update share the body flags (`RiskBodyArgs`): every scalar field
+//! has one; the four id-object arrays (`categories`, `owners`, `reviewers`,
+//! `controls`) take ids and send `[{"id": N}]`; `customFields` rides `--data`.
+//! `update --clear-vendor` sends `vendorId: null`, which makes the risk
+//! internal again.
 
-use crate::cli::{RiskAction, RiskSearchArgs, RiskSearchFacet, RiskStatus, RiskTicketAction, RiskTreatmentPlan};
+use crate::cli::{RiskAction, RiskBodyArgs, RiskExpand, RiskSearchArgs, RiskSearchFacet, RiskTicketAction};
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
-use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::list::{Output, print_list_as, push_order};
+use crate::resources::search::push_custom_fields;
 use crate::resources::{search, ticket};
 use crate::spec;
 use eyre::{Result, bail};
+use serde_json::{Value, json};
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &RiskAction) -> Option<Result<String>> {
@@ -42,17 +42,9 @@ fn example_skeleton(method: &str, path: &str) -> Result<String> {
 
 pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        RiskAction::List {
-            register_id,
-            all,
-            expand,
-            list,
-        } => {
-            debug!(register_id, all, expand_len = expand.len(), "risk list");
-            let path = append_expand(
-                &path::build("/risk-registers/{riskRegisterId}/risks", &[&register_id])?,
-                expand,
-            );
+        RiskAction::List { register_id, all, .. } => {
+            debug!(register_id, all, "risk list");
+            let (path, list) = list_path(action)?;
             print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
         }
         RiskAction::Get {
@@ -62,12 +54,7 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
         } => get(client, config, register_id, risk_id, expand).await,
         RiskAction::Create {
             register_id,
-            title,
-            description,
-            treatment_plan,
-            impact,
-            likelihood,
-            status,
+            body,
             vendor_id,
             data,
             example: _,
@@ -75,41 +62,37 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             let register_id = register_id
                 .as_deref()
                 .ok_or_else(|| eyre::eyre!("`drata risk create` requires <register_id> (or use --example)"))?;
-            let flags = risk_flags(
-                title.as_deref(),
-                description.as_deref(),
-                treatment_plan.as_ref(),
-                *impact,
-                *likelihood,
-                status.as_ref(),
-                *vendor_id,
-            );
+            let mut flags = body_flags(body);
+            flags.set_opt("vendorId", *vendor_id);
             create(client, config, confirm, register_id, flags, data.as_deref()).await
         }
         RiskAction::Update {
             register_id,
             risk_id,
-            title,
-            description,
-            treatment_plan,
-            impact,
-            likelihood,
-            status,
+            body,
             vendor_id,
+            clear_vendor,
             data,
         } => {
-            let flags = risk_flags(
-                title.as_deref(),
-                description.as_deref(),
-                treatment_plan.as_ref(),
-                *impact,
-                *likelihood,
-                status.as_ref(),
-                *vendor_id,
-            );
+            let mut flags = body_flags(body);
+            flags
+                .set_opt("vendorId", *vendor_id)
+                .set_if("vendorId", *clear_vendor, Value::Null);
             update(client, config, confirm, register_id, risk_id, flags, data.as_deref()).await
         }
-        RiskAction::Insights { register_id } => insights(client, config, register_id).await,
+        RiskAction::Insights {
+            register_id,
+            owner_id,
+            status,
+        } => {
+            let mut q = QueryPath::new(path::build(
+                "/risk-registers/{riskRegisterId}/insights",
+                &[&register_id],
+            )?);
+            q.push_each("ownerIds[]", owner_id)
+                .push_each("status[]", status.iter().map(wire_name));
+            insights(client, config, &q.finish()).await
+        }
         RiskAction::Upload {
             register_id,
             risk_id,
@@ -131,40 +114,79 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
 // Verbs
 // ---------------------------------------------------------------------------
 
-#[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, register_id: &str, risk_id: &str, expand: &[String]) -> Result<()> {
-    debug!(register_id, risk_id, expand_len = expand.len(), "risk get");
-    let path = append_expand(
-        &path::build(
-            "/risk-registers/{riskRegisterId}/risks/{riskId}",
-            &[&register_id, &risk_id],
-        )?,
+/// The `risk list` path with every given filter, and its list flags. An error
+/// for any other verb. Pure.
+pub fn list_path(action: &RiskAction) -> Result<(String, &crate::cli::ListArgs)> {
+    let RiskAction::List {
+        register_id,
         expand,
-    );
+        title,
+        status,
+        treatment_plan,
+        min_score,
+        max_score,
+        vendor_id,
+        list,
+        ..
+    } = action
+    else {
+        bail!("internal: risk list_path on another verb");
+    };
+    let mut q = QueryPath::new(path::build("/risk-registers/{riskRegisterId}/risks", &[&register_id])?);
+    q.push_each("expand[]", expand.iter().map(wire_name))
+        .push_opt("title", title.as_deref())
+        .push_opt("status", status.as_ref().map(wire_name))
+        .push_opt("treatmentPlan", treatment_plan.as_ref().map(wire_name))
+        .push_opt("minScore", *min_score)
+        .push_opt("maxScore", *max_score)
+        .push_opt("vendorId", *vendor_id);
+    Ok((q.finish(), list))
+}
+
+#[instrument(skip(client, config))]
+async fn get(
+    client: &DrataClient,
+    config: &Config,
+    register_id: &str,
+    risk_id: &str,
+    expand: &[RiskExpand],
+) -> Result<()> {
+    debug!(register_id, risk_id, expand_len = expand.len(), "risk get");
+    let mut q = QueryPath::new(path::build(
+        "/risk-registers/{riskRegisterId}/risks/{riskId}",
+        &[&register_id, &risk_id],
+    )?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let path = q.finish();
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
 
-/// The risk body flags the user gave, as body keys. Pure.
-fn risk_flags(
-    title: Option<&str>,
-    description: Option<&str>,
-    treatment_plan: Option<&RiskTreatmentPlan>,
-    impact: Option<f64>,
-    likelihood: Option<f64>,
-    status: Option<&RiskStatus>,
-    vendor_id: Option<u64>,
-) -> Flags {
+/// The body flags the user gave, as body keys (create and update; `vendorId`
+/// is the caller's). An id list becomes `[{"id": N}]`. Pure.
+pub fn body_flags(body: &RiskBodyArgs) -> Flags {
+    let objects =
+        |ids: &Vec<u64>| (!ids.is_empty()).then(|| ids.iter().map(|id| json!({ "id": id })).collect::<Vec<_>>());
     let mut flags = Flags::new();
     flags
-        .set_opt("title", title)
-        .set_opt("description", description)
-        .set_opt("treatmentPlan", treatment_plan.map(treatment_plan_str))
-        .set_opt("impact", impact)
-        .set_opt("likelihood", likelihood)
-        .set_opt("status", status.map(risk_status_str))
-        .set_opt("vendorId", vendor_id);
+        .set_opt("title", body.title.as_deref())
+        .set_opt("description", body.description.as_deref())
+        .set_opt("treatmentPlan", body.treatment_plan.as_ref().map(wire_name))
+        .set_opt("treatmentDetails", body.treatment_details.as_deref())
+        .set_opt("impact", body.impact)
+        .set_opt("likelihood", body.likelihood)
+        .set_opt("residualImpact", body.residual_impact)
+        .set_opt("residualLikelihood", body.residual_likelihood)
+        .set_opt("status", body.status.as_ref().map(wire_name))
+        .set_opt("identifiedAt", body.identified_at.as_deref())
+        .set_if("identifiedAt", body.clear_identified_at, Value::Null)
+        .set_opt("anticipatedCompletionDate", body.anticipated_completion_date.as_deref())
+        .set_opt("completionDate", body.completion_date.as_deref())
+        .set_opt("categories", objects(&body.category_id))
+        .set_opt("owners", objects(&body.owner_id))
+        .set_opt("reviewers", objects(&body.reviewer_id))
+        .set_opt("controls", objects(&body.control_id));
     flags
 }
 
@@ -218,14 +240,9 @@ async fn update(
 }
 
 #[instrument(skip(client, config))]
-async fn insights(client: &DrataClient, config: &Config, register_id: &str) -> Result<()> {
-    debug!(register_id, "risk insights");
-    let resp = client
-        .get(&path::build(
-            "/risk-registers/{riskRegisterId}/insights",
-            &[&register_id],
-        )?)
-        .await?;
+async fn insights(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "risk insights");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
@@ -315,28 +332,22 @@ fn build_search(args: &RiskSearchArgs) -> Result<(QueryPath, Vec<String>)> {
         .push_each("ownerEmails[]", &args.owner_emails)
         .push_each("reviewerEmails[]", &args.reviewer_emails)
         .push_each("vendorNames[]", &args.vendor_names)
-        .push_each("expand[]", args.expand.iter().map(wire_name));
+        .push_opt("vendorLinked", args.vendor_linked.then_some(true))
+        .push_opt(
+            "anticipatedCompletionDateGte",
+            args.anticipated_completion_date_gte.as_deref(),
+        )
+        .push_opt(
+            "anticipatedCompletionDateLte",
+            args.anticipated_completion_date_lte.as_deref(),
+        )
+        .push_opt("completedDateGte", args.completed_date_gte.as_deref())
+        .push_opt("completedDateLte", args.completed_date_lte.as_deref());
+    push_custom_fields(&mut q, &args.custom_field, &args.custom_range_field)?;
+    q.push_each("expand[]", args.expand.iter().map(wire_name));
     push_order(&mut q, &args.list.order);
     let facets = args.facet.iter().map(wire_name).collect();
     Ok((q, facets))
-}
-
-fn treatment_plan_str(tp: &RiskTreatmentPlan) -> &'static str {
-    match tp {
-        RiskTreatmentPlan::Untreated => "UNTREATED",
-        RiskTreatmentPlan::Accept => "ACCEPT",
-        RiskTreatmentPlan::Transfer => "TRANSFER",
-        RiskTreatmentPlan::Avoid => "AVOID",
-        RiskTreatmentPlan::Mitigate => "MITIGATE",
-    }
-}
-
-fn risk_status_str(s: &RiskStatus) -> &'static str {
-    match s {
-        RiskStatus::Active => "ACTIVE",
-        RiskStatus::Archived => "ARCHIVED",
-        RiskStatus::Closed => "CLOSED",
-    }
 }
 
 #[cfg(test)]

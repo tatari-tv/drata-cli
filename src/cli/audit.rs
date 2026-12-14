@@ -31,6 +31,24 @@ pub enum DcfSuggestionDecision {
     Reject,
 }
 
+/// Sub-collections `audit list` can expand (spec `AuditListExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum AuditListExpand {
+    Auditors,
+    InternalAuditors,
+}
+
+/// Sub-collections `audit get` can expand (spec `AuditExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum AuditExpand {
+    Auditors,
+    InternalAuditors,
+    Controls,
+    DcfSuggestionsSummary,
+}
+
 /// An audit, addressed by workspace and audit id.
 #[derive(Args, Clone, Debug)]
 pub struct AuditRef {
@@ -101,6 +119,9 @@ pub enum AuditAction {
         /// Stream all pages as NDJSON instead of buffering
         #[arg(long)]
         all: bool,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<AuditListExpand>,
         #[command(flatten)]
         order: SortArgs,
     },
@@ -111,8 +132,8 @@ pub enum AuditAction {
         /// Audit ID
         audit_id: String,
         /// Sub-collections to expand (space-separated, e.g. dcfSuggestionsSummary)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<AuditExpand>,
     },
     /// Audit requests
     Request {

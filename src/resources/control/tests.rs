@@ -3,44 +3,22 @@ use super::*;
 use crate::cli::ControlAction;
 use serde_json::json;
 
+/// The `ControlAction` `drata control <args>` parses to.
+fn parse(args: &[&str]) -> ControlAction {
+    use crate::cli::{Cli, Commands};
+    use clap::Parser;
+    let cli = Cli::try_parse_from(["drata", "control"].iter().chain(args)).unwrap();
+    let Commands::Control { action } = cli.command else {
+        panic!("expected control");
+    };
+    action
+}
+
 #[test]
 fn example_only_for_create_with_flag() {
-    let create_example = ControlAction::Create {
-        data: None,
-        workspace_id: Some("w1".to_string()),
-        name: None,
-        description: None,
-        code: None,
-        question: None,
-        activity: None,
-        external_evidence_metadata: None,
-        base64_files: None,
-        example: true,
-    };
-    assert!(example_if_requested(&create_example).is_some());
-
-    let create_no_example = ControlAction::Create {
-        data: None,
-        workspace_id: Some("w1".to_string()),
-        name: Some("ctrl".to_string()),
-        description: None,
-        code: None,
-        question: None,
-        activity: None,
-        external_evidence_metadata: None,
-        base64_files: None,
-        example: false,
-    };
-    assert!(example_if_requested(&create_no_example).is_none());
-
-    let list = ControlAction::List {
-        list: Default::default(),
-        workspace_id: "w1".to_string(),
-        all: false,
-        expand: vec![],
-        required_approvals: None,
-    };
-    assert!(example_if_requested(&list).is_none());
+    assert!(example_if_requested(&parse(&["create", "--example"])).is_some());
+    assert!(example_if_requested(&parse(&["create", "w1", "--name", "ctrl"])).is_none());
+    assert!(example_if_requested(&parse(&["list", "w1"])).is_none());
 }
 
 /// `build_create_body` from flags alone, no `--data`.
@@ -53,15 +31,15 @@ fn create_body(
     meta: &str,
     files: &str,
 ) -> Result<Value> {
-    let flags = create_flags(
-        Some(name),
-        Some(description),
-        Some(code),
-        question,
-        activity,
-        Some(meta),
-        Some(files),
-    )?;
+    let body = ControlBodyArgs {
+        name: Some(name.to_string()),
+        description: Some(description.to_string()),
+        code: Some(code.to_string()),
+        question: question.map(str::to_string),
+        activity: activity.map(str::to_string),
+        ..Default::default()
+    };
+    let flags = create_flags(&body, Some(meta), Some(files))?;
     build_create_body(flags, None)
 }
 
@@ -112,7 +90,13 @@ fn control_create_evidence_defaults_never_overwrite_data() {
     assert_eq!(external_evidence_metadata, None);
     assert_eq!(base64_files, None);
     // Absent from flags and --data: the spec-required fields default to "[]".
-    let flags = create_flags(Some("n"), Some("d"), Some("C-1"), None, None, None, None).unwrap();
+    let body = ControlBodyArgs {
+        name: Some("n".into()),
+        description: Some("d".into()),
+        code: Some("C-1".into()),
+        ..Default::default()
+    };
+    let flags = create_flags(&body, None, None).unwrap();
     let body = build_create_body(flags.clone(), None).unwrap();
     assert_eq!(body["externalEvidenceMetadata"], json!("[]"));
     assert_eq!(body["base64Files"], json!("[]"));
@@ -123,12 +107,52 @@ fn control_create_evidence_defaults_never_overwrite_data() {
 }
 
 #[test]
-fn control_list_path_encodes_required_approvals() {
-    use crate::cli::RequiredApprovals;
-    let path = build_list_path("1", Some(&RequiredApprovals::NeedsApproval), &["owners".to_string()]).unwrap();
+fn control_list_path_encodes_every_filter() {
+    let ControlAction::List { filters, expand, .. } = parse(&[
+        "list",
+        "1",
+        "--required-approvals",
+        "NEEDS_APPROVAL",
+        "--monitored",
+        "true",
+        "--ticket-status",
+        "IN_PROGRESS",
+        "--policy-id",
+        "4",
+        "--archived",
+        "false",
+        "--expand",
+        "owners",
+    ]) else {
+        panic!("expected list");
+    };
     assert_eq!(
-        path,
-        "/workspaces/1/controls?requiredApprovals=NEEDS_APPROVAL&expand%5B%5D=owners"
+        build_list_path("1", &filters, &expand).unwrap(),
+        "/workspaces/1/controls?isMonitored=true&ticketStatus=IN_PROGRESS&policyId=4&isArchived=false\
+         &requiredApprovals=NEEDS_APPROVAL&expand%5B%5D=owners"
     );
-    assert_eq!(build_list_path("1", None, &[]).unwrap(), "/workspaces/1/controls");
+    assert_eq!(
+        build_list_path("1", &ControlFilters::default(), &[]).unwrap(),
+        "/workspaces/1/controls"
+    );
+}
+
+#[test]
+fn body_flags_send_id_lists_only_when_given() {
+    let ControlAction::Update { body, .. } = parse(&["update", "1", "2", "--report-id", "3", "4", "--owner-id", "9"])
+    else {
+        panic!("expected update");
+    };
+    let body = data::merge_value(None, body_flags(&body)).unwrap();
+    assert_eq!(body, json!({"reportIds": [3, 4], "ownersIds": [9]}));
+}
+
+#[test]
+fn create_example_is_a_sendable_body() {
+    let example: Value = serde_json::from_str(&create_example().unwrap()).unwrap();
+    assert!(example.get("externalEvidence").is_none());
+    for key in ["base64Files", "externalEvidenceMetadata"] {
+        let text = example[key].as_str().unwrap_or_else(|| panic!("{key} is a string"));
+        assert!(serde_json::from_str::<Value>(text).unwrap().is_array(), "{key}");
+    }
 }

@@ -6,16 +6,18 @@
 //!
 //! All four verbs (list/get/create/update) plus delete. No multipart operations.
 
-use crate::cli::{ListArgs, RegisterAction};
+use crate::cli::RegisterAction;
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
+use crate::query::{QueryPath, wire_name};
 use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
+use serde_json::Value;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &RegisterAction) -> Option<Result<String>> {
@@ -32,28 +34,42 @@ fn example_skeleton(method: &str, path: &str) -> Result<String> {
 
 pub async fn handle(action: &RegisterAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        RegisterAction::List { list: args } => list(client, config, args).await,
+        RegisterAction::List { list: args, .. } => print_list(client, config, &list_path(action), args).await,
         RegisterAction::Get { register_id } => get(client, config, register_id).await,
         RegisterAction::Create {
             name,
             description,
+            clear_description,
             owner_ids,
             workspace_ids,
             data,
             example: _,
         } => {
-            let flags = register_flags(name.as_deref(), description.as_deref(), owner_ids, workspace_ids);
+            let flags = register_flags(
+                name.as_deref(),
+                description.as_deref(),
+                *clear_description,
+                owner_ids,
+                workspace_ids,
+            );
             create(client, config, confirm, flags, data.as_deref()).await
         }
         RegisterAction::Update {
             register_id,
             name,
             description,
+            clear_description,
             owner_ids,
             workspace_ids,
             data,
         } => {
-            let flags = register_flags(name.as_deref(), description.as_deref(), owner_ids, workspace_ids);
+            let flags = register_flags(
+                name.as_deref(),
+                description.as_deref(),
+                *clear_description,
+                owner_ids,
+                workspace_ids,
+            );
             update(client, config, confirm, register_id, flags, data.as_deref()).await
         }
         RegisterAction::Remove { register_id } => remove(client, config, confirm, register_id).await,
@@ -64,10 +80,24 @@ pub async fn handle(action: &RegisterAction, client: &DrataClient, config: &Conf
 // Verbs
 // ---------------------------------------------------------------------------
 
-#[instrument(skip_all)]
-async fn list(client: &DrataClient, config: &Config, args: &ListArgs) -> Result<()> {
-    debug!("register list");
-    print_list(client, config, "/risk-registers", args).await
+/// The `register list` path with every given filter; `/risk-registers` for
+/// any other verb. Pure.
+pub fn list_path(action: &RegisterAction) -> String {
+    let mut q = QueryPath::new("/risk-registers");
+    if let RegisterAction::List {
+        name,
+        owner_id,
+        workspace_id,
+        expand,
+        ..
+    } = action
+    {
+        q.push_opt("name", name.as_deref())
+            .push_each("ownerIds[]", owner_id)
+            .push_each("workspaceIds[]", workspace_id)
+            .push_each("expand[]", expand.iter().map(wire_name));
+    }
+    q.finish()
 }
 
 #[instrument(skip(client, config))]
@@ -85,6 +115,7 @@ async fn get(client: &DrataClient, config: &Config, register_id: &str) -> Result
 fn register_flags(
     name: Option<&str>,
     description: Option<&str>,
+    clear_description: bool,
     owner_ids: &Option<Vec<u64>>,
     workspace_ids: &Option<Vec<u64>>,
 ) -> Flags {
@@ -92,6 +123,7 @@ fn register_flags(
     flags
         .set_opt("name", name)
         .set_opt("description", description)
+        .set_if("description", clear_description, Value::Null)
         .set_opt("ownerIds", owner_ids.clone())
         .set_opt("workspaceIds", workspace_ids.clone());
     flags

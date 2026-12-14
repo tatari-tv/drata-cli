@@ -172,7 +172,9 @@ drata risk get <register_id> <risk_id>
 drata risk create <register_id> --example
 drata risk create <register_id> --title "Password Policies" --description "..." --treatment-plan MITIGATE --impact 4 --likelihood 3
 drata risk update <register_id> <risk_id> --status CLOSED
-drata risk insights <register_id>
+drata risk update <register_id> <risk_id> --clear-vendor          # vendorId: null, the risk is internal again
+drata risk list <register_id> --status ACTIVE --min-score 10 --expand owners
+drata risk insights <register_id> --status ACTIVE --owner-id 7
 drata risk upload <register_id> <risk_id> --file ./evidence.pdf            # one or more --file
 drata risk upload <register_id> <risk_id> --file ./a.pdf ./b.pdf
 drata risk remove <register_id> <risk_id>
@@ -188,11 +190,12 @@ drata risk ticket create <register_id> <risk_id> --example
 
 ```
 drata control list <workspace_id>
-drata control get <workspace_id> <control_id>
+drata control get <workspace_id> <control_id>                   # or code:DCF-37
+drata control list <workspace_id> --has-evidence false --archived false --expand owners
 drata control create <workspace_id> --example
 drata control create <workspace_id> --name "Access Control" --description "..." --code "AC-1"
 drata control update <workspace_id> <control_id> --name "Updated"
-drata control requirements <workspace_id> <control_id>
+drata control requirements <workspace_id> <control_id> --framework-tag SOC_2
 drata control compare <workspace_id> --control-ids 1 2 3
 drata control ticket list <workspace_id> <control_id>
 drata control ticket link <workspace_id> <control_id> https://example.atlassian.net/browse/SEC-1
@@ -391,7 +394,7 @@ drata compliance-check-exclusion remove <workspace_id> --target-id 1 2 --complia
 drata framework list <workspace_id>
 drata framework create <workspace_id> --example
 drata framework create <workspace_id> --name "SOC 2" --short-name "SOC2" --description "..."
-drata framework update <workspace_id> <framework_id> --name "Updated"
+drata framework update <workspace_id> <framework_id> --name "Updated" --short-name "UPD"
 drata framework requirements <workspace_id> <framework_id>
 drata framework requirement controls <workspace_id> <framework_id> <requirement_id>
 ```
@@ -436,8 +439,10 @@ drata user role-users <role_id>
 drata monitor list <workspace_id>
 drata monitor get <workspace_id> <test_id>
 drata monitor update <workspace_id> <test_id> --enabled false
+drata monitor update <workspace_id> <test_id> --clear-description
+drata monitor list <workspace_id> --check-result-status FAILED --test-source CUSTOM
 drata monitor exclusions <workspace_id> <test_id>
-drata monitor failures <workspace_id> <test_id>
+drata monitor failures <workspace_id> <test_id> --include-exclusions   # prints {data, lastCheck}
 drata monitor passes <workspace_id> <test_id>
 drata monitor create <workspace_id> --example
 drata monitor validate-recipe <workspace_id> --example     # exits 1 when the recipe is invalid
@@ -485,6 +490,7 @@ drata audit request dcf-suggestion run-action <workspace_id> <audit_id> <request
 ```
 drata event list --created-at-start 2026-12-01T00:00:00Z --created-at-end 2026-12-02T00:00:00Z
 drata event list --type POLICY_DOWNLOADED --user-id 42 --expand user
+drata event list --no-user --created-at-start 2026-12-01T00:00:00Z   # events with no user (userId sent blank)
 drata event get <event_id> --expand metadata
 drata event list --all       # stream all pages as NDJSON
 drata event list --limit 100 # stop after 100 events

@@ -672,8 +672,8 @@ fn vendor_list_and_control_list_enums_match_the_spec() {
 fn risk_search_enums_match_the_spec() {
     let all = "/risks-search";
     let scoped = "/risk-registers/{riskRegisterId}/risks-search";
-    same::<RiskSearchExpand>(all, "expand[]");
-    same::<RiskSearchExpand>(scoped, "expand[]");
+    same::<RiskExpand>(all, "expand[]");
+    same::<RiskExpand>(scoped, "expand[]");
     same::<RiskSearchFacet>(all, "facets[]");
     // The one-register search takes every facet but `riskRegisterId`, which
     // `risk search --register-id` refuses before any request.
@@ -713,6 +713,43 @@ fn request_values(method: &str, path: &str, content_type: &str, field: &str) -> 
         .iter()
         .map(|v| v.as_str().expect("string enum").to_string())
         .collect()
+}
+
+#[test]
+fn control_monitor_framework_audit_register_and_risk_enums_match_the_spec() {
+    let controls = "/workspaces/{workspaceId}/controls";
+    same::<ControlExpand>(controls, "expand[]");
+    same::<ControlExpand>("/workspaces/{workspaceId}/controls/{controlId}", "expand[]");
+    same::<ControlTicketStatus>(controls, "ticketStatus");
+    same::<FrameworkTag>(
+        "/workspaces/{workspaceId}/controls/{controlId}/requirements",
+        "frameworkTag",
+    );
+    same::<FrameworkTag>("/workspaces/{workspaceId}/framework-requirements", "frameworkTag");
+    same::<FrameworkRequirementsExpand>(
+        "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements",
+        "expand[]",
+    );
+    let tests = "/workspaces/{workspaceId}/monitoring-tests";
+    same::<CheckResultStatus>(tests, "checkResultStatus");
+    same::<CheckStatus>(tests, "checkStatus");
+    same::<CheckType>(tests, "type");
+    same::<TestSource>(tests, "testSource");
+    same::<MonitorExpand>(tests, "expand[]");
+    same::<MonitorExpand>("/workspaces/{workspaceId}/monitoring-tests/{testId}", "expand[]");
+    for results in ["failures", "passes"] {
+        same::<MonitorResultExpand>(&format!("{tests}/{{testId}}/{results}"), "expand[]");
+    }
+    same::<MonitorExclusionExpand>(&format!("{tests}/{{testId}}/exclusions"), "expand[]");
+    same::<AuditListExpand>("/workspaces/{workspaceId}/audits", "expand[]");
+    same::<AuditExpand>("/workspaces/{workspaceId}/audits/{auditId}", "expand[]");
+    same::<RegisterExpand>("/risk-registers", "expand[]");
+    let risks = "/risk-registers/{riskRegisterId}/risks";
+    same::<RiskExpand>(risks, "expand[]");
+    same::<RiskExpand>("/risk-registers/{riskRegisterId}/risks/{riskId}", "expand[]");
+    same::<RiskStatus>(risks, "status");
+    same::<RiskTreatmentPlan>(risks, "treatmentPlan");
+    same::<RiskStatus>("/risk-registers/{riskRegisterId}/insights", "status[]");
 }
 
 #[test]

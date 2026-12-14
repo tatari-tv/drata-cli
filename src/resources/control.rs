@@ -1,23 +1,24 @@
 //! `drata control ...` - controls in a workspace.
 //!
 //! All paths are workspace-scoped: `/workspaces/{workspaceId}/controls/...`.
-//! No enum body fields - the spec uses free-text for control fields.
-//! Confirmed camelCase: `controlId`, `workspaceId`.
+//! A control id may be `code:<CODE>` (the spec's `oneOf` number / code).
 //!
-//! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation.
-//! Control create sends JSON. The spec requires `externalEvidenceMetadata` and
-//! `base64Files`, both JSON arrays carried as strings; they default to `"[]"`.
+//! Create and update share the body flags (`ControlBodyArgs`); `customFields`
+//! rides `--data`. Create sends JSON. The spec requires
+//! `externalEvidenceMetadata` and `base64Files`, both JSON arrays carried as
+//! strings; they default to `"[]"`. `--example` prints a body `--data` can
+//! send: those two as JSON strings, and no `externalEvidence` (binary files,
+//! multipart only).
 
-use crate::cli::{ControlAction, ControlTicketAction, RequiredApprovals};
+use crate::cli::{ControlAction, ControlBodyArgs, ControlExpand, ControlFilters, ControlTicketAction, SortArgs};
 use crate::client::{DrataClient, encode_query};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
-use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list, print_list_as};
+use crate::resources::list::{Output, ordered, print_list, print_list_as};
 use crate::resources::ticket;
 use crate::spec;
 use eyre::{Result, bail};
@@ -26,9 +27,7 @@ use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &ControlAction) -> Option<Result<String>> {
     match action {
-        ControlAction::Create { example: true, .. } => {
-            Some(example_skeleton("POST", "/workspaces/{workspaceId}/controls"))
-        }
+        ControlAction::Create { example: true, .. } => Some(create_example()),
         ControlAction::Ticket {
             action: ControlTicketAction::Create { args, .. },
         } => ticket::create_example(args, ticket::CONTROL_CREATE_SPEC_PATH),
@@ -36,9 +35,29 @@ pub fn example_if_requested(action: &ControlAction) -> Option<Result<String>> {
     }
 }
 
-fn example_skeleton(method: &str, path: &str) -> Result<String> {
-    spec::example_for_operation(crate::backend::Backend::Drata, method, path)?
-        .ok_or_else(|| eyre::eyre!("operation `{} {}` has no JSON request body", method, path))
+/// The `create --example` body: the spec's example, made sendable. The spec
+/// types `base64Files` and `externalEvidenceMetadata` as strings but its
+/// example shows arrays, so each array is re-encoded as a JSON string; and
+/// `externalEvidence` (binary files) is dropped, since a JSON body cannot
+/// carry it.
+pub fn create_example() -> Result<String> {
+    let text = spec::example_for_operation(
+        crate::backend::Backend::Drata,
+        "POST",
+        "/workspaces/{workspaceId}/controls",
+    )?
+    .ok_or_else(|| eyre::eyre!("operation `POST /workspaces/{{workspaceId}}/controls` has no JSON request body"))?;
+    let mut example: Value = serde_json::from_str(&text)?;
+    let object = example
+        .as_object_mut()
+        .ok_or_else(|| eyre::eyre!("the control create example is not an object"))?;
+    object.remove("externalEvidence");
+    for key in ["base64Files", "externalEvidenceMetadata"] {
+        if let Some(value) = object.get_mut(key).filter(|v| !v.is_string()) {
+            *value = json!(serde_json::to_string(value)?);
+        }
+    }
+    Ok(format!("{}\n", serde_json::to_string_pretty(&example)?))
 }
 
 pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
@@ -47,24 +66,21 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             workspace_id,
             all,
             expand,
-            required_approvals,
+            filters,
             list,
         } => {
-            let path = build_list_path(workspace_id, required_approvals.as_ref(), expand)?;
+            let path = build_list_path(workspace_id, filters, expand)?;
             print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
         }
         ControlAction::Get {
             workspace_id,
             control_id,
             expand,
-        } => get(client, config, workspace_id, control_id, expand).await,
+            order,
+        } => get(client, config, workspace_id, control_id, expand, order).await,
         ControlAction::Create {
             workspace_id,
-            name,
-            description,
-            code,
-            question,
-            activity,
+            body,
             external_evidence_metadata,
             base64_files,
             data,
@@ -73,39 +89,22 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             let workspace_id = workspace_id
                 .as_deref()
                 .ok_or_else(|| eyre::eyre!("`drata control create` requires <workspace_id> (or use --example)"))?;
-            let flags = create_flags(
-                name.as_deref(),
-                description.as_deref(),
-                code.as_deref(),
-                question.as_deref(),
-                activity.as_deref(),
-                external_evidence_metadata.as_deref(),
-                base64_files.as_deref(),
-            )?;
+            let flags = create_flags(body, external_evidence_metadata.as_deref(), base64_files.as_deref())?;
             create(client, config, confirm, workspace_id, flags, data.as_deref()).await
         }
         ControlAction::Update {
             workspace_id,
             control_id,
-            name,
-            description,
-            question,
-            activity,
+            body,
             data,
         } => {
-            let mut flags = Flags::new();
-            flags
-                .set_opt("name", name.as_deref())
-                .set_opt("description", description.as_deref())
-                .set_opt("question", question.as_deref())
-                .set_opt("activity", activity.as_deref());
             update(
                 client,
                 config,
                 confirm,
                 workspace_id,
                 control_id,
-                flags,
+                body_flags(body),
                 data.as_deref(),
             )
             .await
@@ -113,13 +112,19 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
         ControlAction::Requirements {
             workspace_id,
             control_id,
+            framework_tag,
+            exclude_id,
+            framework_slug,
             list,
         } => {
-            let path = path::build(
+            let mut q = QueryPath::new(path::build(
                 "/workspaces/{workspaceId}/controls/{controlId}/requirements",
                 &[&workspace_id, &control_id],
-            )?;
-            print_list(client, config, &path, list).await
+            )?);
+            q.push_each("frameworkTag", framework_tag.iter().map(wire_name))
+                .push_each("excludeIds", exclude_id)
+                .push_opt("frameworkSlug", framework_slug.as_deref());
+            print_list(client, config, &q.finish(), list).await
         }
         ControlAction::Compare {
             workspace_id,
@@ -136,16 +141,21 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
 // Verbs
 // ---------------------------------------------------------------------------
 
-/// Build the `GET .../controls` path with the `requiredApprovals` filter and
-/// `expand[]`. Pure.
-fn build_list_path(
-    workspace_id: &str,
-    required_approvals: Option<&RequiredApprovals>,
-    expand: &[String],
-) -> Result<String> {
+/// Build the `GET .../controls` path with every given filter and `expand[]`. Pure.
+pub fn build_list_path(workspace_id: &str, filters: &ControlFilters, expand: &[ControlExpand]) -> Result<String> {
     let mut q = QueryPath::new(controls_path(workspace_id)?);
-    q.push_opt("requiredApprovals", required_approvals.map(wire_name));
-    Ok(append_expand(&q.finish(), expand))
+    q.push_opt("isMonitored", filters.monitored)
+        .push_opt("isReady", filters.ready)
+        .push_opt("hasEvidence", filters.has_evidence)
+        .push_opt("hasPolicy", filters.has_policy)
+        .push_opt("hasPassingTest", filters.has_passing_test)
+        .push_opt("ticketStatus", filters.ticket_status.as_ref().map(wire_name))
+        .push_opt("policyId", filters.policy_id)
+        .push_opt("isEnabled", filters.enabled)
+        .push_opt("isArchived", filters.archived)
+        .push_opt("requiredApprovals", filters.required_approvals.as_ref().map(wire_name))
+        .push_each("expand[]", expand.iter().map(wire_name));
+    Ok(q.finish())
 }
 
 /// `/workspaces/{w}/controls`. Pure.
@@ -161,16 +171,19 @@ fn control_path(workspace_id: &str, control_id: &str) -> Result<String> {
     )
 }
 
-#[instrument(skip(client, config))]
+#[instrument(skip(client, config, order))]
 async fn get(
     client: &DrataClient,
     config: &Config,
     workspace_id: &str,
     control_id: &str,
-    expand: &[String],
+    expand: &[ControlExpand],
+    order: &SortArgs,
 ) -> Result<()> {
     debug!(workspace_id, control_id, expand_len = expand.len(), "control get");
-    let path = append_expand(&control_path(workspace_id, control_id)?, expand);
+    let mut q = QueryPath::new(control_path(workspace_id, control_id)?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let path = ordered(q.finish(), order);
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -250,15 +263,29 @@ async fn compare(client: &DrataClient, config: &Config, workspace_id: &str, cont
 // Helpers
 // ---------------------------------------------------------------------------
 
+/// The body flags the user gave, as body keys (create and update). Pure.
+pub fn body_flags(body: &ControlBodyArgs) -> Flags {
+    let ids = |v: &Vec<u64>| (!v.is_empty()).then(|| v.clone());
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", body.name.as_deref())
+        .set_opt("description", body.description.as_deref())
+        .set_opt("code", body.code.as_deref())
+        .set_opt("question", body.question.as_deref())
+        .set_opt("activity", body.activity.as_deref())
+        .set_opt("reportIds", ids(&body.report_id))
+        .set_opt("policyIds", ids(&body.policy_id))
+        .set_opt("requirementIds", ids(&body.requirement_id))
+        .set_opt("ownersIds", ids(&body.owner_id))
+        .set_opt("testIds", ids(&body.test_id));
+    flags
+}
+
 /// The create flags the user gave, as body keys. The two evidence flags must
 /// each be a JSON array; they are sent as strings, which is what the spec
 /// types them.
 fn create_flags(
-    name: Option<&str>,
-    description: Option<&str>,
-    code: Option<&str>,
-    question: Option<&str>,
-    activity: Option<&str>,
+    body: &ControlBodyArgs,
     external_evidence_metadata: Option<&str>,
     base64_files: Option<&str>,
 ) -> Result<Flags> {
@@ -268,13 +295,8 @@ fn create_flags(
     if let Some(files) = base64_files {
         require_json_array("--base64-files", files)?;
     }
-    let mut flags = Flags::new();
+    let mut flags = body_flags(body);
     flags
-        .set_opt("name", name)
-        .set_opt("description", description)
-        .set_opt("code", code)
-        .set_opt("question", question)
-        .set_opt("activity", activity)
         .set_opt("externalEvidenceMetadata", external_evidence_metadata)
         .set_opt("base64Files", base64_files);
     Ok(flags)

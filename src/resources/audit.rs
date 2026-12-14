@@ -10,13 +10,13 @@
 
 pub mod dcf;
 
-use crate::cli::{AuditAction, AuditRequestAction};
+use crate::cli::{AuditAction, AuditExpand, AuditRequestAction};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::expand::append_expand;
 use crate::output::print_value;
 use crate::path;
+use crate::query::{QueryPath, wire_name};
 use crate::resources::list::{Output, print_sorted_as};
 use eyre::Result;
 use tracing::{debug, instrument};
@@ -26,11 +26,13 @@ pub async fn handle(action: &AuditAction, client: &DrataClient, config: &Config,
         AuditAction::List {
             workspace_id,
             all,
+            expand,
             order,
         } => {
             debug!(workspace_id, all, "audit list");
-            let path = path::build("/workspaces/{workspaceId}/audits", &[&workspace_id])?;
-            print_sorted_as(client, config, &path, order, Output { all: *all, limit: None }).await
+            let mut q = QueryPath::new(path::build("/workspaces/{workspaceId}/audits", &[&workspace_id])?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            print_sorted_as(client, config, &q.finish(), order, Output { all: *all, limit: None }).await
         }
         AuditAction::Get {
             workspace_id,
@@ -62,16 +64,15 @@ async fn get(
     config: &Config,
     workspace_id: &str,
     audit_id: &str,
-    expand: &[String],
+    expand: &[AuditExpand],
 ) -> Result<()> {
     debug!(workspace_id, audit_id, expand_len = expand.len(), "audit get");
-    let path = append_expand(
-        &path::build(
-            "/workspaces/{workspaceId}/audits/{auditId}",
-            &[&workspace_id, &audit_id],
-        )?,
-        expand,
-    );
+    let mut q = QueryPath::new(path::build(
+        "/workspaces/{workspaceId}/audits/{auditId}",
+        &[&workspace_id, &audit_id],
+    )?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let path = q.finish();
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())

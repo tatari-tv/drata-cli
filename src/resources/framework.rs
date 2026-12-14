@@ -10,13 +10,14 @@
 //!
 //! Phase 4 adds: confirm-on-mutation.
 
-use crate::cli::{FrameworkAction, FrameworkRequirementAction};
+use crate::cli::{FrameworkAction, FrameworkBodyArgs, FrameworkRequirementAction};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
+use crate::query::{QueryPath, wire_name};
 use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
@@ -43,14 +44,24 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        FrameworkAction::List { workspace_id, list } => {
-            print_list(client, config, &frameworks_path(workspace_id)?, list).await
+        FrameworkAction::List {
+            workspace_id,
+            name,
+            exclude_id,
+            ready,
+            enabled,
+            list,
+        } => {
+            let mut q = QueryPath::new(frameworks_path(workspace_id)?);
+            q.push_opt("name", name.as_deref())
+                .push_each("excludeIds", exclude_id)
+                .push_opt("isReady", *ready)
+                .push_opt("isEnabled", *enabled);
+            print_list(client, config, &q.finish(), list).await
         }
         FrameworkAction::Create {
             workspace_id,
-            name,
-            short_name,
-            description,
+            body,
             data,
             example: _,
         } => {
@@ -58,24 +69,15 @@ pub async fn handle(
             let workspace_id = workspace_id
                 .as_deref()
                 .ok_or_else(|| eyre::eyre!("`drata framework create` requires <workspace_id> (or use --example)"))?;
-            let mut flags = Flags::new();
-            flags
-                .set_opt("name", name.as_deref())
-                .set_opt("shortName", short_name.as_deref())
-                .set_opt("description", description.as_deref());
-            create(client, config, confirm, workspace_id, flags, data.as_deref()).await
+            create(client, config, confirm, workspace_id, body_flags(body), data.as_deref()).await
         }
         FrameworkAction::Update {
             workspace_id,
             framework_id,
-            name,
-            description,
+            body,
             data,
         } => {
-            let mut flags = Flags::new();
-            flags
-                .set_opt("name", name.as_deref())
-                .set_opt("description", description.as_deref());
+            let flags = body_flags(body);
             update(
                 client,
                 config,
@@ -90,13 +92,21 @@ pub async fn handle(
         FrameworkAction::Requirements {
             workspace_id,
             framework_id,
+            expand,
+            ready,
+            in_scope,
+            exclude_id,
             list,
         } => {
-            let path = path::build(
+            let mut q = QueryPath::new(path::build(
                 "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements",
                 &[&workspace_id, &framework_id],
-            )?;
-            print_list(client, config, &path, list).await
+            )?);
+            q.push_each("expand[]", expand.iter().map(wire_name))
+                .push_opt("isReady", *ready)
+                .push_opt("isInScope", *in_scope)
+                .push_each("excludeIds", exclude_id);
+            print_list(client, config, &q.finish(), list).await
         }
         FrameworkAction::Requirement {
             action:
@@ -169,6 +179,16 @@ async fn update(
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
+}
+
+/// The body flags the user gave, as body keys (create and update). Pure.
+pub fn body_flags(body: &FrameworkBodyArgs) -> Flags {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", body.name.as_deref())
+        .set_opt("shortName", body.short_name.as_deref())
+        .set_opt("description", body.description.as_deref());
+    flags
 }
 
 fn requirement_controls_path(workspace_id: &str, framework_id: &str, requirement_id: &str) -> Result<String> {

@@ -5,6 +5,7 @@ use crate::cli::{ComplianceCheckStatus, PersonnelSearchArgs};
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::list::push_order;
+use crate::resources::search::push_custom_fields;
 use eyre::{Result, bail};
 
 /// The spec's `maxLength` on `q`, `firstName` and `lastName`.
@@ -37,27 +38,7 @@ pub fn build_search(args: &PersonnelSearchArgs) -> Result<(QueryPath, Vec<String
         .push_opt("syncStatus", args.sync_status.as_ref().map(wire_name))
         .push_each("idpConnectionIds[]", &args.idp_connection_id)
         .push_each("hrisConnectionIds[]", &args.hris_connection_id);
-    for (i, filter) in args.custom_field.iter().enumerate() {
-        let (field, value) = split_filter("--custom-field", filter)?;
-        q.push(&format!("customFields[{i}][{}]", field_key(field)), field)
-            .push(&format!("customFields[{i}][value]"), value);
-    }
-    for (i, filter) in args.custom_range_field.iter().enumerate() {
-        let (field, range) = split_filter("--custom-range-field", filter)?;
-        let (gte, lte) = range
-            .split_once("..")
-            .ok_or_else(|| eyre::eyre!("--custom-range-field `{filter}`: expected <id|name>=<gte>..<lte>"))?;
-        if gte.is_empty() && lte.is_empty() {
-            bail!("--custom-range-field `{filter}`: give at least one of gte or lte");
-        }
-        q.push(&format!("customRangeFields[{i}][{}]", field_key(field)), field);
-        if !gte.is_empty() {
-            q.push(&format!("customRangeFields[{i}][gte]"), gte);
-        }
-        if !lte.is_empty() {
-            q.push(&format!("customRangeFields[{i}][lte]"), lte);
-        }
-    }
+    push_custom_fields(&mut q, &args.custom_field, &args.custom_range_field)?;
     q.push_each("expand[]", args.expand.iter().map(wire_name));
     push_order(&mut q, &args.list.order);
     let facets = args.facet.iter().map(wire_name).collect();
@@ -82,19 +63,6 @@ fn status_filters(args: &PersonnelSearchArgs) -> [(&'static str, &Vec<Compliance
         ("autoUpdatesStatus[]", &args.auto_updates_status),
         ("lockScreenStatus[]", &args.lock_screen_status),
     ]
-}
-
-/// `<id|name>=<rest>` split at the first `=`. Pure.
-fn split_filter<'a>(flag: &str, filter: &'a str) -> Result<(&'a str, &'a str)> {
-    match filter.split_once('=') {
-        Some((field, rest)) if !field.is_empty() => Ok((field, rest)),
-        _ => bail!("{flag} `{filter}`: expected <id|name>=<value>"),
-    }
-}
-
-/// A numeric field reference is a `customFieldId`, anything else a `name`.
-fn field_key(field: &str) -> &'static str {
-    if field.parse::<u64>().is_ok() { "customFieldId" } else { "name" }
 }
 
 #[cfg(test)]

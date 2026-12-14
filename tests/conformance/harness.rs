@@ -2,7 +2,7 @@
 //! the clap leaf a row reaches, the flag a spec name maps to, and one
 //! dispatch against a shared wiremock server.
 
-use super::renames::RENAMES;
+use super::renames::{RENAMES, Role};
 use super::spec;
 use super::table::{Response, Row, rows};
 use clap::{CommandFactory, Parser};
@@ -97,12 +97,21 @@ pub fn kebab(name: &str) -> String {
 /// The long flag spec name `name` maps to on `method path`: the op's rename,
 /// else the every-op rename, else `kebab(name)`.
 pub fn flag_for(method: &str, path: &str, name: &str) -> String {
-    RENAMES
-        .iter()
-        .find(|r| r.name == name && r.op == Some((method, path)))
-        .or_else(|| RENAMES.iter().find(|r| r.name == name && r.op.is_none()))
+    renamed(method, path, name, Role::Set).unwrap_or_else(|| kebab(name))
+}
+
+/// The long flag that clears nullable body field `name` on `method path`: the
+/// op's `Role::Clear` rename, else `clear-<kebab(name)>`.
+pub fn clear_flag_for(method: &str, path: &str, name: &str) -> String {
+    renamed(method, path, name, Role::Clear).unwrap_or_else(|| format!("clear-{}", kebab(name)))
+}
+
+fn renamed(method: &str, path: &str, name: &str, role: Role) -> Option<String> {
+    let rows = || RENAMES.iter().filter(|r| r.name == name && r.role == role);
+    rows()
+        .find(|r| r.op == Some((method, path)))
+        .or_else(|| rows().find(|r| r.op.is_none()))
         .map(|r| r.flag.to_string())
-        .unwrap_or_else(|| kebab(name))
 }
 
 fn template(response: Response) -> ResponseTemplate {

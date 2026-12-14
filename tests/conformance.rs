@@ -18,8 +18,8 @@ mod renames;
 mod spec;
 
 use harness::{
-    OBJECT_SAMPLES, arg, conflicts, content_type, domain_rows, flag_for, kebab, leaf, multipart_names, path_segments,
-    possible_values, query_pairs, run,
+    OBJECT_SAMPLES, arg, clear_flag_for, conflicts, content_type, domain_rows, flag_for, leaf, multipart_names,
+    path_segments, possible_values, query_pairs, run,
 };
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -32,12 +32,14 @@ use wiremock::MockServer;
 const CONFORMANCE_DOMAIN: &[&str] = &[
     "Assets",
     "Audit Requests",
+    "Audits",
     "Background Checks",
     "Company",
     "Compliance Check Exclusions",
     "Control Notes",
     "Control Owners",
     "Control Tickets",
+    "Controls",
     "Custom Connections",
     "Custom Data Records",
     "Device Documents",
@@ -45,9 +47,11 @@ const CONFORMANCE_DOMAIN: &[&str] = &[
     "Events",
     "Evidence",
     "Evidence Library",
+    "Frameworks",
     "Groups",
     "HRIS User Identities",
     "Monitoring Test Tickets",
+    "Monitoring Tests",
     "Personnel",
     "Policies",
     "Policy Languages",
@@ -55,7 +59,9 @@ const CONFORMANCE_DOMAIN: &[&str] = &[
     "Risk Documents",
     "Risk Library",
     "Risk Notes",
+    "Risk Registers",
     "Risk Tickets",
+    "Risks",
     "Standard Connections",
     "Tasks",
     "Ticketing Connections",
@@ -446,9 +452,13 @@ fn enums(op: &'static Value) -> Vec<(String, Vec<String>)> {
 }
 
 /// Test 6: Every enum param or body field that has a flag offers exactly the spec
-/// values. A free-string flag for an enum fails.
-#[test]
-fn enum_flags_match_spec() {
+/// values. A free-string flag for an enum fails. One command can serve two ops
+/// whose enums differ (`risk search` with and without `--register-id`): a value
+/// the flag offers beyond this op's is allowed only when this row's argv with
+/// that value is refused before any request.
+#[tokio::test]
+async fn enum_flags_match_spec() {
+    let server = MockServer::start().await;
     let mut failures = Vec::new();
     for (row, op) in domain_rows(CONFORMANCE_DOMAIN) {
         let (cmd, _) = leaf(row.argv);
@@ -459,11 +469,30 @@ fn enum_flags_match_spec() {
             };
             let offered: BTreeSet<String> = possible_values(a).into_iter().collect();
             let spec_values: BTreeSet<String> = values.into_iter().collect();
-            if offered != spec_values {
+            let missing: Vec<&String> = spec_values.difference(&offered).collect();
+            if !missing.is_empty() || offered.is_empty() {
                 failures.push(format!(
                     "{}: --{flag} offers {offered:?}, spec `{name}` is {spec_values:?}",
                     label(row)
                 ));
+                continue;
+            }
+            for extra in offered.difference(&spec_values) {
+                let flag_arg = format!("--{flag}");
+                let argv: Vec<&str> = row
+                    .argv
+                    .iter()
+                    .copied()
+                    .chain([flag_arg.as_str(), extra.as_str()])
+                    .collect();
+                let outcome = run(&server, &argv, row.response).await;
+                if outcome.result.is_ok() || !outcome.requests.is_empty() {
+                    failures.push(format!(
+                        "{}: --{flag} offers `{extra}`, not in spec `{name}`, and `{}` is not refused before HTTP",
+                        label(row),
+                        argv.join(" ")
+                    ));
+                }
             }
         }
     }
@@ -550,7 +579,7 @@ fn nullable_fields_can_be_cleared() {
             if !spec::nullable(prop) || arg(cmd, &flag).is_none() {
                 continue;
             }
-            let clear = format!("clear-{}", kebab(&name));
+            let clear = clear_flag_for(row.method, row.path, &name);
             if arg(cmd, &clear).is_none() {
                 failures.push(format!(
                     "{}: nullable `{name}` has --{flag} but no --{clear}",

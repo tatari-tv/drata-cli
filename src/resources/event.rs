@@ -4,7 +4,9 @@
 //! Confirmed camelCase fields from spec: `userId`, `connectionId`,
 //! `requestDescription`, `testName`, `testId`, `createdAt`.
 //!
-//! `event list` takes every filter the op declares. The date range
+//! `event list` takes every filter the op declares. `--no-connection` and
+//! `--no-user` send `connectionId` / `userId` blank, which the spec reads as
+//! "events with no connection / no user". The date range
 //! (`--created-at-start`, `--created-at-end`) keeps a lookup from paging the
 //! whole tenant. Event PDF download jobs are not curated yet.
 
@@ -25,7 +27,9 @@ pub fn list_path(action: &EventAction) -> Option<String> {
         source,
         category,
         connection_id,
+        no_connection,
         user_id,
+        no_user,
         workspace_id,
         created_at_start,
         created_at_end,
@@ -40,7 +44,9 @@ pub fn list_path(action: &EventAction) -> Option<String> {
         .push_opt("source", source.as_ref().map(wire_name))
         .push_opt("category", category.as_ref().map(wire_name))
         .push_opt("connectionId", *connection_id)
+        .push_opt("connectionId", no_connection.then_some(""))
         .push_opt("userId", *user_id)
+        .push_opt("userId", no_user.then_some(""))
         .push_opt("workspaceId", *workspace_id)
         .push_opt("createdAtStartDate", created_at_start.as_deref())
         .push_opt("createdAtEndDate", created_at_end.as_deref())

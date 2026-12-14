@@ -12,16 +12,19 @@ mod access;
 mod asset;
 mod audit;
 mod connection;
+mod control;
 mod custom;
 mod device;
 mod event;
 mod evidence;
 mod exclusion;
+mod framework;
 mod identity;
 mod list;
 mod monitor;
 mod personnel;
 mod policy;
+mod register;
 mod risk;
 mod safebase;
 mod ticket;
@@ -32,16 +35,19 @@ pub use access::*;
 pub use asset::*;
 pub use audit::*;
 pub use connection::*;
+pub use control::*;
 pub use custom::*;
 pub use device::*;
 pub use event::*;
 pub use evidence::*;
 pub use exclusion::*;
+pub use framework::*;
 pub use identity::*;
 pub use list::*;
 pub use monitor::*;
 pub use personnel::*;
 pub use policy::*;
+pub use register::*;
 pub use risk::*;
 pub use safebase::*;
 pub use ticket::*;
@@ -368,327 +374,6 @@ pub struct RawArgs {
 }
 
 // ---------------------------------------------------------------------------
-// Risks
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RiskTreatmentPlan {
-    Untreated,
-    Accept,
-    Transfer,
-    Avoid,
-    Mitigate,
-}
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RiskStatus {
-    Active,
-    Archived,
-    Closed,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum RiskAction {
-    /// List risks in a risk register
-    List {
-        /// Risk register ID
-        register_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a single risk by ID
-    Get {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create a risk in a register
-    Create {
-        /// Risk register ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        register_id: Option<String>,
-        /// Risk title
-        #[arg(long)]
-        title: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Treatment plan
-        #[arg(long, value_enum, ignore_case = true)]
-        treatment_plan: Option<RiskTreatmentPlan>,
-        /// Impact score (numeric)
-        #[arg(long)]
-        impact: Option<f64>,
-        /// Likelihood score (numeric)
-        #[arg(long)]
-        likelihood: Option<f64>,
-        /// Status
-        #[arg(long, value_enum, ignore_case = true)]
-        status: Option<RiskStatus>,
-        /// Vendor this risk relates to (makes it an external risk)
-        #[arg(long)]
-        vendor_id: Option<u64>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a risk
-    Update {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long, value_enum, ignore_case = true)]
-        treatment_plan: Option<RiskTreatmentPlan>,
-        #[arg(long)]
-        impact: Option<f64>,
-        #[arg(long)]
-        likelihood: Option<f64>,
-        #[arg(long, value_enum, ignore_case = true)]
-        status: Option<RiskStatus>,
-        /// Vendor this risk relates to (makes it an external risk)
-        #[arg(long)]
-        vendor_id: Option<u64>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-    },
-    /// Get risk insights for a register
-    Insights {
-        /// Risk register ID
-        register_id: String,
-    },
-    /// Upload one or more documents to a risk (multipart)
-    Upload {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-        /// Path(s) to the file(s) to upload (space-separated or repeated; at
-        /// least one required). Sent as the spec's `files` multipart parts.
-        #[arg(long = "file", num_args = 1..)]
-        files: Vec<std::path::PathBuf>,
-    },
-    /// Delete a risk
-    Remove {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-    },
-    /// Search risks across all registers, or within one with --register-id
-    Search(RiskSearchArgs),
-    /// Tickets linked to a risk
-    Ticket {
-        #[command(subcommand)]
-        action: RiskTicketAction,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Controls
-// ---------------------------------------------------------------------------
-
-/// Approval-state filter for `control list` (spec `FilterRequiredApprovalsEnum`).
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RequiredApprovals {
-    PrepareForApprovers,
-    NeedsApproval,
-    Approved,
-    ChangesRequested,
-    NoReview,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ControlAction {
-    /// List controls in a workspace
-    List {
-        /// Workspace ID
-        workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        /// Filter by approval state (spec param `requiredApprovals`)
-        #[arg(long, value_enum, ignore_case = true)]
-        required_approvals: Option<RequiredApprovals>,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a control by ID
-    Get {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control ID
-        control_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create a control in a workspace (supports multipart --file)
-    Create {
-        /// Workspace ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        workspace_id: Option<String>,
-        /// Control name (required unless --example)
-        #[arg(long)]
-        name: Option<String>,
-        /// Description (required unless --example)
-        #[arg(long)]
-        description: Option<String>,
-        /// Control code (required unless --example)
-        #[arg(long)]
-        code: Option<String>,
-        /// Guiding question
-        #[arg(long)]
-        question: Option<String>,
-        /// Activity description
-        #[arg(long)]
-        activity: Option<String>,
-        /// External evidence metadata: a JSON array, sent as the string field
-        /// `externalEvidenceMetadata` (default `[]`: no evidence)
-        #[arg(long)]
-        external_evidence_metadata: Option<String>,
-        /// Base64 evidence files: a JSON array, sent as the string field
-        /// `base64Files` (default `[]`: no evidence)
-        #[arg(long)]
-        base64_files: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a control
-    Update {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control ID
-        control_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long)]
-        question: Option<String>,
-        #[arg(long)]
-        activity: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-    },
-    /// List requirements mapped to a control
-    Requirements {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control ID
-        control_id: String,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Compare control-requirement mappings in a workspace
-    Compare {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control IDs to compare (space-separated or repeated; at least one
-        /// required). Sent as the spec's `controlIds[]` query parameter.
-        #[arg(long, num_args = 1..)]
-        control_ids: Vec<u64>,
-    },
-    /// Tickets linked to a control
-    Ticket {
-        #[command(subcommand)]
-        action: ControlTicketAction,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Frameworks
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum FrameworkAction {
-    /// List frameworks in a workspace
-    List {
-        /// Workspace ID
-        workspace_id: String,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Create a framework
-    Create {
-        /// Workspace ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        workspace_id: Option<String>,
-        /// Framework name
-        #[arg(long)]
-        name: Option<String>,
-        /// Short name / acronym
-        #[arg(long)]
-        short_name: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a framework
-    Update {
-        /// Workspace ID
-        workspace_id: String,
-        /// Framework ID
-        framework_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-    },
-    /// List requirements for a framework
-    Requirements {
-        /// Workspace ID
-        workspace_id: String,
-        /// Framework ID
-        framework_id: String,
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// A single framework requirement
-    Requirement {
-        #[command(subcommand)]
-        action: FrameworkRequirementAction,
-    },
-}
-
 // Company
 // ---------------------------------------------------------------------------
 
@@ -706,87 +391,6 @@ pub enum CompanyAction {
 pub enum WorkspaceAction {
     /// List all workspaces
     List {
-        #[command(flatten)]
-        list: ListArgs,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Risk Registers
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum RegisterAction {
-    /// List all risk registers
-    List {
-        #[command(flatten)]
-        list: ListArgs,
-    },
-    /// Get a risk register by ID
-    Get {
-        /// Risk register ID
-        register_id: String,
-    },
-    /// Create a risk register
-    Create {
-        /// Register name
-        #[arg(long)]
-        name: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Owner personnel IDs (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--owner-ids`) to clear.
-        #[arg(long, num_args = 0..)]
-        owner_ids: Option<Vec<u64>>,
-        /// Workspace IDs to associate (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--workspace-ids`) to clear.
-        #[arg(long, num_args = 0..)]
-        workspace_ids: Option<Vec<u64>>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a risk register
-    Update {
-        /// Risk register ID
-        register_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        /// Owner personnel IDs (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--owner-ids`) to clear all.
-        #[arg(long, num_args = 0..)]
-        owner_ids: Option<Vec<u64>>,
-        /// Workspace IDs to associate (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--workspace-ids`) to clear all.
-        #[arg(long, num_args = 0..)]
-        workspace_ids: Option<Vec<u64>>,
-        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
-        #[arg(long)]
-        data: Option<String>,
-    },
-    /// Delete a risk register by ID
-    Remove {
-        /// Risk register ID
-        register_id: String,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum FrameworkRequirementAction {
-    /// List controls mapped to a framework requirement
-    Controls {
-        /// Workspace ID
-        workspace_id: String,
-        /// Framework ID
-        framework_id: String,
-        /// Requirement ID
-        requirement_id: String,
         #[command(flatten)]
         list: ListArgs,
     },

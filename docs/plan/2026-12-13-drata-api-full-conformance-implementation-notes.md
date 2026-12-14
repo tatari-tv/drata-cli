@@ -200,3 +200,56 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 ### Open questions
 - Multipart array encoding (`groupIds` on `policy create --file`, `controlIds` on `evidence create|update --file`) is unverified against the live server. Phase 19's shakedown should exercise one, or record it unverified
 - `event list` filters for "events with no connection / no user" (the spec's null/blank `connectionId` / `userId`): add `--no-connection` / `--no-user`, or leave unexposed?
+
+## Orchestrator decisions after Phase 3
+
+### Design decisions
+- Phase 3 open question 1 (multipart `groupIds` / `controlIds` as repeated form fields, unverified live): Phase 19's live writes are limited to the author-approved list, which has no `policy create` or `evidence create`. The Shakedown Results record both as unverified live, covered by wiremock. Widening the live write list needs the author's approval and is not assumed.
+- Phase 3 open question 2 (`event list` blank `connectionId` / `userId` selects events with no connection or user): add `--no-connection` and `--no-user`, each sending the param blank and conflicting with its id flag. The spec documents the behavior, and the plan leaves nothing out. Phase 4 lands it, because Phase 3 is committed.
+
+### Deviations
+- `--no-connection` / `--no-user` land in Phase 4's commit, not Phase 3's.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
+
+## Phase 4: Conformance, controls / monitoring / frameworks / audits / risks
+
+### Design decisions
+- `CONFORMANCE_DOMAIN` gains the area's six tags: Audits, Controls, Frameworks, Monitoring Tests, Risk Registers, Risks (the area's ticket and audit-request tags were already in). All ten conformance tests pass over them
+- File size: the area's clap types left `src/cli.rs` (793 -> 397 lines): `src/cli/control.rs` (`ControlAction`, `ControlFilters`, `ControlBodyArgs`, `ControlExpand`, `ControlTicketStatus`, `RequiredApprovals`), `src/cli/framework.rs` (`FrameworkAction`, `FrameworkRequirementAction`, `FrameworkBodyArgs`, `FrameworkTag`, `FrameworkRequirementsExpand`), `src/cli/register.rs`, and `RiskAction` with `RiskBodyArgs`, `RiskStatus`, `RiskTreatmentPlan` into `src/cli/risk.rs`
+- Every `--expand` in the area is a `ValueEnum` of its op's spec enum (B3-26): `ControlExpand` (controls list and get share the values), `RiskExpand` (`RiskSearchExpand` renamed: list, get and search share the values), `AuditListExpand`, `AuditExpand`, `MonitorExpand`, `MonitorResultExpand` (failures and passes, `tags`), `MonitorExclusionExpand`, `FrameworkRequirementsExpand`, `RegisterExpand`. Pinned in `tests/enums.rs` `control_monitor_framework_audit_register_and_risk_enums_match_the_spec`
+- `FrameworkTag` (`src/cli/framework.rs`): the 51-value `FrameworkTagEnum` as a `ValueEnum` with an explicit `#[value(name)]` per variant (`SOC_2`, `ISO270172026`, `AIUC_1_26Q3` do not follow one case rule); `NONE` is the variant `NoTag`. Used by `control requirements --framework-tag`; Phase 12's `framework requirement list` reuses it
+- Create and update share one body-args struct per noun (`ControlBodyArgs`, `FrameworkBodyArgs`, `RiskBodyArgs`), each flag documented (B3-25). Id arrays are one singular flag repeated or space-separated: control `--report-id | --policy-id | --requirement-id | --owner-id | --test-id`; risk `--category-id | --owner-id | --reviewer-id | --control-id`, which send the spec's `[{"id": N}]` objects. `customFields` rides `--data` on control and risk create/update (Phase 3 precedent); the verbs' help says so
+- `risk update --clear-vendor` sends `vendorId: null` and conflicts with `--vendor-id` (B3-19); it is update-only because only the PUT body marks `vendorId` nullable. `--clear-identified-at` on create and update (both bodies mark `identifiedAt` nullable). `monitor update --clear-description` (B3-22), `register create | update --clear-description` (the spec marks `description` nullable on both)
+- `monitor failures | passes` print `{data, lastCheck}` (B3-06): `resources::monitor::fetch_results` drains with `get_all_envelope` and `results_body` puts the first page's other keys beside `data`; `--count` still prints only the total
+- `control get` and `monitor get` take `--sort` / `--sort-dir` (`SortArgs`), passed through, per the orchestrator decision after Phase 2
+- `control create --example` (`resources::control::create_example`, B3-24): the spec example with `base64Files` and `externalEvidenceMetadata` re-encoded as JSON strings (the spec types them `string`; its example shows arrays) and `externalEvidence` (binary, multipart only) dropped. `b3_24` feeds it back through `--data @file` and asserts the body goes out unchanged
+- Help: `<CONTROL_ID>` on `control get | update | requirements` documents `code:<CODE>` (B3-27); `control create` no longer mentions a `--file` (B3-23); `register create --owner-ids | --workspace-ids` no longer say "pass with no values to clear" and take at least one value (B3-28: the empty-list form is the update's clear); `risk insights` help re-synced to the live description (Appendix C)
+- Shared custom-field query encoding: `resources::search::push_custom_fields` (moved out of `personnel/search.rs`), used by `personnel search` and `risk search --custom-field | --custom-range-field` (B3-20)
+- Query arrays the spec names without `[]` (`excludeIds`, `frameworkTag`) go out under that exact key, one pair per value
+- Boolean filters follow the existing drop-the-`is` rule: `--ready`, `--enabled`, `--in-scope`, `--monitored`, `--archived`; `has*` filters keep their names
+- Conformance harness: `tests/conformance/renames.rs` rows have a `role` (`Role::Set | Role::Clear`); `clear_on("PUT", risk, "vendorId", "clear-vendor")` maps the clear flag per the orchestrator decision, and `nullable_fields_can_be_cleared` reads it through `harness::clear_flag_for`. Other rows added: `workspaceIds[]`, `excludeIds`, `isReady`, `isEnabled`, `isInScope`, `isMonitored`, risk search's `controls[] | ownerEmails[] | reviewerEmails[] | vendorNames[]` (every op), and the control and risk body id lists (per op)
+- Carried from Phase 3 (orchestrator decision): `event list --no-connection` / `--no-user` send `connectionId=` / `userId=` blank and conflict with `--connection-id` / `--user-id` in clap. Wire tests: `tests/event.rs` `no_connection_sends_connection_id_blank`, `no_user_sends_user_id_blank`, `blank_flags_conflict_with_their_id_flags`
+- Appendix B: `tests/appendix_b/b3.rs` holds `b3_03`..`b3_28`; with `b3_01` and `b3_02`, `cargo test --test appendix_b b3_` runs 28. The exchange helpers (`Sent`, `exchange`, `send_one`, `body`, `pairs`, `has_query`) moved from `b4.rs` to `tests/appendix_b.rs` so both row files share them. Bite check, each of the 26 run once with its fix reverted by a one-line mutation (filter dropped, clear no-op, envelope dropped, example left raw, help reverted, a `ControlExpand` value removed, create `num_args` back to `0..`): all 26 fail; restored, all pass
+- Appendix C rows owned by Phase 4: `risk insights` help (b3_21 checks the description's topics), `--vendor-linked` on both risk-search ops (b3_20), `--framework-tag ISO270172026` (b3_11 sends it and pins the flag's values to the spec)
+- README: risk, control, monitor, framework and event examples show the new flags
+
+### Deviations
+- `enum_flags_match_spec` (conformance test 6) is now async and allows a flag to offer a value beyond one op's enum only when that row's argv with the value is refused before HTTP. `risk search` serves two ops from one clap command, and the one-register op's `facets[]` lacks `riskRegisterId`, which the command already refuses with `--register-id` (the rule `tests/enums.rs` `risk_search_enums_match_the_spec` already stated). A rule by behavior, not an exemption: removing that refusal fails the test (run once)
+- `RiskSearchExpand` renamed `RiskExpand`: risk list and get now use the same spec values, and the old name would lie on them (`tests/enums.rs` pin updated)
+- `register create | update` keep `--owner-ids` / `--workspace-ids` (not renamed: existing argv), while the new `register list` filters are `--owner-id` / `--workspace-id`, the singular rule the other lists follow. The register's create and list flags for the same ids are spelled differently
+- Unit tests that built `ControlAction`, `RiskAction`, `FrameworkAction`, `RegisterAction`, `MonitorAction` as struct literals now parse argv through clap; `monitor_actions_are_constructible` (literal construction only) was removed, its variants are covered by the parse-based tests; `treatment_plan_str_roundtrips` was removed with `treatment_plan_str` (the wire value is `wire_name`, pinned by the enum test); `control_list_path_encodes_required_approvals` became `control_list_path_encodes_every_filter`
+- `register create --owner-ids` with no values is now a parse error (was `ownerIds: []`), part of B3-28
+
+### Tradeoffs
+- `[{"id": N}]` arrays as id flags vs `--data` only: the objects hold nothing but `id`, so an id flag sends the whole shape with no loss; `customFields` objects carry more and stay on `--data`
+- One `RiskBodyArgs` with `--vendor-id` outside it vs inside: outside, so `--clear-vendor` can conflict with it on update without create carrying a clear flag the POST body does not allow
+- Conditional rules the risk body states ("cannot be provided when treatmentPlan is UNTREATED" on reviewers, dates and details) are left to the server: no B3 row asks for them, and the rule depends on the stored treatment plan on update, which the client cannot see
+- `fetch_results` returns the printed value so `b3_06` can assert it end to end against the very path dispatch sent; the binary has no stdout capture seam, and the facet-envelope tests use the same split
+
+### Open questions
+- None.

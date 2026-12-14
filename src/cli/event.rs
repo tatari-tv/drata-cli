@@ -144,11 +144,17 @@ pub enum EventAction {
         #[arg(long, value_enum, ignore_case = true)]
         category: Option<EventCategory>,
         /// Only events of this connection ID
-        #[arg(long)]
+        #[arg(long, conflicts_with = "no_connection")]
         connection_id: Option<u64>,
-        /// Only events of this user ID
+        /// Only events with no connection (sends `connectionId` blank)
         #[arg(long)]
+        no_connection: bool,
+        /// Only events of this user ID
+        #[arg(long, conflicts_with = "no_user")]
         user_id: Option<u64>,
+        /// Only events with no user (sends `userId` blank)
+        #[arg(long)]
+        no_user: bool,
         /// Only events of this workspace ID
         #[arg(long)]
         workspace_id: Option<u64>,

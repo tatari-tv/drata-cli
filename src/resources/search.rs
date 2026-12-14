@@ -1,5 +1,5 @@
-//! Shared `search` verb behavior for the `*-search` ops (`risk search`, and
-//! later `vendor search` and `personnel search`).
+//! Shared `search` verb behavior for the `*-search` ops (`risk search`,
+//! `vendor search` and `personnel search`) and their custom-field filters.
 //!
 //! Default: fetch every page and print rows like a list. With facets: fetch a
 //! single page with `facets[]` set and print the whole `{data, pagination,
@@ -12,7 +12,7 @@ use crate::config::Config;
 use crate::output::print_value;
 use crate::query::QueryPath;
 use crate::resources::list::print_count;
-use eyre::Result;
+use eyre::{Result, bail};
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
 
@@ -20,6 +20,48 @@ use tracing::{debug, instrument};
 pub fn facet_path(mut query: QueryPath, facets: &[String]) -> String {
     query.push_each("facets[]", facets);
     query.finish()
+}
+
+/// Append the indexed custom-field filters the `*-search` ops share:
+/// `<id|name>=<value>` as `customFields[i][customFieldId|name]` and
+/// `customFields[i][value]`; `<id|name>=<gte>..<lte>` as
+/// `customRangeFields[i][...]` with either bound (one is required). Pure.
+pub fn push_custom_fields(q: &mut QueryPath, equal: &[String], range: &[String]) -> Result<()> {
+    for (i, filter) in equal.iter().enumerate() {
+        let (field, value) = split_filter("--custom-field", filter)?;
+        q.push(&format!("customFields[{i}][{}]", field_key(field)), field)
+            .push(&format!("customFields[{i}][value]"), value);
+    }
+    for (i, filter) in range.iter().enumerate() {
+        let (field, bounds) = split_filter("--custom-range-field", filter)?;
+        let (gte, lte) = bounds
+            .split_once("..")
+            .ok_or_else(|| eyre::eyre!("--custom-range-field `{filter}`: expected <id|name>=<gte>..<lte>"))?;
+        if gte.is_empty() && lte.is_empty() {
+            bail!("--custom-range-field `{filter}`: give at least one of gte or lte");
+        }
+        q.push(&format!("customRangeFields[{i}][{}]", field_key(field)), field);
+        if !gte.is_empty() {
+            q.push(&format!("customRangeFields[{i}][gte]"), gte);
+        }
+        if !lte.is_empty() {
+            q.push(&format!("customRangeFields[{i}][lte]"), lte);
+        }
+    }
+    Ok(())
+}
+
+/// `<id|name>=<rest>` split at the first `=`. Pure.
+fn split_filter<'a>(flag: &str, filter: &'a str) -> Result<(&'a str, &'a str)> {
+    match filter.split_once('=') {
+        Some((field, rest)) if !field.is_empty() => Ok((field, rest)),
+        _ => bail!("{flag} `{filter}`: expected <id|name>=<value>"),
+    }
+}
+
+/// A numeric field reference is a `customFieldId`, anything else a `name`.
+fn field_key(field: &str) -> &'static str {
+    if field.parse::<u64>().is_ok() { "customFieldId" } else { "name" }
 }
 
 /// Fetch a search over `query`. Every page as `{data: rows}` when `facets` is

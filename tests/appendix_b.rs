@@ -6,6 +6,8 @@
 #[path = "commands/table.rs"]
 mod table;
 
+#[path = "appendix_b/b3.rs"]
+mod b3;
 #[path = "appendix_b/b4.rs"]
 mod b4;
 
@@ -119,6 +121,78 @@ async fn refused(argv: &[&str]) {
     );
     assert_eq!(drata_cli::exit_code(&err), 2, "{argv:?}");
     assert!(paths.is_empty(), "{argv:?} sent {paths:?}");
+}
+
+/// What one dispatch did.
+struct Sent {
+    result: eyre::Result<()>,
+    requests: Vec<wiremock::Request>,
+}
+
+impl Sent {
+    /// The one request, after asserting success.
+    fn one(self, argv: &[&str]) -> wiremock::Request {
+        self.result.unwrap_or_else(|e| panic!("{argv:?}: {e:#}"));
+        assert_eq!(self.requests.len(), 1, "{argv:?}: exactly one request");
+        self.requests.into_iter().next().expect("one request")
+    }
+
+    /// The error, after asserting nothing was sent.
+    fn refused(self, argv: &[&str]) -> String {
+        assert!(
+            self.requests.is_empty(),
+            "{argv:?}: sent {} requests",
+            self.requests.len()
+        );
+        format!("{:#}", self.result.expect_err(&format!("{argv:?} must fail")))
+    }
+}
+
+/// Dispatch `argv` with `--yes` against a server answering `{"id": 1}`.
+async fn exchange(argv: &[&str]) -> Sent {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(
+            ResponseTemplate::new(200).set_body_json(json!({"id": 1, "data": [], "pagination": {"cursor": null}})),
+        )
+        .mount(&server)
+        .await;
+    let cli = Cli::try_parse_from(std::iter::once("drata").chain(argv.iter().copied()).chain(["--yes"]))
+        .unwrap_or_else(|e| panic!("{argv:?} parses: {e}"));
+    let config = test_config();
+    let client = DrataClient::new(Backend::Drata, config.api_key.clone(), config.region.as_deref(), true)
+        .expect("client builds")
+        .with_base_url(server.uri());
+    let result = drata_cli::dispatch(&cli, &client, &config, &default_confirm(true)).await;
+    let requests = server.received_requests().await.unwrap_or_default();
+    Sent { result, requests }
+}
+
+async fn send_one(argv: &[&str]) -> wiremock::Request {
+    exchange(argv).await.one(argv)
+}
+
+fn body(req: &wiremock::Request) -> Value {
+    serde_json::from_slice(&req.body).unwrap_or_else(|e| panic!("JSON body: {e}"))
+}
+
+fn pairs(req: &wiremock::Request) -> Vec<(String, String)> {
+    req.url
+        .query_pairs()
+        .map(|(k, v)| (k.into_owned(), v.into_owned()))
+        .collect()
+}
+
+/// `req`'s query holds every `(key, value)` in `want`.
+fn has_query(req: &wiremock::Request, want: &[(&str, &str)]) {
+    let got = pairs(req);
+    for (k, v) in want {
+        assert!(
+            got.iter().any(|(gk, gv)| gk == k && gv == v),
+            "`{k}={v}` missing from {:?}",
+            req.url.query()
+        );
+    }
 }
 
 /// B1-13: vendor ids (and `questionnaireId`, `workspaceId`) are numbers in the

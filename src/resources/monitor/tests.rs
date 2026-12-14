@@ -3,67 +3,6 @@
 use super::*;
 use serde_json::json;
 
-#[test]
-fn monitor_actions_are_constructible() {
-    let list = MonitorAction::List {
-        list: Default::default(),
-        workspace_id: "ws1".to_string(),
-        all: false,
-        draft: None,
-        name: None,
-    };
-    assert!(matches!(list, MonitorAction::List { .. }));
-
-    let get = MonitorAction::Get {
-        workspace_id: "ws1".to_string(),
-        test_id: "t1".to_string(),
-    };
-    assert!(matches!(get, MonitorAction::Get { .. }));
-
-    let update = MonitorAction::Update {
-        data: None,
-        workspace_id: "ws1".to_string(),
-        test_id: "t1".to_string(),
-        name: None,
-        enabled: Some(true),
-        description: None,
-    };
-    assert!(matches!(update, MonitorAction::Update { .. }));
-
-    let excl = MonitorAction::Exclusions {
-        list: Default::default(),
-        workspace_id: "ws1".to_string(),
-        test_id: "t1".to_string(),
-    };
-    assert!(matches!(excl, MonitorAction::Exclusions { .. }));
-
-    let fail = MonitorAction::Failures {
-        list: Default::default(),
-        workspace_id: "ws1".to_string(),
-        test_id: "t1".to_string(),
-    };
-    assert!(matches!(fail, MonitorAction::Failures { .. }));
-
-    let pass = MonitorAction::Passes {
-        list: Default::default(),
-        workspace_id: "ws1".to_string(),
-        test_id: "t1".to_string(),
-    };
-    assert!(matches!(pass, MonitorAction::Passes { .. }));
-}
-
-#[test]
-fn monitor_list_path_encodes_draft_and_name() {
-    assert_eq!(
-        build_list_path("1", Some(false), Some("MFA check")).unwrap(),
-        "/workspaces/1/monitoring-tests?draft=false&name=MFA%20check"
-    );
-    assert_eq!(
-        build_list_path("1", None, None).unwrap(),
-        "/workspaces/1/monitoring-tests"
-    );
-}
-
 use crate::cli::Cli;
 use crate::client::ApiError;
 use clap::Parser;
@@ -348,4 +287,47 @@ fn example_runs_without_ids_and_carries_a_full_recipe() {
         let out = example_if_requested(&parsed(&argv)).expect("example").expect("renders");
         assert!(out.contains("reason"), "{argv:?}: {out}");
     }
+}
+
+#[test]
+fn monitor_list_path_encodes_every_filter() {
+    let action = parsed(&[
+        "list",
+        "1",
+        "--draft",
+        "false",
+        "--name",
+        "MFA check",
+        "--check-result-status",
+        "FAILED",
+        "--check-status",
+        "ENABLED",
+        "--type",
+        "IN_DRATA",
+        "--test-source",
+        "CUSTOM",
+        "--expand",
+        "controls",
+    ]);
+    assert_eq!(
+        build_list_path(&action).unwrap(),
+        "/workspaces/1/monitoring-tests?draft=false&name=MFA%20check&checkResultStatus=FAILED\
+         &checkStatus=ENABLED&type=IN_DRATA&testSource=CUSTOM&expand%5B%5D=controls"
+    );
+    assert_eq!(
+        build_list_path(&parsed(&["list", "1"])).unwrap(),
+        "/workspaces/1/monitoring-tests"
+    );
+    assert!(build_list_path(&parsed(&["get", "1", "2"])).is_err());
+}
+
+#[test]
+fn results_body_keeps_last_check_beside_data() {
+    let mut envelope = serde_json::Map::new();
+    envelope.insert("lastCheck".into(), json!("2026-12-01T00:00:00Z"));
+    assert_eq!(
+        results_body(vec![json!({"id": 1})], envelope),
+        json!({"data": [{"id": 1}], "lastCheck": "2026-12-01T00:00:00Z"})
+    );
+    assert_eq!(results_body(vec![], serde_json::Map::new()), json!({"data": []}));
 }
