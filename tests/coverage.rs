@@ -30,10 +30,10 @@ const EXPECTED_SAFEBASE_OPERATIONS: usize = 47;
 mod table;
 
 /// Curated ops floor: the ops the curated commands reach as of the latest
-/// phase of `docs/plan/2026-12-13-drata-api-full-conformance.md` (Phase 8:
-/// `user assigned-policy list | acknowledge`). A floor, not an equality: each
+/// phase of `docs/plan/2026-12-13-drata-api-full-conformance.md` (Phase 17:
+/// `custom-connection record | session`). A floor, not an equality: each
 /// phase raises it.
-const CURATED_FLOOR: usize = 334;
+const CURATED_FLOOR: usize = 341;
 
 /// The curated set, derived from the command table: every `(method, path)`
 /// here is reached by a command that `tests/commands.rs` dispatches and

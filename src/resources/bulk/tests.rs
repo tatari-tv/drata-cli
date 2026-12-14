@@ -247,3 +247,64 @@ fn hris_rule_reads_a_top_level_array() {
     assert!(check(&json!([{"statusCode": 200, "data": null}]), &HRIS, None).is_ok());
     assert!(check(&json!({"data": []}), &HRIS, None).is_err());
 }
+
+#[test]
+fn custom_data_failed_reads_status_code_error_and_id() {
+    // the spec's bulk example rows
+    assert!(!custom_data_failed(&json!({"id": "a", "statusCode": 200, "data": {}})));
+    assert!(!custom_data_failed(&json!({"id": "a", "statusCode": 201, "data": {}})));
+    assert!(custom_data_failed(
+        &json!({"statusCode": 400, "data": {}, "error": {"error": {"code": 28022, "message": "bad"}}})
+    ));
+    // a non-2xx code alone, a set error alone
+    assert!(custom_data_failed(&json!({"id": "a", "statusCode": 400})));
+    assert!(custom_data_failed(&json!({"id": "a", "error": "bad"})));
+    assert!(custom_data_failed(&json!({"id": "a", "statusCode": "200"})));
+    // a null error is no error
+    assert!(!custom_data_failed(
+        &json!({"id": "a", "statusCode": 200, "error": null})
+    ));
+    // an id and nothing else is the saved record
+    assert!(!custom_data_failed(&json!({"id": "a", "data": {}})));
+}
+
+#[test]
+fn custom_data_row_with_no_id_status_code_or_error_is_unknown_and_fails() {
+    assert!(custom_data_failed(&json!({"data": {"name": "x"}})));
+    assert!(custom_data_failed(&json!({"id": null})));
+    assert!(custom_data_failed(&json!({})));
+    assert!(custom_data_failed(&json!("ok")));
+}
+
+#[test]
+fn custom_data_rule_takes_a_bulk_array_or_one_object() {
+    let bulk = json!([{"id": "a", "statusCode": 200}, {"statusCode": 400, "error": {"message": "bad"}}]);
+    assert_eq!(
+        check(&bulk, &CUSTOM_DATA, None).unwrap_err().to_string(),
+        "1 of 2 items failed"
+    );
+    assert!(check(&json!({"id": "a", "statusCode": 201}), &CUSTOM_DATA, None).is_ok());
+    assert!(check(&json!({"createdAt": "x"}), &CUSTOM_DATA, None).is_err());
+    assert!(check(&Value::Null, &CUSTOM_DATA, None).is_err());
+}
+
+#[test]
+fn a_single_object_error_body_is_not_read_as_rows() {
+    let object: eyre::Report = ApiError {
+        status: StatusCode::BAD_REQUEST,
+        formatted: "x".to_string(),
+        body: json!({"statusCode": 400, "message": "bad", "code": 1}).to_string(),
+    }
+    .into();
+    assert!(rows_of_error(&object, &CUSTOM_DATA).is_none());
+
+    let array: eyre::Report = ApiError {
+        status: StatusCode::UNPROCESSABLE_ENTITY,
+        formatted: "x".to_string(),
+        body: json!([{"statusCode": 422, "error": {"message": "bad"}}]).to_string(),
+    }
+    .into();
+    let (status, value) = rows_of_error(&array, &CUSTOM_DATA).expect("rows");
+    assert_eq!(status, 422);
+    assert!(value.is_array());
+}

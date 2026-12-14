@@ -416,6 +416,14 @@ records) from `--data`, never both. Each record's result row carries its own
 reads `/connections/<id>/devices`; `device upsert | remove` write the custom connection's
 devices.
 
+`record upsert` and `session upsert` take the whole body through `--data`:
+`{"data": {...}}` for one record or `{"data": [{...}, ...]}` for many. The server answers
+one row per record (one object for a single record): every row prints, and the command
+exits 1 if any row has a non-2xx `statusCode` or an `error`, or carries none of `id`,
+`statusCode` and `error`. Session records stay inactive until `session run-action
+--action complete`, which permanently deletes every record of the resource that is not
+in the session (irreversible; a stderr preamble says so before the confirm).
+
 ```
 drata custom-connection list [--name <name>] [--workspace-id <id>] [--expand workspaces]
 drata custom-connection get <connection_id>
@@ -432,6 +440,13 @@ drata custom-connection device list <connection_id> [--serial-number <sn>]
 drata custom-connection device upsert <connection_id> --personnel-id email:jane@acme.com \
   --platform-name MACOS --platform-version 15.1 --serial-number <sn>
 drata custom-connection device remove <connection_id> <device_id>
+drata custom-connection record list <connection_id> <resource_id> [--session-id <id>]
+drata custom-connection record upsert <connection_id> <resource_id> --data @records.json
+drata custom-connection record update <connection_id> <resource_id> <record_id> --data '{"data": {...}}'
+drata custom-connection record remove <connection_id> <resource_id> <record_id>
+drata custom-connection session list <connection_id> <resource_id> [--status ACTIVE]
+drata custom-connection session upsert <connection_id> <resource_id> <session_id> --data @records.json
+drata custom-connection session run-action <connection_id> <resource_id> <session_id> --action complete
 drata custom-connection resource-attribute <workspace_id> <connection_id> <resource_id>
 drata custom-field list
 drata custom-field get <custom_field_id>
@@ -830,7 +845,6 @@ drata safebase document upload <file> --name <n> [--type <t>] [--replace <docume
 
 The following tags are intentionally left as raw-only (reachable via `drata raw`):
 
-- **Custom Data Records** - complex session-based upload workflow
 - **Tasks** - workspace-scoped task management; sufficient via raw for scripting
 - **Control Notes / Owners** - sub-resource management, raw covers these
 - **Risk Documents / Notes / Library** - sub-resource management, raw covers these

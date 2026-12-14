@@ -1,5 +1,6 @@
 //! `drata custom-connection ...`: the connections themselves, plus the
-//! resource attribute read. HRIS identities and devices are child modules.
+//! resource attribute read. HRIS identities, devices, data records and
+//! upload sessions are child modules.
 //!
 //! | Command | Method | Path |
 //! |---------|--------|------|
@@ -10,10 +11,14 @@
 //! | `remove` | DELETE | `/custom-connections/{connectionId}` |
 //! | `hris-identity ...` | | `hris.rs` |
 //! | `device ...` | | `device.rs` |
+//! | `record ...` | | `record.rs` |
+//! | `session ...` | | `session.rs` |
 //! | `resource-attribute` | GET | `/workspaces/{w}/custom-connections/{c}/resources/{r}/attributes` |
 
 pub mod device;
 pub mod hris;
+pub mod record;
+pub mod session;
 
 use crate::backend::Backend;
 use crate::cli::{CustomConnectionAction, CustomConnectionExpand, CustomConnectionProviderType};
@@ -135,6 +140,8 @@ pub fn example_if_requested(action: &CustomConnectionAction) -> Option<Result<St
         CustomConnectionAction::Update { example: true, .. } => Some(example("PUT", ITEM)),
         CustomConnectionAction::HrisIdentity { action } => hris::example_if_requested(action),
         CustomConnectionAction::Device { action } => device::example_if_requested(action),
+        CustomConnectionAction::Record { action } => record::example_if_requested(action),
+        CustomConnectionAction::Session { action } => session::example_if_requested(action),
         _ => None,
     }
 }
@@ -242,6 +249,8 @@ pub async fn handle(
         }
         CustomConnectionAction::HrisIdentity { action } => hris::handle(action, client, config, confirm).await,
         CustomConnectionAction::Device { action } => device::handle(action, client, config, confirm).await,
+        CustomConnectionAction::Record { action } => record::handle(action, client, config, confirm).await,
+        CustomConnectionAction::Session { action } => session::handle(action, client, config, confirm).await,
         CustomConnectionAction::ResourceAttribute {
             workspace_id,
             connection_id,

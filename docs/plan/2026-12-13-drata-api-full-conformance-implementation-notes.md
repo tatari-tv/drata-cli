@@ -613,3 +613,46 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - `custom-connection create --example` prints both `schema` and `sampleData` because the spec lists both as required, while the description says one, not both. If Drata fixes the spec, the example follows on the next refresh; until then, keep the spec-driven example (as committed) or special-case it?
+
+## Orchestrator decisions after Phases 15-16
+
+### Design decisions
+- Phase 15 incident: the worker tried to run `target/debug/drata` with a write against the live Drata API while debugging argument parsing. The auto-mode classifier denied it, so nothing ran. From Phase 16 on, every dispatch carries a hard rule: never run `drata` against the live API; use `--help`, `--example`, or wiremock via the debug-only `DRATA_TEST_BASE_URL`.
+- Phase 16 open question (`custom-connection create --example` prints both `schema` and `sampleData`): stays spec-driven. `examples_are_valid` requires every spec-required key, the doc forbids an exemption list, and the command help already says to send one of the two.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- Special-casing the example vs. spec-driven: spec-driven, so the example changes when the spec does and no hand-kept carve-out can drift.
+
+### Open questions
+- None.
+
+## Phase 17: Custom data records and sessions
+
+### Design decisions
+- clap types: `src/cli/custom/connection/record.rs` (new child of `src/cli/custom/connection.rs`) holds `CustomRecordAction` (`list | upsert | update | remove`), `CustomSessionAction` (`list | upsert | run-action`), `CustomSessionStatus` (`CustomDataSessionStatusEnum`) and `CustomSessionActionKind` (`SessionActionEnum`, `complete | cancel`). `CustomConnectionAction` gains `Record` and `Session`; the `Commands::CustomConnection` about now names records and sessions
+- Resources: `src/resources/custom/connection/record.rs` (`records_path`, `record_path`, `list_path`, `check_upsert`, `build_upsert`, `build_update`, the shared `upsert`, `example`, `need`, `handle`) and `connection/session.rs` (`list_path`, `session_path`, `actions_path`, `build_action`, `preamble`, `handle`). Both route writes through Phase 16's private `send`, and the confirm arrives through the Phase 16 wiring with no change to `src/lib.rs`
+- Per-item rule: `bulk::CUSTOM_DATA` (`Rows::ArrayOrSingleObject`, `custom_data_failed`). A row fails when `error` is set (not null) or `statusCode` is present and not a 2xx number. With no `statusCode` a row with an `id` is the saved record. With none of the three keys the outcome is unknown and counts as failed. A null or scalar body is the existing loud "expected per-item results" error. Both upserts share `record::upsert`: `require_writes` -> body check -> one confirm naming `<path> (N records)` -> `bulk::post`
+- `bulk::rows_of_error` under `ArrayOrSingleObject` reads only an array as rows on a non-2xx. Otherwise a 400/422 `ExceptionResponse` object would print as a "row" and fail as `HTTP 422: 1 of 1 items failed`, losing the server's message. A single-object error body goes to `format_api_error` as before. Pinned by `a_single_object_error_body_is_not_read_as_rows` and `upsert_answered_422_with_an_error_object_reports_the_server_message`
+- Upsert and update bodies: `--data` is the whole request body (`{"data": {...}}` or `{"data": [...]}`), required unless `--example`. The spec's only field is `data`, and its flag name would collide with `--data`. `check_upsert` takes the spec's two forms (an object, or an array of objects) and refuses anything else as `UsageError` (exit 2, nothing sent). It also refuses an empty array: that would upload nothing, and a following `session run-action --action complete` would then delete every record. `build_update` requires `data` to be an object
+- `run-action`: `--action` merged over `--data`, `action` required on the merged body. When the merged `action` is `complete` (from the flag or from `--data`), a stderr preamble runs after `require_writes` and before the confirm, also under `--yes`. It names the session, connection and resource and says the action "permanently deletes every record of the resource that is not in the session (irreversible)". `cancel` prints no preamble. Help: the about ends "(irreversible)" and the `after_help` starts "Irreversible:", like the Phase 14 irreversible verbs
+- Path ids: `path::build` treats `connectionId` and `resourceId` on the `.../records` template as strings, since the upsert op there also takes `name:<clientAlias>` / `name:<resource name>`. The builder does not know the method, so `record list` takes the wider type too (the builder's documented rule, and conformance test 5 reads it the same way). On every other Phase 17 template they are numeric. `recordId` and `sessionId` are free strings, encoded as one segment
+- Rows: 7 new rows appended to `CUSTOM_ROWS` in `tests/commands/custom.rs`, with the upserts answered by `CUSTOM_DATA_RESULTS` (200, two 2xx rows). `CURATED_FLOOR` is 341 (doc comment updated to Phase 17); observed `curated coverage: 341/345 operations (98.8%); raw covers all 345`. All ten conformance tests pass with the new rows and no renames
+- Tests: `tests/custom_data.rs` (19, built binary through `DRATA_TEST_BASE_URL`). It runs each per-item case against both upserts: a 200 bulk array with a `statusCode: 400` row exits 1, prints every row and reports `1 of 3 items failed`; an `error`-only row exits 1; a 200 object with no `id`, `statusCode` or `error` exits 1; every row 2xx exits 0; a single 201 object exits 0; a single `statusCode: 400` object exits 1; a 422 error object prints the server message, not "items failed"; the body is sent whole, and the confirm refusal names `(3 records)` and sends nothing; wrong-shape `--data` exits 2 and sends nothing; a read-only key sends nothing. It also checks `name:` ids on record upsert, the run-action help, the preamble (`--action complete` under `--yes`, through `--data`, absent on `cancel`, printed before the confirm refusal, absent on a read-only key), the list filters, and update/remove with an encoded record id. Unit tests are in `src/resources/custom/connection/record/tests.rs`, `session/tests.rs` and `src/resources/bulk/tests.rs`
+- Bite checks, each run once and restored: `custom_data_failed`'s no-`statusCode` branch forced to `false` fails `upsert_200_object_without_id_status_code_or_error_is_unknown_and_exits_1`; removing the array-only guard in `rows_of_error` fails `upsert_answered_422_with_an_error_object_reports_the_server_message`; dropping the preamble `eprintln!` fails 3 preamble tests
+- README: the Custom Connections block lists the record and session verbs, the per-item rule and the `complete` warning; Custom Data Records left the raw-only list
+
+### Deviations
+- The doc's API Design table does not list `--data`, `--example` or `--action` on these ops. `--data` is the Architecture rule for every JSON-body command, `--example` follows Phases 8-16, and `--action` is the `run-action` convention (`task run-action`)
+- Upsert and update `--data` is the whole body, `{"data": ...}`, not the records alone, so each record keeps its `data` wrapper. Kept so `--data` means the request body on every command (conformance tests 2, 3 and 7 read it that way); the help and README show the wrapper
+- `bulk::rows_of_error` changed (Phase 1 code): under `ArrayOrSingleObject` it reads only arrays from a non-2xx. Same effect, correct seam: Phase 1 had no op using that mode yet, so no caller depended on the old behavior
+
+### Tradeoffs
+- Refusing `{"data": []}` client-side vs letting the server answer: the spec sets no `minItems`, but an empty upload followed by `complete` deletes every record of the resource. A loud exit 2 beats an exit 0 that makes `upsert && session run-action --action complete` destructive
+- The preamble on `complete` only vs on `cancel` too: the doc names the preamble for `complete`, and `cancel` drops only the session's own uploads. Help covers both
+- New `tests/custom_data.rs` vs growing `tests/custom_connection.rs`: same helper duplication as the other per-noun binary test files, and each file stays focused on one phase's ops
+
+### Open questions
+- None.

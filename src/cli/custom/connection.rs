@@ -1,8 +1,12 @@
 //! clap types for `drata custom-connection ...`: the connections, their HRIS
-//! user identities and their devices. Zero logic.
+//! user identities and their devices. Records and sessions are in
+//! `connection/record.rs`. Zero logic.
 
 use super::super::{DeviceExpand, ListArgs};
 use clap::{Args, Subcommand, ValueEnum};
+
+mod record;
+pub use record::*;
 
 /// Sub-collections a custom connection read can expand (spec `CustomConnectionExpandEnum`).
 #[derive(ValueEnum, Clone, Debug)]
@@ -123,6 +127,16 @@ pub enum CustomConnectionAction {
     Device {
         #[command(subcommand)]
         action: CustomDeviceAction,
+    },
+    /// Custom data records of a custom connection's resource
+    Record {
+        #[command(subcommand)]
+        action: CustomRecordAction,
+    },
+    /// Upload sessions of a custom connection's resource: batch records, then complete or cancel
+    Session {
+        #[command(subcommand)]
+        action: CustomSessionAction,
     },
     /// The fields of a Custom Connection resource that custom monitoring test logic can evaluate
     ResourceAttribute {

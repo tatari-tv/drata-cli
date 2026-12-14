@@ -102,6 +102,15 @@ pub const HRIS: Rule = Rule {
     failed: status_code_not_2xx,
 };
 
+/// Custom data record upsert and session upsert: a bulk array of rows, or
+/// one object for a single record. A row fails on a non-2xx `statusCode` or a
+/// set `error`; a row with neither and no `id` is an unknown outcome and fails
+/// too (`custom_data_failed`).
+pub const CUSTOM_DATA: Rule = Rule {
+    rows: Rows::ArrayOrSingleObject,
+    failed: custom_data_failed,
+};
+
 /// Control requirement-mapping reset: rows under `results`, each with a
 /// `success` flag.
 pub const RESET: Rule = Rule {
@@ -159,6 +168,22 @@ pub fn status_code_not_2xx(row: &Value) -> bool {
         .is_none_or(|code| !(200..300).contains(&code))
 }
 
+/// A custom data upsert row failed when its `error` is set (not null) or its
+/// `statusCode` is present and not a 2xx number. A row with no `statusCode`,
+/// no `error` and no `id` says nothing about what happened to the record, so
+/// it counts as failed: a script must never complete a session after an
+/// unclear upsert. A row with an `id` and neither of the others is the saved
+/// record. Pure.
+pub fn custom_data_failed(row: &Value) -> bool {
+    if row.get("error").is_some_and(|error| !error.is_null()) {
+        return true;
+    }
+    match row.get("statusCode") {
+        Some(code) => code.as_u64().is_none_or(|code| !(200..300).contains(&code)),
+        None => row.get("id").is_none_or(Value::is_null),
+    }
+}
+
 /// The rows of a per-item response, in the rule's shape. Anything else is a
 /// loud error: an empty result would hide what happened to each item. Pure.
 pub fn rows<'a>(value: &'a Value, rule: &Rule) -> Result<Vec<&'a Value>> {
@@ -187,10 +212,15 @@ pub fn check(value: &Value, rule: &Rule, http_status: Option<u16>) -> Result<()>
     }
 }
 
-/// The per-item body of a non-2xx answer, when it carries one.
+/// The per-item body of a non-2xx answer, when it carries one. Under
+/// `ArrayOrSingleObject` only an array counts: a single object on a non-2xx is
+/// the server's error body, which `format_api_error` reports.
 fn rows_of_error(err: &eyre::Report, rule: &Rule) -> Option<(u16, Value)> {
     let api = err.downcast_ref::<ApiError>()?;
     let body: Value = serde_json::from_str(&api.body).ok()?;
+    if rule.rows == Rows::ArrayOrSingleObject && !body.is_array() {
+        return None;
+    }
     rows(&body, rule).ok()?;
     Some((api.status.as_u16(), body))
 }
