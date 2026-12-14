@@ -147,6 +147,7 @@ fn example_only_for_body_verbs_with_the_flag() {
                     sort: None,
                     sort_dir: None
                 },
+                all: false,
                 count: false
             }
         })

@@ -248,9 +248,6 @@ pub enum FrameworkRequirementAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<FrameworkRequirementsExpand>,

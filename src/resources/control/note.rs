@@ -20,7 +20,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::{Result, eyre};
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -78,14 +78,13 @@ pub async fn handle(
         ControlNoteAction::List {
             workspace_id,
             control_id,
-            all,
             exclude_id,
             expand,
             list,
         } => {
             debug!(workspace_id, control_id, "control note list");
             let path = list_path(workspace_id, control_id, exclude_id, expand)?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         ControlNoteAction::Get {
             workspace_id,

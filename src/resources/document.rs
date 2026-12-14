@@ -24,7 +24,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -117,13 +117,12 @@ pub async fn user(
             name,
             doc_type,
             expand,
-            all,
             list,
         } => {
-            debug!(user_id, all, "user document list");
+            debug!(user_id, "user document list");
             let wire = doc_type.as_ref().map(wire_name);
             let path = user_list_path(user_id, name.as_deref(), wire.as_deref(), expand)?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         UserDocumentAction::Get {
             user_id,
@@ -221,13 +220,12 @@ pub async fn vendor(action: &VendorDocumentAction, client: &DrataClient, config:
             vendor_id,
             doc_type,
             expand,
-            all,
             list,
         } => {
-            debug!(vendor_id, all, "vendor document list");
+            debug!(vendor_id, "vendor document list");
             let wire = doc_type.as_ref().map(wire_name);
             let path = typed(path::build(VENDOR_LIST, &[vendor_id])?, wire.as_deref(), expand);
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         VendorDocumentAction::Get { vendor_id, document_id } => {
             get(client, config, path::build(VENDOR_ITEM, &[vendor_id, document_id])?).await
@@ -245,12 +243,11 @@ pub async fn risk(
         RiskDocumentAction::List {
             register_id,
             risk_id,
-            all,
             list,
         } => {
-            debug!(register_id, risk_id, all, "risk document list");
+            debug!(register_id, risk_id, "risk document list");
             let path = path::build(RISK_LIST, &[register_id, risk_id])?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         RiskDocumentAction::Get {
             register_id,

@@ -77,7 +77,7 @@ fn workspace_id_must_be_a_positive_integer() {
 #[test]
 fn list_path_encodes_every_filter() {
     let args = EvidenceItemListArgs {
-        order: Default::default(),
+        list: Default::default(),
         workspace_id: "1".to_string(),
         name: Some("SOC 2".to_string()),
         owner_ids: vec![4, 5],

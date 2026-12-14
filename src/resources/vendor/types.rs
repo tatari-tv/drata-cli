@@ -18,7 +18,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::{Result, eyre};
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -76,9 +76,9 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        VendorTypeAction::List { all, list } => {
+        VendorTypeAction::List { list } => {
             debug!("vendor-type list");
-            print_list_as(client, config, TYPES, list, Output { all: *all, limit: None }).await
+            print_list(client, config, TYPES, list).await
         }
         VendorTypeAction::Create { name, data, example: _ } => {
             let body = build_body(name.as_deref(), data.as_deref())?;

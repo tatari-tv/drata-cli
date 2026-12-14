@@ -1,7 +1,7 @@
 //! The shared halves of every cursor list: `--sort`/`--sort-dir` onto the
-//! query, and `--count`, one request that prints the total.
+//! query, `--all` (NDJSON), and `--count`, one request that prints the total.
 
-use crate::cli::{ListArgs, SortArgs};
+use crate::cli::{ListArgs, SortArgs, UncountedListArgs};
 use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
@@ -59,16 +59,10 @@ pub async fn print_count(client: &DrataClient, config: &Config, path: &str) -> R
 /// How a list prints its items: buffered as `{"data": [...]}`, or (`--all`)
 /// streamed as NDJSON; `limit` (`--limit`) stops after that many items.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-pub struct Output {
-    pub all: bool,
-    pub limit: Option<usize>,
+struct Output {
+    all: bool,
+    limit: Option<usize>,
 }
-
-/// Buffered, every item: the output of a list with no `--all` or `--limit`.
-pub const BUFFERED: Output = Output {
-    all: false,
-    limit: None,
-};
 
 /// Drain `path` in pages of `page_size` (the op's spec `size` maximum) and
 /// print it the way `output` says.
@@ -87,67 +81,65 @@ async fn drain(client: &DrataClient, config: &Config, path: &str, output: Output
     Ok(())
 }
 
-/// A list: `--count` prints the total, otherwise the items as `output` says.
-/// `path` may carry filters; the sort flags are appended.
-#[instrument(skip(client, config, list))]
-pub async fn print_list_as<S: ValueEnum + Clone + Send + Sync + 'static>(
-    client: &DrataClient,
-    config: &Config,
-    path: &str,
-    list: &ListArgs<S>,
-    output: Output,
-) -> Result<()> {
-    let path = listed(path, list);
-    if list.count {
-        return print_count(client, config, &path).await;
-    }
-    drain(client, config, &path, output, CURSOR_SIZE_MAX).await
-}
-
-/// `print_list_as`, buffered.
+/// A list: `--count` prints the total, otherwise every item, streamed as
+/// NDJSON with `--all`. `path` may carry filters; the sort flags are appended.
 pub async fn print_list<S: ValueEnum + Clone + Send + Sync + 'static>(
     client: &DrataClient,
     config: &Config,
     path: &str,
     list: &ListArgs<S>,
 ) -> Result<()> {
-    print_list_as(client, config, path, list, BUFFERED).await
+    print_list_limited(client, config, path, list, None).await
 }
 
-/// `print_list_as` for a list whose op has no `includeTotalCount`.
-#[instrument(skip(client, config, order))]
-pub async fn print_sorted_as<S: ValueEnum + Clone + Send + Sync + 'static>(
+/// `print_list` that stops once `limit` (`--limit`) items are in hand.
+#[instrument(skip(client, config, list))]
+pub async fn print_list_limited<S: ValueEnum + Clone + Send + Sync + 'static>(
     client: &DrataClient,
     config: &Config,
     path: &str,
-    order: &SortArgs<S>,
-    output: Output,
+    list: &ListArgs<S>,
+    limit: Option<usize>,
 ) -> Result<()> {
-    print_sorted_paged(client, config, path, order, output, CURSOR_SIZE_MAX).await
+    let path = listed(path, list);
+    if list.count {
+        return print_count(client, config, &path).await;
+    }
+    let output = Output { all: list.all, limit };
+    drain(client, config, &path, output, CURSOR_SIZE_MAX).await
 }
 
-/// `print_sorted_as` for an op whose spec `size` maximum is not
-/// `CURSOR_SIZE_MAX`: pages of `page_size` items.
-#[instrument(skip(client, config, order))]
-pub async fn print_sorted_paged<S: ValueEnum + Clone + Send + Sync + 'static>(
+/// Every item of `path` (which already carries its filters and sort), as
+/// `{"data": [...]}`, or streamed as NDJSON when `all`.
+pub async fn print_items(client: &DrataClient, config: &Config, path: &str, all: bool) -> Result<()> {
+    drain(client, config, path, Output { all, limit: None }, CURSOR_SIZE_MAX).await
+}
+
+/// `print_list` for a list whose op has no `includeTotalCount`.
+pub async fn print_uncounted_list<S: ValueEnum + Clone + Send + Sync + 'static>(
     client: &DrataClient,
     config: &Config,
     path: &str,
-    order: &SortArgs<S>,
-    output: Output,
+    list: &UncountedListArgs<S>,
+) -> Result<()> {
+    print_uncounted_paged(client, config, path, list, CURSOR_SIZE_MAX).await
+}
+
+/// `print_uncounted_list` for an op whose spec `size` maximum is not
+/// `CURSOR_SIZE_MAX`: pages of `page_size` items.
+#[instrument(skip(client, config, list))]
+pub async fn print_uncounted_paged<S: ValueEnum + Clone + Send + Sync + 'static>(
+    client: &DrataClient,
+    config: &Config,
+    path: &str,
+    list: &UncountedListArgs<S>,
     page_size: u32,
 ) -> Result<()> {
-    drain(client, config, &ordered(path, order), output, page_size).await
-}
-
-/// `print_sorted_as`, buffered.
-pub async fn print_sorted<S: ValueEnum + Clone + Send + Sync + 'static>(
-    client: &DrataClient,
-    config: &Config,
-    path: &str,
-    order: &SortArgs<S>,
-) -> Result<()> {
-    print_sorted_as(client, config, path, order, BUFFERED).await
+    let output = Output {
+        all: list.all,
+        limit: None,
+    };
+    drain(client, config, &ordered(path, &list.order), output, page_size).await
 }
 
 #[cfg(test)]

@@ -79,9 +79,6 @@ pub struct DeviceFilters {
 pub enum DeviceAction {
     /// List all devices
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only devices of this personnel ID
         #[arg(long)]
         personnel_id: Option<u64>,

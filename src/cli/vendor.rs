@@ -31,9 +31,6 @@ pub enum VendorAction {
     List {
         /// Zero or more name patterns
         patterns: Vec<String>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         filters: VendorListFilters,
         #[command(flatten)]
@@ -416,9 +413,6 @@ pub enum VendorSecurityReviewAction {
         /// Sub-collections to expand (space-separated, repeatable)
         #[arg(long, value_enum, num_args = 1..)]
         expand: Vec<SecurityReviewExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },

@@ -22,7 +22,7 @@ use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::Result;
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -92,12 +92,11 @@ pub async fn handle(
             connection_id,
             resource_id,
             status,
-            all,
             list,
         } => {
             let path = list_path(connection_id, resource_id, status.as_ref())?;
             debug!(path, "custom-connection session list");
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         CustomSessionAction::Upsert {
             connection_id,

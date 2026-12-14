@@ -17,7 +17,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -150,7 +150,6 @@ fn check_groups(body: &Value) -> Result<()> {
 pub async fn handle(action: &PolicyAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         PolicyAction::List {
-            all,
             name,
             status,
             reviewer_user_id,
@@ -158,21 +157,14 @@ pub async fn handle(action: &PolicyAction, client: &DrataClient, config: &Config
             expand,
             list: list_args,
         } => {
-            debug!(all, expand_len = expand.len(), "policy list");
+            debug!(expand_len = expand.len(), "policy list");
             let mut q = QueryPath::new("/policies");
             q.push_opt("name", name.as_deref())
                 .push_each("statuses[]", status.iter().map(wire_name))
                 .push_opt("reviewerUserId", reviewer_user_id.as_deref())
                 .push_each("reviewerStatus[]", reviewer_status.iter().map(wire_name))
                 .push_each("expand[]", expand.iter().map(wire_name));
-            print_list_as(
-                client,
-                config,
-                &q.finish(),
-                list_args,
-                Output { all: *all, limit: None },
-            )
-            .await
+            print_list(client, config, &q.finish(), list_args).await
         }
         PolicyAction::Get { policy_id, expand } => {
             let mut q = QueryPath::new(path::build("/policies/{policyId}", &[&policy_id])?);

@@ -17,7 +17,7 @@ use crate::confirm::ConfirmFn;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, ordered, print_list_as};
+use crate::resources::list::{ordered, print_list_limited};
 use eyre::Result;
 use tracing::{debug, instrument};
 
@@ -60,18 +60,11 @@ pub fn list_path(action: &EventAction) -> Option<String> {
 pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         EventAction::List {
-            all,
-            limit,
-            list: list_args,
-            ..
+            limit, list: list_args, ..
         } => {
-            debug!(all, ?limit, "event list");
-            let output = Output {
-                all: *all,
-                limit: limit.map(|n| n as usize),
-            };
+            debug!(all = list_args.all, ?limit, "event list");
             let path = list_path(action).unwrap_or_else(|| "/events".to_string());
-            print_list_as(client, config, &path, list_args, output).await
+            print_list_limited(client, config, &path, list_args, limit.map(|n| n as usize)).await
         }
         EventAction::Get {
             event_id,

@@ -35,9 +35,6 @@ pub enum CustomRecordAction {
         /// Only records uploaded in this session
         #[arg(long)]
         session_id: Option<String>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -97,9 +94,6 @@ pub enum CustomSessionAction {
         /// Only sessions with this status
         #[arg(long, value_enum, ignore_case = true)]
         status: Option<CustomSessionStatus>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },

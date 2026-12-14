@@ -23,9 +23,6 @@ pub enum VendorStatsExpand {
 pub enum VendorTypeAction {
     /// List the vendor types configured for the account
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },

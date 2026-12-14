@@ -32,7 +32,7 @@ use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::bulk;
-use crate::resources::list::{Output, print_sorted_as, print_sorted_paged};
+use crate::resources::list::{print_uncounted_list, print_uncounted_paged};
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
 use std::collections::HashSet;
@@ -225,12 +225,11 @@ pub async fn handle(
             status,
             user_ids,
             expand,
-            all,
-            order,
+            list,
         } => {
             let path = list_path(audit, status, user_ids, expand)?;
             debug!(path, "audit request list");
-            print_sorted_as(client, config, &path, order, Output { all: *all, limit: None }).await
+            print_uncounted_list(client, config, &path, list).await
         }
         AuditRequestAction::Get { request, expand } => {
             let path = get_path(request, expand)?;
@@ -238,16 +237,10 @@ pub async fn handle(
             print_value(&client.get(&path).await?, &config.output_format);
             Ok(())
         }
-        AuditRequestAction::Controls {
-            request,
-            name,
-            all,
-            order,
-        } => {
+        AuditRequestAction::Controls { request, name, list } => {
             let path = controls_path(request, name.as_deref())?;
             debug!(path, page_size = CONTROLS_PAGE_SIZE, "audit request controls");
-            let output = Output { all: *all, limit: None };
-            print_sorted_paged(client, config, &path, order, output, CONTROLS_PAGE_SIZE).await
+            print_uncounted_paged(client, config, &path, list, CONTROLS_PAGE_SIZE).await
         }
         AuditRequestAction::MapControls {
             target,
@@ -274,12 +267,11 @@ pub async fn handle(
             name,
             types,
             expand,
-            all,
-            order,
+            list,
         } => {
             let path = evidence_path(request, name.as_deref(), types, expand)?;
             debug!(path, "audit request evidence");
-            print_sorted_as(client, config, &path, order, Output { all: *all, limit: None }).await
+            print_uncounted_list(client, config, &path, list).await
         }
         AuditRequestAction::EvaluateEvidence {
             audit,

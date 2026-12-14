@@ -222,7 +222,7 @@ pub struct RiskSearchArgs {
     pub expand: Vec<RiskExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// {data, pagination, facets} envelope as JSON (space-separated)
-    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with = "count")]
+    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with_all = ["count", "all"])]
     pub facet: Vec<RiskSearchFacet>,
     #[command(flatten)]
     pub list: ListArgs<RiskSort>,
@@ -291,9 +291,6 @@ pub enum RiskAction {
     List {
         /// Risk register ID
         register_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<RiskExpand>,
@@ -488,9 +485,6 @@ pub enum RiskNoteAction {
         register_id: String,
         /// Risk ID (a number or a risk code such as RISK-001)
         risk_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Sub-objects to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<RiskNoteExpand>,
@@ -565,9 +559,6 @@ pub enum RiskLibraryAction {
     List {
         /// Risk register ID
         register_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only the library item with this risk ID
         #[arg(long)]
         risk_id: Option<String>,
@@ -621,9 +612,6 @@ pub enum RiskLibraryAction {
 pub enum RiskCategoryAction {
     /// List risk categories
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only categories from this source
         #[arg(long, value_enum, ignore_case = true)]
         source: Option<RiskCategorySource>,

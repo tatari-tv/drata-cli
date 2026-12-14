@@ -107,9 +107,6 @@ pub enum MonitorAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Filter on draft state (true or false)
         #[arg(long)]
         draft: Option<bool>,

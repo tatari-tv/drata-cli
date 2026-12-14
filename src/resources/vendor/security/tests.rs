@@ -180,7 +180,6 @@ fn example_none_for_non_create_non_update_actions() {
         updated_from: None,
         updated_to: None,
         expand: vec![],
-        all: false,
     };
     assert!(example_if_requested(&list).is_none());
 

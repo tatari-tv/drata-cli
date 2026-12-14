@@ -118,9 +118,6 @@ pub enum ControlAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<ControlExpand>,
@@ -295,9 +292,6 @@ pub enum ControlNoteAction {
         workspace_id: String,
         /// Control ID
         control_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Leave out these note IDs (space-separated or repeated)
         #[arg(long, num_args = 1..)]
         exclude_id: Vec<String>,
@@ -377,9 +371,6 @@ pub enum ControlOwnerAction {
         workspace_id: String,
         /// Control ID
         control_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only owners associated with this control requirement framework slug
         #[arg(long)]
         framework_slug: Option<String>,

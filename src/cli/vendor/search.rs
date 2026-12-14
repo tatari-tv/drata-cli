@@ -141,7 +141,7 @@ pub struct VendorSearchArgs {
     pub expand: Vec<VendorSearchExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// `{data, pagination, facets}` envelope as JSON (space-separated)
-    #[arg(long, value_enum, num_args = 1.., conflicts_with = "count")]
+    #[arg(long, value_enum, num_args = 1.., conflicts_with_all = ["count", "all"])]
     pub facet: Vec<VendorSearchFacet>,
     #[command(flatten)]
     pub list: ListArgs<VendorSort>,

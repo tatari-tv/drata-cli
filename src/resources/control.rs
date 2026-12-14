@@ -22,7 +22,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, ordered, print_list, print_list_as};
+use crate::resources::list::{ordered, print_list};
 use crate::resources::ticket;
 use crate::spec;
 use eyre::{Result, bail};
@@ -70,13 +70,12 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
     match action {
         ControlAction::List {
             workspace_id,
-            all,
             expand,
             filters,
             list,
         } => {
             let path = build_list_path(workspace_id, filters, expand)?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         ControlAction::Get {
             workspace_id,

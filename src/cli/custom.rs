@@ -1,7 +1,7 @@
 //! clap types for `drata custom-field ...` (custom field definitions) and
 //! `drata custom-connection ...`.
 
-use super::SortArgs;
+use super::UncountedListArgs;
 use clap::{Subcommand, ValueEnum};
 
 mod connection;
@@ -46,7 +46,7 @@ pub enum CustomFieldAction {
         #[arg(long)]
         hidden: Option<bool>,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Get a custom field definition by ID, or by `name:<exact field name>`
     Get {

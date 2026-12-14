@@ -25,7 +25,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_sorted_as};
+use crate::resources::list::print_uncounted_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -40,14 +40,13 @@ pub async fn handle(action: &AuditAction, client: &DrataClient, config: &Config,
     match action {
         AuditAction::List {
             workspace_id,
-            all,
             expand,
-            order,
+            list,
         } => {
-            debug!(workspace_id, all, "audit list");
+            debug!(workspace_id, "audit list");
             let mut q = QueryPath::new(path::build(AUDITS, &[&workspace_id])?);
             q.push_each("expand[]", expand.iter().map(wire_name));
-            print_sorted_as(client, config, &q.finish(), order, Output { all: *all, limit: None }).await
+            print_uncounted_list(client, config, &q.finish(), list).await
         }
         AuditAction::Get {
             workspace_id,
@@ -103,23 +102,21 @@ pub async fn handle(action: &AuditAction, client: &DrataClient, config: &Config,
             personnel_type,
             name,
             expand,
-            all,
-            order,
+            list,
         } => {
             let path = personnel_path(audit, personnel_type, name.as_deref(), expand)?;
             debug!(path, "audit personnel");
-            print_sorted_as(client, config, &path, order, Output { all: *all, limit: None }).await
+            print_uncounted_list(client, config, &path, list).await
         }
         AuditAction::RequestOwners {
             audit,
             name,
             exclude_user_ids,
-            all,
-            order,
+            list,
         } => {
             let path = request_owners_path(audit, name.as_deref(), exclude_user_ids)?;
             debug!(path, "audit request-owners");
-            print_sorted_as(client, config, &path, order, Output { all: *all, limit: None }).await
+            print_uncounted_list(client, config, &path, list).await
         }
         AuditAction::Request { action } => request::handle(action, client, config, confirm).await,
     }

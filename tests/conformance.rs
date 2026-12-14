@@ -32,6 +32,28 @@ fn fail(failures: Vec<String>, what: &str) {
     assert!(failures.is_empty(), "{what}:\n{}", failures.join("\n"));
 }
 
+/// No vacuous pass: a sweep that judged nothing proves nothing.
+fn judged(count: usize, what: &str) {
+    assert!(count > 0, "{what}: the sweep judged no row");
+}
+
+/// A request that carries no `Content-Type` on an op with a request body:
+/// `Err` when it sent body bytes anyway, or sent none for a required body.
+/// `Ok` only for an empty request on an optional body. Pure.
+fn judge_untyped_body(row: &table::Row, op: &Value, req: &wiremock::Request) -> Result<(), String> {
+    if !req.body.is_empty() {
+        return Err(format!(
+            "{}: sent a {}-byte body with no Content-Type",
+            label(row),
+            req.body.len()
+        ));
+    }
+    if spec::body_required(op) {
+        return Err(format!("{}: the spec requires a body; sent none", label(row)));
+    }
+    Ok(())
+}
+
 fn label(row: &table::Row) -> String {
     format!("{} {} (`{}`)", row.method, row.path, row.argv.join(" "))
 }
@@ -101,6 +123,7 @@ struct Run {
 async fn every_query_param_is_sent() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
         let params = spec::query_params(op);
         let wanted: Vec<_> = params
@@ -110,6 +133,7 @@ async fn every_query_param_is_sent() {
         if wanted.is_empty() {
             continue;
         }
+        seen += 1;
         let (cmd, _) = leaf(row.argv);
         let mut runs: Vec<Run> = vec![Run::default()];
         for (name, param) in &wanted {
@@ -171,15 +195,20 @@ async fn every_query_param_is_sent() {
             }
         }
     }
+    judged(seen, "query params");
     fail(failures, "query params not sent");
 }
 
 /// Test 2: Every JSON-body op's command takes `--data`.
 #[test]
 fn every_json_body_op_accepts_data() {
-    let failures: Vec<String> = all_rows()
+    let json_ops: Vec<_> = all_rows()
         .into_iter()
         .filter(|(_, op)| spec::body_content_types(op).iter().any(|c| c == "application/json"))
+        .collect();
+    judged(json_ops.len(), "JSON-body ops");
+    let failures: Vec<String> = json_ops
+        .into_iter()
         .filter(|(row, _)| arg(leaf(row.argv).0, "data").is_none())
         .map(|(row, _)| format!("{}: no --data", label(row)))
         .collect();
@@ -191,16 +220,21 @@ fn every_json_body_op_accepts_data() {
 async fn sent_body_keys_are_in_schema() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
         if spec::body_content_types(op).is_empty() {
             continue;
         }
+        seen += 1;
         let outcome = run(&server, row.argv, row.response).await;
         let Some(req) = outcome.requests.first() else {
             failures.push(format!("{}: sent nothing: {:?}", label(row), outcome.result));
             continue;
         };
         let Some(ct) = content_type(req) else {
+            if let Err(why) = judge_untyped_body(row, op, req) {
+                failures.push(why);
+            }
             continue;
         };
         let keys: Vec<String> = match ct.as_str() {
@@ -232,6 +266,7 @@ async fn sent_body_keys_are_in_schema() {
             }
         }
     }
+    judged(seen, "body keys");
     fail(failures, "body keys outside the schema");
 }
 
@@ -242,13 +277,22 @@ async fn sent_body_keys_are_in_schema() {
 async fn content_type_matches_spec() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
         let listed = spec::body_content_types(op);
         if listed.is_empty() {
             continue;
         }
+        seen += 1;
         let outcome = run(&server, row.argv, row.response).await;
-        let Some(ct) = outcome.requests.first().and_then(content_type) else {
+        let Some(req) = outcome.requests.first() else {
+            failures.push(format!("{}: sent nothing: {:?}", label(row), outcome.result));
+            continue;
+        };
+        let Some(ct) = content_type(req) else {
+            if let Err(why) = judge_untyped_body(row, op, req) {
+                failures.push(why);
+            }
             continue;
         };
         let binary_json = ct == "multipart/form-data"
@@ -257,6 +301,7 @@ async fn content_type_matches_spec() {
             failures.push(format!("{}: sent {ct}, spec lists {listed:?}", label(row)));
         }
     }
+    judged(seen, "content types");
     fail(failures, "content types the spec does not list");
 }
 
@@ -294,11 +339,13 @@ async fn id_positions(server: &MockServer, row: &table::Row, names: &[String]) -
 async fn every_path_id_is_encoded() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, _) in all_rows() {
         let names = spec::placeholders(row.path);
         if names.is_empty() {
             continue;
         }
+        seen += 1;
         let positions = match id_positions(&server, row, &names).await {
             Ok(p) => p,
             Err(why) => {
@@ -306,7 +353,10 @@ async fn every_path_id_is_encoded() {
                 continue;
             }
         };
-        let numeric: Vec<bool> = names.iter().map(|n| spec::numeric_position(row.path, n)).collect();
+        let numeric: Vec<bool> = names
+            .iter()
+            .map(|n| spec::numeric_position(row.method, row.path, n))
+            .collect();
 
         let strings: Vec<(usize, usize)> = positions
             .iter()
@@ -379,6 +429,7 @@ async fn every_path_id_is_encoded() {
             }
         }
     }
+    judged(seen, "path ids");
     fail(failures, "path ids not encoded or not refused");
 }
 
@@ -407,6 +458,7 @@ fn enums(op: &'static Value) -> Vec<(String, Vec<String>)> {
 async fn enum_flags_match_spec() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
         let (cmd, _) = leaf(row.argv);
         for (name, values) in enums(op) {
@@ -414,6 +466,7 @@ async fn enum_flags_match_spec() {
             let Some(a) = arg(cmd, &flag) else {
                 continue;
             };
+            seen += 1;
             let offered: BTreeSet<String> = possible_values(a).into_iter().collect();
             let spec_values: BTreeSet<String> = values.into_iter().collect();
             let missing: Vec<&String> = spec_values.difference(&offered).collect();
@@ -443,6 +496,7 @@ async fn enum_flags_match_spec() {
             }
         }
     }
+    judged(seen, "enum flags");
     fail(failures, "enum flags that differ from the spec");
 }
 
@@ -451,11 +505,13 @@ async fn enum_flags_match_spec() {
 fn examples_are_valid() {
     use clap::Parser;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
         let (cmd, depth) = leaf(row.argv);
         if arg(cmd, "example").is_none() {
             continue;
         }
+        seen += 1;
         let argv = std::iter::once("drata")
             .chain(row.argv[..depth].iter().copied())
             .chain(["--example"]);
@@ -488,26 +544,36 @@ fn examples_are_valid() {
             failures.push(format!("{}: --example on an op with no JSON body", label(row)));
             continue;
         };
-        let object = match &value {
-            Value::Array(items) => items.first().cloned().unwrap_or_default(),
-            other => other.clone(),
-        };
-        let Some(object) = object.as_object() else {
-            failures.push(format!("{}: --example is not an object", label(row)));
-            continue;
+        let objects: Vec<&Value> = match &value {
+            Value::Array(items) if items.is_empty() => {
+                failures.push(format!("{}: --example is an empty array", label(row)));
+                continue;
+            }
+            Value::Array(items) => items.iter().collect(),
+            other => vec![other],
         };
         let (props, required) = spec::properties(spec::object_schema(schema));
-        for key in object.keys() {
-            if !props.contains_key(key) {
-                failures.push(format!("{}: --example key `{key}` not in the schema", label(row)));
+        for (i, object) in objects.into_iter().enumerate() {
+            let Some(object) = object.as_object() else {
+                failures.push(format!("{}: --example element {i} is not an object", label(row)));
+                continue;
+            };
+            for key in object.keys() {
+                if !props.contains_key(key) {
+                    failures.push(format!(
+                        "{}: --example element {i} key `{key}` not in the schema",
+                        label(row)
+                    ));
+                }
             }
-        }
-        for key in required {
-            if !object.contains_key(&key) {
-                failures.push(format!("{}: --example lacks required `{key}`", label(row)));
+            for key in &required {
+                if !object.contains_key(key) {
+                    failures.push(format!("{}: --example element {i} lacks required `{key}`", label(row)));
+                }
             }
         }
     }
+    judged(seen, "--example rows");
     fail(failures, "invalid --example output");
 }
 
@@ -515,6 +581,7 @@ fn examples_are_valid() {
 #[test]
 fn nullable_fields_can_be_cleared() {
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
         let (cmd, _) = leaf(row.argv);
         let Some(schema) = spec::body_schema(op, "application/json") else {
@@ -526,6 +593,7 @@ fn nullable_fields_can_be_cleared() {
             if !spec::nullable(prop) || arg(cmd, &flag).is_none() {
                 continue;
             }
+            seen += 1;
             let clear = clear_flag_for(row.method, row.path, &name);
             if arg(cmd, &clear).is_none() {
                 failures.push(format!(
@@ -535,6 +603,7 @@ fn nullable_fields_can_be_cleared() {
             }
         }
     }
+    judged(seen, "nullable fields");
     fail(failures, "nullable fields that cannot be cleared");
 }
 
@@ -543,7 +612,9 @@ fn nullable_fields_can_be_cleared() {
 #[test]
 fn help_labels_match_spec() {
     let mut failures = Vec::new();
+    let mut labelled = 0;
     for (row, op) in all_rows() {
+        labelled += usize::from(spec::is_beta(op) || spec::is_superseded(op));
         let (cmd, _) = leaf(row.argv);
         let about = cmd.get_about().map(|a| a.to_string()).unwrap_or_default();
         let about = about.trim();
@@ -564,29 +635,131 @@ fn help_labels_match_spec() {
             ));
         }
     }
+    judged(labelled, "beta or superseded ops");
     fail(failures, "help labels that differ from the spec");
 }
 
-/// Test 10: Every list row asks for a page no larger than the op's `size` maximum.
+/// Test 10: Every list row whose op declares `size` sends it on every page
+/// request, no larger than the op's `size` maximum.
 #[tokio::test]
 async fn list_page_size_within_spec() {
     let server = MockServer::start().await;
     let mut failures = Vec::new();
+    let mut seen = 0;
     for (row, op) in all_rows() {
-        let Some(size) = spec::query_params(op).get("size").copied() else {
+        // A single-object GET whose spec also lists `size` (event, control
+        // and monitor get) is not a list row: nothing to page.
+        let Some(size) = spec::query_params(op)
+            .get("size")
+            .copied()
+            .filter(|_| spec::returns_list(op))
+        else {
             continue;
         };
         let Some(max) = spec::param_schema(size).get("maximum").and_then(Value::as_f64) else {
+            failures.push(format!(
+                "{}: the spec's `size` has no maximum to check against",
+                label(row)
+            ));
             continue;
         };
+        seen += 1;
         let outcome = run(&server, row.argv, row.response).await;
+        if outcome.requests.is_empty() {
+            failures.push(format!("{}: sent nothing: {:?}", label(row), outcome.result));
+        }
         for req in &outcome.requests {
-            for (k, v) in query_pairs(req) {
-                if k == "size" && v.parse::<f64>().map_or(true, |n| n > max) {
+            let sizes: Vec<String> = query_pairs(req)
+                .into_iter()
+                .filter(|(k, _)| k == "size")
+                .map(|(_, v)| v)
+                .collect();
+            if sizes.is_empty() {
+                failures.push(format!("{}: sent no `size` ({:?})", label(row), req.url.query()));
+            }
+            for v in sizes {
+                if v.parse::<f64>().map_or(true, |n| n > max) {
                     failures.push(format!("{}: size={v}, spec maximum {max}", label(row)));
                 }
             }
         }
     }
-    fail(failures, "page sizes over the spec maximum");
+    judged(seen, "list rows");
+    fail(failures, "page sizes over the spec maximum, or missing");
+}
+
+/// Run the built binary with `argv` against `server` answering one page of
+/// two rows, and require stdout to be exactly those two rows as NDJSON.
+async fn streams_ndjson(server: &MockServer, argv: &[&str]) -> Result<(), String> {
+    use wiremock::matchers::any;
+    use wiremock::{Mock, ResponseTemplate};
+    server.reset().await;
+    let page = serde_json::json!({"data": [{"id": 1}, {"id": 2}], "pagination": {"cursor": null}});
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_json(page))
+        .mount(server)
+        .await;
+    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let uri = server.uri();
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    let out = tokio::task::spawn_blocking(move || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_drata"))
+            .args(&argv)
+            .env("DRATA_TEST_BASE_URL", uri)
+            .env("DRATA_API_KEY", "drata-test-key")
+            .env_remove("DRATA_PROFILE")
+            .env("XDG_CONFIG_HOME", scratch.path())
+            .env("XDG_DATA_HOME", scratch.path())
+            .output()
+    })
+    .await
+    .map_err(|e| e.to_string())?
+    .map_err(|e| e.to_string())?;
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    if !out.status.success() {
+        return Err(format!(
+            "exit {:?}: {}",
+            out.status.code(),
+            String::from_utf8_lossy(&out.stderr)
+        ));
+    }
+    let lines: Vec<Value> = stdout
+        .lines()
+        .map(serde_json::from_str)
+        .collect::<Result<_, _>>()
+        .map_err(|e| format!("stdout is not NDJSON ({e}): {stdout}"))?;
+    if lines != [serde_json::json!({"id": 1}), serde_json::json!({"id": 2})] {
+        return Err(format!("stdout is not the two rows, one per line: {stdout}"));
+    }
+    Ok(())
+}
+
+/// Test 11: Every cursor-paginated GET list takes `--all` (the plan's Lists
+/// rule: `{"data": [...]}` without it, NDJSON with it), and the binary run
+/// with it prints each row on its own line; no other row offers `--all`.
+#[tokio::test]
+async fn every_cursor_list_streams_with_all() {
+    let server = MockServer::start().await;
+    let mut failures = Vec::new();
+    let mut seen = 0;
+    for (row, op) in all_rows() {
+        let (cmd, _) = leaf(row.argv);
+        if row.method != "GET" || !spec::is_cursor_list(op) {
+            if arg(cmd, "all").is_some() {
+                failures.push(format!("{}: --all on an op that is not a cursor list", label(row)));
+            }
+            continue;
+        }
+        seen += 1;
+        if arg(cmd, "all").is_none() {
+            failures.push(format!("{}: a cursor list with no --all", label(row)));
+            continue;
+        }
+        let argv: Vec<&str> = row.argv.iter().copied().chain(["--all"]).collect();
+        if let Err(why) = streams_ndjson(&server, &argv).await {
+            failures.push(format!("{}: `--all`: {why}", label(row)));
+        }
+    }
+    judged(seen, "cursor lists");
+    fail(failures, "cursor lists without --all");
 }

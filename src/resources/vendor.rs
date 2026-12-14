@@ -60,7 +60,6 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
     match action {
         VendorAction::List {
             patterns,
-            all,
             filters,
             list: list_args,
         } => {
@@ -73,7 +72,7 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
                 }
                 return print_count(client, config, &listed(path, list_args)).await;
             }
-            list(client, config, patterns, *all, &listed(path, list_args)).await
+            list(client, config, patterns, list_args.all, &listed(path, list_args)).await
         }
         VendorAction::Get { id, expand } => get(client, config, id, expand).await,
         VendorAction::Create { body, data, example: _ } => {
@@ -119,7 +118,7 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
         }
         VendorAction::Search(args) => {
             let (query, facets) = build_search(args)?;
-            search::run(client, config, query, &facets, args.list.count).await
+            search::run(client, config, query, &facets, &args.list).await
         }
         VendorAction::TrustOverview { vendor_id } => {
             let resp = client.get(&build_trust_overview_path(vendor_id)?).await?;

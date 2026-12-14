@@ -21,7 +21,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -98,7 +98,6 @@ pub async fn handle(action: &TaskAction, client: &DrataClient, config: &Config, 
     match action {
         TaskAction::List {
             workspace_id,
-            all,
             expand,
             status,
             assignee_id,
@@ -122,11 +121,10 @@ pub async fn handle(action: &TaskAction, client: &DrataClient, config: &Config, 
                 .push_opt("controlId", *control_id)
                 .push_opt("title", title.as_deref())
                 .push_opt("description", description.as_deref());
-            print_list_as(client, config, &q.finish(), list, Output { all: *all, limit: None }).await
+            print_list(client, config, &q.finish(), list).await
         }
         TaskAction::Upcoming {
             workspace_id,
-            all,
             status,
             task_type,
             due_date_from,
@@ -138,7 +136,7 @@ pub async fn handle(action: &TaskAction, client: &DrataClient, config: &Config, 
             push_common(&mut q, status.as_ref(), task_type.as_ref());
             q.push_opt("dueDateFrom", due_date_from.as_deref())
                 .push_opt("dueDateTo", due_date_to.as_deref());
-            print_list_as(client, config, &q.finish(), list, Output { all: *all, limit: None }).await
+            print_list(client, config, &q.finish(), list).await
         }
         TaskAction::Get {
             workspace_id,

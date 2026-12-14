@@ -19,7 +19,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::Result;
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
@@ -113,7 +113,6 @@ pub async fn handle(
     match action {
         RiskLibraryAction::List {
             register_id,
-            all,
             risk_id,
             title,
             description,
@@ -128,7 +127,7 @@ pub async fn handle(
                 description.as_deref(),
                 expand,
             )?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         RiskLibraryAction::Get {
             register_id,

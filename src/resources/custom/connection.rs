@@ -29,7 +29,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -190,12 +190,11 @@ pub async fn handle(
             name,
             workspace_id,
             expand,
-            all,
             list,
         } => {
             let path = list_path(name.as_deref(), *workspace_id, expand);
             debug!(path, "custom-connection list");
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         CustomConnectionAction::Get { connection_id, expand } => {
             let path = get_path(connection_id, expand)?;

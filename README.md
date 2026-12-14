@@ -768,14 +768,19 @@ drata event list --count
 
 ## Streaming all pages (--all)
 
-For large result sets use `--all` to stream pages as NDJSON (one JSON object per line).
-Suitable for piping to `jq` or further processing:
+Every cursor-paginated list takes `--all`, which streams pages as NDJSON (one JSON object
+per line) instead of printing one `{"data": [...]}` document. Suitable for piping to `jq`
+or further processing:
 
 ```
 drata vendor list --all | jq '.name'
 drata personnel list --all > personnel.ndjson
 drata event list --all | grep '"type":"USER_LOGIN"'
 ```
+
+`--all` conflicts with `--count`, and on the `search` commands with `--facet` (facets
+come from one page's envelope). `monitor failures | passes --all` streams the rows only;
+the envelope's `lastCheck` prints with the buffered output.
 
 A list without `--all` or `--limit` still fetches every page, which on a large
 tenant means thousands of requests. `asset list` and `event list` take
@@ -974,7 +979,8 @@ command needs a row, or `tests/commands.rs` fails.
 The conformance tests (`tests/conformance.rs`) check every row against the spec:
 query params sent, `--data` on JSON bodies, body keys, content types, path-id
 encoding, enum values, `--example` bodies, `--clear-*` flags, beta and superseded
-labels, and page sizes.
+labels, page sizes, and `--all` (NDJSON) on every cursor list. Each test fails when it
+judges no row, so a harness that observes nothing never passes.
 
 ## Breaking changes
 

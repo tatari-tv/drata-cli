@@ -2,7 +2,7 @@
 //! owners, and under `audit request` the requests themselves, their controls,
 //! evidence and evidence analysis, and the beta DCF suggestions.
 
-use super::{CreatedAtSort, SortArgs};
+use super::{CreatedAtSort, UncountedListArgs};
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Confidence levels a suggestion carries and a list or accept can narrow to
@@ -349,14 +349,11 @@ pub enum AuditAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<AuditListExpand>,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Get an audit by ID
     Get {
@@ -430,11 +427,8 @@ pub enum AuditAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<AuditPersonnelExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// List the users who can own the audit's requests
     RequestOwners {
@@ -446,11 +440,8 @@ pub enum AuditAction {
         /// Leave these user IDs out (space-separated)
         #[arg(long = "exclude-user-id", num_args = 1..)]
         exclude_user_ids: Vec<u64>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Audit requests
     Request {
@@ -474,11 +465,8 @@ pub enum AuditRequestAction {
         /// Sub-collections to expand (space-separated, e.g. evidenceAnalysisSummary)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<AuditRequestListExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Get one audit request
     Get {
@@ -495,11 +483,8 @@ pub enum AuditRequestAction {
         /// Only controls whose name matches
         #[arg(long)]
         name: Option<String>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Map controls to an audit request; ineligible ids come back under `skipped` (beta)
     MapControls {
@@ -542,11 +527,8 @@ pub enum AuditRequestAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<AuditRequestEvidenceExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         #[command(flatten)]
-        order: SortArgs<CreatedAtSort>,
+        list: UncountedListArgs<CreatedAtSort>,
     },
     /// Start AI evidence evaluation on audit requests; a FAILED row exits 1 (beta)
     #[command(after_help = EVALUATE_EVIDENCE_HELP)]
@@ -642,7 +624,7 @@ pub enum DcfSuggestionAction {
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         confidence_level: Vec<DcfConfidenceLevel>,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Get one suggestion (beta)
     Get(DcfSuggestionRef),

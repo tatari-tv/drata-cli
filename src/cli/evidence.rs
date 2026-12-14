@@ -6,7 +6,7 @@
 mod library;
 pub use library::*;
 
-use super::SortArgs;
+use super::UncountedListArgs;
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -188,7 +188,7 @@ pub struct EvidenceItemListArgs {
     #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
     pub expand: Vec<EvidenceItemExpand>,
     #[command(flatten)]
-    pub order: SortArgs,
+    pub list: UncountedListArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -279,7 +279,7 @@ pub enum EvidenceArtifactAction {
         #[arg(long)]
         archived: Option<bool>,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Rename an artifact or change its filed date, in place on its current version
     Update {

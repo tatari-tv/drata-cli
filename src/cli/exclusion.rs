@@ -1,7 +1,7 @@
 //! clap types for `drata compliance-check-exclusion ...`: the personnel
 //! compliance-check exclusions of a workspace.
 
-use super::{CreatedAtSort, SortArgs};
+use super::{CreatedAtSort, UncountedListArgs};
 use clap::{Subcommand, ValueEnum};
 
 /// Spec `ComplianceCheckTypeEnum`.
@@ -47,7 +47,7 @@ pub enum ComplianceCheckExclusionAction {
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<ComplianceCheckExclusionExpand>,
         #[command(flatten)]
-        order: SortArgs<CreatedAtSort>,
+        list: UncountedListArgs<CreatedAtSort>,
     },
     /// Exclude personnel from compliance checks; prints every target, exits 1 if any failed
     Create {

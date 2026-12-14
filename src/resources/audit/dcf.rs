@@ -16,7 +16,7 @@ use crate::cli::{
     AuditRequestRef, DcfConfidenceLevel, DcfSuggestionAction, DcfSuggestionDecision, DcfSuggestionRef,
     DcfSuggestionStatus, ExampleAuditRef, ExampleDcfSuggestionRef, SortArgs,
 };
-use crate::client::{CURSOR_SIZE_MAX, DrataClient};
+use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
@@ -24,10 +24,10 @@ use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::bulk;
-use crate::resources::list::push_order;
+use crate::resources::list::{print_items, push_order};
 use crate::spec;
 use eyre::{Result, bail, eyre};
-use serde_json::{Value, json};
+use serde_json::Value;
 use std::collections::HashSet;
 use tracing::{debug, instrument};
 
@@ -295,12 +295,11 @@ pub async fn handle(
             request,
             status,
             confidence_level,
-            order,
+            list,
         } => {
-            let path = list_path(request, status, confidence_level, order)?;
-            debug!(path, "audit request dcf-suggestion list");
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            let path = list_path(request, status, confidence_level, &list.order)?;
+            debug!(path, all = list.all, "audit request dcf-suggestion list");
+            print_items(client, config, &path, list.all).await?;
         }
         DcfSuggestionAction::Get(target) => {
             let path = item_path(target)?;

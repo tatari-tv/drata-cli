@@ -50,9 +50,6 @@ pub enum CustomConnectionAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<CustomConnectionExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -206,9 +203,6 @@ pub enum HrisIdentityAction {
     List {
         /// Custom connection ID
         connection_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -272,9 +266,6 @@ pub enum CustomDeviceAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<DeviceExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },

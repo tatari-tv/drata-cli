@@ -12,13 +12,13 @@
 
 pub mod exclusion;
 
-use crate::cli::{ComplianceCheckExclusionAction, CreatedAtSort, SortArgs};
+use crate::cli::{ComplianceCheckExclusionAction, CreatedAtSort, UncountedListArgs};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::path;
 use crate::resources::bulk;
-use crate::resources::list::print_sorted;
+use crate::resources::list::print_uncounted_list;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::Value;
@@ -49,7 +49,7 @@ pub fn collection_path(workspace_id: &str) -> Result<String> {
 pub enum Call<'a> {
     List {
         path: String,
-        order: &'a SortArgs<CreatedAtSort>,
+        list: &'a UncountedListArgs<CreatedAtSort>,
     },
     /// A confirmed POST answered with per-target results.
     Bulk { path: String, body: Value },
@@ -63,10 +63,10 @@ pub fn plan(action: &ComplianceCheckExclusionAction) -> Result<Call<'_>> {
             workspace_id,
             compliance_check,
             expand,
-            order,
+            list,
         } => Call::List {
             path: exclusion::list_path(workspace_id, compliance_check.as_ref(), expand)?,
-            order,
+            list,
         },
         A::Create {
             workspace_id,
@@ -122,9 +122,9 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match plan(action)? {
-        Call::List { path, order } => {
+        Call::List { path, list } => {
             debug!(path, "compliance-check-exclusion list");
-            print_sorted(client, config, &path, order).await?;
+            print_uncounted_list(client, config, &path, list).await?;
         }
         Call::Bulk { path, body } => {
             debug!(path, "compliance-check-exclusion bulk");

@@ -1,10 +1,12 @@
-//! clap types shared by every cursor list: `--sort`, `--sort-dir` and
-//! `--count`.
+//! clap types shared by every cursor list: `--sort`, `--sort-dir`, `--all`
+//! and `--count`.
 //!
 //! `SortArgs<S>` carries the two sort flags; `S` is the op's spec sort enum
-//! (most lists take `SortTypeLimitedEnum`, `createdAt | updatedAt`). A list
-//! whose op also declares `includeTotalCount` flattens `ListArgs<S>`, which
-//! adds `--count`.
+//! (most lists take `SortTypeLimitedEnum`, `createdAt | updatedAt`). A
+//! single-object GET whose op declares the sort params (`event get`) flattens
+//! it alone. Every cursor list takes `--all` (NDJSON): a list whose op
+//! declares `includeTotalCount` flattens `ListArgs<S>`, which adds `--all` and
+//! `--count`; any other flattens `UncountedListArgs<S>`, which adds `--all`.
 
 use clap::{Args, ValueEnum};
 
@@ -79,15 +81,30 @@ pub struct SortArgs<S: ValueEnum + Clone + Send + Sync + 'static = SortTypeLimit
     pub sort_dir: Option<SortDirection>,
 }
 
-/// `SortArgs` plus `--count`, for a list whose op declares `includeTotalCount`.
+/// `SortArgs` plus `--all` and `--count`, for a cursor list whose op declares
+/// `includeTotalCount`.
 #[derive(Args, Clone, Debug)]
 pub struct ListArgs<S: ValueEnum + Clone + Send + Sync + 'static = SortTypeLimited> {
     #[command(flatten)]
     pub order: SortArgs<S>,
+    /// Stream all pages as NDJSON instead of buffering
+    #[arg(long)]
+    pub all: bool,
     /// Print only the total number of matching items, `{"totalCount": N}`:
     /// one request (`size=1&includeTotalCount=true`), no listing
-    #[arg(long)]
+    #[arg(long, conflicts_with = "all")]
     pub count: bool,
+}
+
+/// `SortArgs` plus `--all`, for a cursor list whose op has no
+/// `includeTotalCount`.
+#[derive(Args, Clone, Debug)]
+pub struct UncountedListArgs<S: ValueEnum + Clone + Send + Sync + 'static = SortTypeLimited> {
+    #[command(flatten)]
+    pub order: SortArgs<S>,
+    /// Stream all pages as NDJSON instead of buffering
+    #[arg(long)]
+    pub all: bool,
 }
 
 impl<S: ValueEnum + Clone + Send + Sync + 'static> Default for SortArgs<S> {
@@ -101,11 +118,22 @@ impl<S: ValueEnum + Clone + Send + Sync + 'static> Default for SortArgs<S> {
 }
 
 impl<S: ValueEnum + Clone + Send + Sync + 'static> Default for ListArgs<S> {
-    /// No sort flags and no `--count`.
+    /// No sort flags, no `--all` and no `--count`.
     fn default() -> Self {
         Self {
             order: SortArgs::default(),
+            all: false,
             count: false,
+        }
+    }
+}
+
+impl<S: ValueEnum + Clone + Send + Sync + 'static> Default for UncountedListArgs<S> {
+    /// No sort flags and no `--all`.
+    fn default() -> Self {
+        Self {
+            order: SortArgs::default(),
+            all: false,
         }
     }
 }

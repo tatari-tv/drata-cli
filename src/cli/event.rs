@@ -168,9 +168,6 @@ pub enum EventAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<EventExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Stop after this many items (pages stop as soon as it is reached)
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "count")]
         limit: Option<u64>,

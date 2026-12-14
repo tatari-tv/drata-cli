@@ -78,9 +78,6 @@ pub enum AssetExpand {
 pub enum AssetAction {
     /// List all assets
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Stop after this many items (pages stop as soon as it is reached)
         #[arg(long, value_parser = clap::value_parser!(u64).range(1..), conflicts_with = "count")]
         limit: Option<u64>,

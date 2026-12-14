@@ -55,9 +55,6 @@ pub enum UserDocumentAction {
         /// Sub-objects to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<DocumentExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -148,9 +145,6 @@ pub enum VendorDocumentAction {
         /// Sub-objects to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<DocumentExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },
@@ -171,9 +165,6 @@ pub enum RiskDocumentAction {
         register_id: String,
         /// Risk ID
         risk_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },

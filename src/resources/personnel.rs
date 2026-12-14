@@ -27,7 +27,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::{Result, bail};
 use tracing::{debug, instrument};
 
@@ -39,30 +39,22 @@ pub async fn handle(
 ) -> Result<()> {
     match action {
         PersonnelAction::List {
-            all,
             employment_status,
             compliance_status,
             expand,
             list: list_args,
         } => {
-            debug!(all, expand_len = expand.len(), "personnel list");
+            debug!(expand_len = expand.len(), "personnel list");
             let mut q = QueryPath::new("/personnel");
             q.push_each("employmentStatus[]", employment_status.iter().map(wire_name))
                 .push_each("complianceStatus[]", compliance_status.iter().map(wire_name))
                 .push_each("expand[]", expand.iter().map(wire_name));
-            print_list_as(
-                client,
-                config,
-                &q.finish(),
-                list_args,
-                Output { all: *all, limit: None },
-            )
-            .await
+            print_list(client, config, &q.finish(), list_args).await
         }
         PersonnelAction::Get { personnel_id, expand } => get(client, config, personnel_id, expand).await,
         PersonnelAction::Search(args) => {
             let (query, facets) = search::build_search(args)?;
-            crate::resources::search::run(client, config, query, &facets, args.list.count).await
+            crate::resources::search::run(client, config, query, &facets, &args.list).await
         }
         PersonnelAction::Group { action } => scope::handle(action, client, config, confirm).await,
         PersonnelAction::RunAction {

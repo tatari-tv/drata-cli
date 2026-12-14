@@ -1,7 +1,7 @@
 //! clap types for `drata personnel ...` (records, search, scoped groups) and
 //! `drata group ...` (the account's personnel groups).
 
-use super::{ListArgs, PersonnelSort, SortArgs};
+use super::{ListArgs, PersonnelSort, UncountedListArgs};
 use clap::{Args, Subcommand, ValueEnum};
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -181,7 +181,7 @@ pub struct PersonnelSearchArgs {
     pub expand: Vec<PersonnelSearchExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// {data, pagination, facets} envelope as JSON (space-separated)
-    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with = "count")]
+    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with_all = ["count", "all"])]
     pub facet: Vec<PersonnelSearchFacet>,
     #[command(flatten)]
     pub list: ListArgs<PersonnelSort>,
@@ -191,9 +191,6 @@ pub struct PersonnelSearchArgs {
 pub enum PersonnelAction {
     /// List all personnel
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only personnel with these employment statuses (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         employment_status: Vec<EmploymentStatus>,
@@ -310,7 +307,7 @@ pub enum PersonnelGroupAction {
         /// Workspace ID
         workspace_id: String,
         #[command(flatten)]
-        order: SortArgs,
+        list: UncountedListArgs,
     },
     /// Count the personnel the workspace's scoped groups reach, and the tenant total (beta)
     Counts {

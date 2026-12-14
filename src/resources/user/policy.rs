@@ -19,7 +19,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::path::{self, PathIdFormError};
 use crate::query::{QueryPath, wire_name};
 use crate::resources::bulk;
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -127,15 +127,10 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        AssignedPolicyAction::List {
-            user,
-            expand,
-            all,
-            list,
-        } => {
-            debug!(user, all, "user assigned-policy list");
+        AssignedPolicyAction::List { user, expand, list } => {
+            debug!(user, "user assigned-policy list");
             let path = list_path(user, expand)?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         AssignedPolicyAction::Acknowledge {
             user,

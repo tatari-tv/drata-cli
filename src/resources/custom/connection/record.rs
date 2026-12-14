@@ -25,7 +25,7 @@ use crate::data::{DataSource, read_data};
 use crate::path;
 use crate::query::QueryPath;
 use crate::resources::bulk;
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -44,11 +44,11 @@ pub(super) fn need<'a>(id: &'a Option<String>, name: &str, verb: &str) -> Result
         .ok_or_else(|| eyre!("`drata custom-connection {verb}` requires <{name}> (or use --example)"))
 }
 
-/// `.../records`, each id one encoded segment. The upsert op on this path
-/// also takes `name:<clientAlias>` and `name:<resource name>`, so neither
-/// position is numeric-only.
-pub fn records_path(connection_id: &str, resource_id: &str) -> Result<String> {
-    path::build(RECORDS, &[&connection_id, &resource_id])
+/// `METHOD .../records`, each id one encoded segment. The two ops on this
+/// template type the ids differently: GET (list) takes positive integers only,
+/// POST (upsert) also takes `name:<clientAlias>` and `name:<resource name>`.
+pub fn records_path(method: &str, connection_id: &str, resource_id: &str) -> Result<String> {
+    path::build_for(method, RECORDS, &[&connection_id, &resource_id])
 }
 
 /// `.../records/{recordId}`, the connection and resource ids positive integers.
@@ -58,7 +58,7 @@ pub fn record_path(connection_id: &str, resource_id: &str, record_id: &str) -> R
 
 /// `GET .../records` with the `sessionId` filter.
 pub fn list_path(connection_id: &str, resource_id: &str, session_id: Option<&str>) -> Result<String> {
-    let mut q = QueryPath::new(records_path(connection_id, resource_id)?);
+    let mut q = QueryPath::new(records_path("GET", connection_id, resource_id)?);
     q.push_opt("sessionId", session_id);
     Ok(q.finish())
 }
@@ -157,12 +157,11 @@ pub async fn handle(
             connection_id,
             resource_id,
             session_id,
-            all,
             list,
         } => {
             let path = list_path(connection_id, resource_id, session_id.as_deref())?;
             debug!(path, "custom-connection record list");
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         CustomRecordAction::Upsert {
             connection_id,
@@ -172,6 +171,7 @@ pub async fn handle(
         } => {
             let verb = "record upsert";
             let path = records_path(
+                "POST",
                 need(connection_id, "CONNECTION_ID", verb)?,
                 need(resource_id, "RESOURCE_ID", verb)?,
             )?;

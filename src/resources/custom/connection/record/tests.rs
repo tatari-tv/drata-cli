@@ -7,15 +7,30 @@ fn is_usage(err: &eyre::Report) -> bool {
 }
 
 #[test]
-fn records_path_takes_ids_and_names_as_one_segment_each() {
+fn records_path_for_post_takes_ids_and_names_as_one_segment_each() {
     assert_eq!(
-        records_path("1", "2").unwrap(),
+        records_path("POST", "1", "2").unwrap(),
         "/custom-connections/1/resources/2/records"
     );
     assert_eq!(
-        records_path("name:HR System", "name:Emp/loyees").unwrap(),
+        records_path("POST", "name:HR System", "name:Emp/loyees").unwrap(),
         "/custom-connections/name:HR%20System/resources/name:Emp%2Floyees/records"
     );
+}
+
+/// Audit round 3, cheap-win 4: GET types both ids as numbers, so the list
+/// path refuses a name or zero before any request.
+#[test]
+fn records_path_for_get_wants_positive_integers() {
+    assert_eq!(
+        records_path("GET", "1", "2").unwrap(),
+        "/custom-connections/1/resources/2/records"
+    );
+    for (c, r) in [("0", "2"), ("1", "x"), ("name:HR", "2")] {
+        let err = records_path("GET", c, r).unwrap_err();
+        assert!(path::is_path_id_error(&err), "{c} {r}: {err}");
+        assert!(path::is_path_id_error(&list_path(c, r, None).unwrap_err()), "{c} {r}");
+    }
 }
 
 #[test]

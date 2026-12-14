@@ -15,7 +15,7 @@ use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::path;
 use crate::query::QueryPath;
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::{Result, eyre};
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -78,7 +78,6 @@ pub async fn handle(
         ControlOwnerAction::List {
             workspace_id,
             control_id,
-            all,
             framework_slug,
             include_user_id,
             exclude_user_id,
@@ -92,7 +91,7 @@ pub async fn handle(
                 include_user_id,
                 exclude_user_id,
             )?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         ControlOwnerAction::Add {
             workspace_id,

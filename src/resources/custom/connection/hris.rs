@@ -24,7 +24,7 @@ use crate::data::{DataSource, Flags, merge_value, read_data};
 use crate::output::print_value;
 use crate::path::{self, PathIdFormError};
 use crate::resources::bulk;
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::Value;
@@ -146,14 +146,10 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        HrisIdentityAction::List {
-            connection_id,
-            all,
-            list,
-        } => {
+        HrisIdentityAction::List { connection_id, list } => {
             let path = list_path(connection_id)?;
             debug!(path, "custom-connection hris-identity list");
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         HrisIdentityAction::Get {
             connection_id,

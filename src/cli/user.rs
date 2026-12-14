@@ -48,9 +48,6 @@ pub struct UserFilters {
 pub enum UserAction {
     /// List all users
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         filters: UserFilters,
         #[command(flatten)]
@@ -84,9 +81,6 @@ pub enum UserAction {
     RoleUsers {
         /// Role ID, or `role:<name>`
         role_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         filters: UserFilters,
         #[command(flatten)]
@@ -129,9 +123,6 @@ pub enum AssignedPolicyAction {
         /// Sub-objects to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<UserPolicyExpand>,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         #[command(flatten)]
         list: ListArgs,
     },

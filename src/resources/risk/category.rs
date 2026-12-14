@@ -18,7 +18,7 @@ use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::Result;
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -88,16 +88,9 @@ pub async fn handle(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        RiskCategoryAction::List { all, source, list } => {
+        RiskCategoryAction::List { source, list } => {
             debug!("risk-category list");
-            print_list_as(
-                client,
-                config,
-                &list_path(source.as_ref()),
-                list,
-                Output { all: *all, limit: None },
-            )
-            .await
+            print_list(client, config, &list_path(source.as_ref()), list).await
         }
         RiskCategoryAction::Create { name, data, example: _ } => {
             let body = build_create(name.as_deref(), data.as_deref())?;

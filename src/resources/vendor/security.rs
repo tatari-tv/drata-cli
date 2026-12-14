@@ -181,7 +181,6 @@ pub async fn handle(
             updated_from,
             updated_to,
             expand,
-            all,
             list: list_args,
         } => {
             let path = build_list_path(
@@ -199,7 +198,7 @@ pub async fn handle(
             if list_args.count {
                 return print_count(client, config, &path).await;
             }
-            list(client, config, &path, *all).await
+            list(client, config, &path, list_args.all).await
         }
         VendorSecurityReviewAction::Create {
             vendor_id,

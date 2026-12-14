@@ -96,9 +96,6 @@ pub enum EvidenceAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only items with this name
         #[arg(long)]
         name: Option<String>,

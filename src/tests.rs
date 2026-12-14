@@ -30,7 +30,6 @@ fn is_auth_command_detects_onboarding() {
         action: VendorAction::List {
             list: Default::default(),
             patterns: vec![],
-            all: false,
             filters: Default::default(),
         }
     })));
@@ -54,7 +53,6 @@ fn example_if_requested_none_for_list() {
         action: VendorAction::List {
             list: Default::default(),
             patterns: vec![],
-            all: false,
             filters: Default::default(),
         },
     });

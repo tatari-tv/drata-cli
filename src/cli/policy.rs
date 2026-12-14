@@ -203,9 +203,6 @@ pub struct PolicyUpdateArgs {
 pub enum PolicyAction {
     /// List all policies
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only policies with this name
         #[arg(long)]
         name: Option<String>,

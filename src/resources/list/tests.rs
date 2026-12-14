@@ -25,6 +25,7 @@ fn ordered_leaves_the_path_alone_without_flags() {
 fn listed_ignores_count() {
     let list = ListArgs {
         order: order(Some(SortTypeLimited::CreatedAt), None),
+        all: false,
         count: true,
     };
     assert_eq!(listed("/workspaces", &list), "/workspaces?sort=createdAt");

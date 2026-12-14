@@ -20,7 +20,7 @@ use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::document;
-use crate::resources::list::{Output, print_list_as, push_order};
+use crate::resources::list::{print_list, push_order};
 use crate::resources::search::push_custom_fields;
 use crate::resources::{search, ticket};
 use crate::spec;
@@ -57,10 +57,10 @@ fn example_skeleton(method: &str, path: &str) -> Result<String> {
 
 pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        RiskAction::List { register_id, all, .. } => {
-            debug!(register_id, all, "risk list");
+        RiskAction::List { register_id, .. } => {
+            debug!(register_id, "risk list");
             let (path, list) = list_path(action)?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         RiskAction::Get {
             register_id,
@@ -172,7 +172,7 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
         RiskAction::Library { action } => library::handle(action, client, config, confirm).await,
         RiskAction::Search(args) => {
             let (query, facets) = build_search(args)?;
-            search::run(client, config, query, &facets, args.list.count).await
+            search::run(client, config, query, &facets, &args.list).await
         }
         RiskAction::Document { action } => document::risk(action, client, config, confirm).await,
         RiskAction::Ticket { action } => {

@@ -18,7 +18,7 @@ use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::document;
-use crate::resources::list::{Output, print_list, print_list_as};
+use crate::resources::list::print_list;
 use eyre::Result;
 use tracing::{debug, instrument};
 
@@ -52,13 +52,12 @@ pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config, 
         UserAction::AssignedPolicy { action } => policy::handle(action, client, config, confirm).await,
         UserAction::Document { action } => document::user(action, client, config, confirm).await,
         UserAction::List {
-            all,
             filters,
             list: list_args,
         } => {
-            debug!(all, "user list");
+            debug!("user list");
             let path = filtered("/users", filters);
-            print_list_as(client, config, &path, list_args, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list_args).await
         }
         UserAction::Get { user_id, expand } => {
             let path = expanded(path::build("/users/{userId}", &[&user_id])?, expand);
@@ -72,15 +71,10 @@ pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config, 
             let path = expanded(path::build("/roles/{roleId}", &[&role_id])?, expand);
             get(client, config, &path).await
         }
-        UserAction::RoleUsers {
-            role_id,
-            all,
-            filters,
-            list,
-        } => {
-            debug!(role_id, all, "user role-users list");
+        UserAction::RoleUsers { role_id, filters, list } => {
+            debug!(role_id, "user role-users list");
             let path = filtered(path::build("/roles/{roleId}/users", &[&role_id])?, filters);
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
     }
 }

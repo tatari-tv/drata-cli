@@ -23,8 +23,8 @@ pub mod custom;
 pub mod exclusion;
 
 use crate::cli::{
-    ExampleMonitorTestIds, MonitorAction, MonitorCodebaseExclusionAction, MonitorExclusionAction, MonitorTestIds,
-    MonitorTicketAction,
+    ExampleMonitorTestIds, ListArgs, MonitorAction, MonitorCodebaseExclusionAction, MonitorExclusionAction,
+    MonitorTestIds, MonitorTicketAction,
 };
 use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
@@ -33,7 +33,7 @@ use crate::data::{self, DataSource, Flags, read_data};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{listed, ordered, print_count, print_list};
+use crate::resources::list::{listed, ordered, print_count, print_items, print_list};
 use crate::resources::{bulk, ticket};
 use crate::spec;
 use eyre::{Result, bail};
@@ -135,10 +135,12 @@ fn read_recipe(recipe: Option<&str>) -> Result<Option<Value>> {
 /// One custom-test or exclusion verb resolved to its request.
 #[derive(Debug)]
 pub enum Call {
-    /// A cursor list, sort flags already on `path`; `count` is `--count`.
+    /// A cursor list, sort flags already on `path`; `count` is `--count`,
+    /// `all` is `--all` (NDJSON).
     Get {
         path: String,
         count: bool,
+        all: bool,
     },
     /// A confirmed JSON POST whose response prints whole.
     Post {
@@ -280,6 +282,7 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
                     list,
                 ),
                 count: list.count,
+                all: list.all,
             },
             MonitorCodebaseExclusionAction::Create {
                 ids,
@@ -319,11 +322,12 @@ async fn run(call: Call, client: &DrataClient, config: &Config, confirm: &Confir
         bail!("aborted");
     }
     match call {
-        Call::Get { path, count: true } => print_count(client, config, &path).await?,
-        Call::Get { path, count: false } => {
-            let items = client.get_all(&path, CURSOR_SIZE_MAX).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
-        }
+        Call::Get { path, count: true, .. } => print_count(client, config, &path).await?,
+        Call::Get {
+            path,
+            count: false,
+            all,
+        } => print_items(client, config, &path, all).await?,
         Call::Post { path, body } => print_value(&client.post(&path, body).await?, &config.output_format),
         Call::Put { path, body } => print_value(&client.put(&path, body).await?, &config.output_format),
         Call::Validate { path, body } => {
@@ -346,14 +350,12 @@ async fn run(call: Call, client: &DrataClient, config: &Config, confirm: &Confir
 
 pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        MonitorAction::List {
-            all, list: list_args, ..
-        } => {
+        MonitorAction::List { list: list_args, .. } => {
             let path = listed(build_list_path(action)?, list_args);
             if list_args.count {
                 return print_count(client, config, &path).await;
             }
-            list(client, config, &path, *all).await
+            list(client, config, &path, list_args.all).await
         }
         MonitorAction::Get {
             workspace_id,
@@ -404,7 +406,7 @@ pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Confi
             let mut q = QueryPath::new(test_path(workspace_id, test_id, "failures")?);
             q.push_opt("includeExclusions", include_exclusions.then_some(true))
                 .push_each("expand[]", expand.iter().map(wire_name));
-            print_results(client, config, &listed(q.finish(), list), list.count).await
+            print_results(client, config, &listed(q.finish(), list), list).await
         }
         MonitorAction::Passes {
             workspace_id,
@@ -414,7 +416,7 @@ pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Confi
         } => {
             let mut q = QueryPath::new(test_path(workspace_id, test_id, "passes")?);
             q.push_each("expand[]", expand.iter().map(wire_name));
-            print_results(client, config, &listed(q.finish(), list), list.count).await
+            print_results(client, config, &listed(q.finish(), list), list).await
         }
         MonitorAction::Ticket { action } => {
             let (parent, op) = ticket::monitor_target(action)?;
@@ -481,12 +483,16 @@ pub async fn fetch_results(client: &DrataClient, path: &str) -> Result<Value> {
     Ok(results_body(items, envelope))
 }
 
-/// `monitor failures | passes`: `--count` prints the total; otherwise every
+/// `monitor failures | passes`: `--count` prints the total; `--all` streams
+/// the rows as NDJSON (rows only: `lastCheck` is not a row); otherwise every
 /// page, printed with the envelope's `lastCheck`.
-#[instrument(skip(client, config))]
-async fn print_results(client: &DrataClient, config: &Config, path: &str, count: bool) -> Result<()> {
-    if count {
+#[instrument(skip(client, config, list))]
+async fn print_results(client: &DrataClient, config: &Config, path: &str, list: &ListArgs) -> Result<()> {
+    if list.count {
         return print_count(client, config, path).await;
+    }
+    if list.all {
+        return print_items(client, config, path, true).await;
     }
     print_value(&fetch_results(client, path).await?, &config.output_format);
     Ok(())

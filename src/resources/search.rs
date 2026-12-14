@@ -6,12 +6,15 @@
 //! facets}` envelope. The envelope is always printed as JSON because the table
 //! renderer shows only `data[]` and would drop the facet counts.
 
+use crate::UsageError;
+use crate::cli::ListArgs;
 use crate::cli::OutputFormat;
 use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::output::print_value;
 use crate::query::QueryPath;
-use crate::resources::list::print_count;
+use crate::resources::list::{print_count, print_items};
+use clap::ValueEnum;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
@@ -79,18 +82,29 @@ pub async fn fetch(client: &DrataClient, query: QueryPath, facets: &[String]) ->
     }
 }
 
-/// Run a search and print it: rows in the configured format, or (with facets)
-/// the whole envelope as JSON. `count` prints only the total (`--count`).
-#[instrument(skip(client, config, query))]
-pub async fn run(
+/// Run a search and print it: rows in the configured format, streamed as
+/// NDJSON with `--all`, or (with facets) the whole envelope as JSON.
+/// `--count` prints only the total. `--all` with facets is a usage error (exit
+/// 2, nothing sent): facets come from one page's envelope, NDJSON has rows only.
+#[instrument(skip(client, config, query, list))]
+pub async fn run<S: ValueEnum + Clone + Send + Sync + 'static>(
     client: &DrataClient,
     config: &Config,
     query: QueryPath,
     facets: &[String],
-    count: bool,
+    list: &ListArgs<S>,
 ) -> Result<()> {
-    if count {
+    if list.count {
         return print_count(client, config, &query.finish()).await;
+    }
+    if list.all {
+        if !facets.is_empty() {
+            return Err(eyre::Report::new(UsageError(
+                "--all streams rows as NDJSON; facets come from one page's envelope, so drop --all or the facets"
+                    .to_string(),
+            )));
+        }
+        return print_items(client, config, &query.finish(), true).await;
     }
     let value = fetch(client, query, facets).await?;
     let format = if facets.is_empty() { &config.output_format } else { &OutputFormat::Json };

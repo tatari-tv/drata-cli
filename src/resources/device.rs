@@ -16,7 +16,7 @@ use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::document;
-use crate::resources::list::{Output, print_list, print_list_as};
+use crate::resources::list::print_list;
 use eyre::{Result, bail};
 use tracing::{debug, instrument};
 
@@ -34,22 +34,14 @@ pub fn filtered(base: String, filters: &DeviceFilters) -> QueryPath {
 pub async fn handle(action: &DeviceAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         DeviceAction::List {
-            all,
             personnel_id,
             filters,
             list: list_args,
         } => {
-            debug!(all, ?personnel_id, "device list");
+            debug!(?personnel_id, "device list");
             let mut q = filtered("/devices".to_string(), filters);
             q.push_opt("personnelId", *personnel_id);
-            print_list_as(
-                client,
-                config,
-                &q.finish(),
-                list_args,
-                Output { all: *all, limit: None },
-            )
-            .await
+            print_list(client, config, &q.finish(), list_args).await
         }
         DeviceAction::Get { device_id, expand } => get(client, config, device_id, expand).await,
         DeviceAction::ForPersonnel {

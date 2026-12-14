@@ -22,7 +22,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::Value;
@@ -56,25 +56,17 @@ pub async fn handle(action: &EvidenceAction, client: &DrataClient, config: &Conf
     match action {
         EvidenceAction::List {
             workspace_id,
-            all,
             name,
             status,
             expand,
             list: list_args,
         } => {
-            debug!(workspace_id, all, expand_len = expand.len(), "evidence list");
+            debug!(workspace_id, expand_len = expand.len(), "evidence list");
             let mut q = QueryPath::new(library_path(workspace_id)?);
             q.push_opt("name", name.as_deref())
                 .push_each("statuses[]", status.iter().map(wire_name))
                 .push_each("expand[]", expand.iter().map(wire_name));
-            print_list_as(
-                client,
-                config,
-                &q.finish(),
-                list_args,
-                Output { all: *all, limit: None },
-            )
-            .await
+            print_list(client, config, &q.finish(), list_args).await
         }
         EvidenceAction::Get {
             workspace_id,

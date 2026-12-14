@@ -70,9 +70,6 @@ pub enum TaskAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Sub-objects to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<TaskExpand>,
@@ -223,9 +220,6 @@ pub enum TaskAction {
     Upcoming {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long, conflicts_with = "count")]
-        all: bool,
         /// Only tasks in this state
         #[arg(long, value_enum, ignore_case = true)]
         status: Option<TaskStatus>,

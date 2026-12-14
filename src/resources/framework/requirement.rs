@@ -20,7 +20,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::{Value, json};
@@ -139,7 +139,6 @@ pub async fn handle(
         }
         A::List {
             workspace_id,
-            all,
             expand,
             ready,
             in_scope,
@@ -156,7 +155,7 @@ pub async fn handle(
                 .push_each("frameworkTag", framework_tag.iter().map(wire_name))
                 .push_each("excludeIds", exclude_id)
                 .push_opt("frameworkSlug", framework_slug.as_deref());
-            print_list_as(client, config, &q.finish(), list, Output { all: *all, limit: None }).await
+            print_list(client, config, &q.finish(), list).await
         }
         A::Create {
             workspace_id,

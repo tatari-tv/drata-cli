@@ -20,7 +20,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use eyre::{Result, eyre};
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -67,13 +67,12 @@ pub async fn handle(action: &RiskNoteAction, client: &DrataClient, config: &Conf
         RiskNoteAction::List {
             register_id,
             risk_id,
-            all,
             expand,
             list,
         } => {
             debug!(register_id, risk_id, "risk note list");
             let path = list_path(register_id, risk_id, expand)?;
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         RiskNoteAction::Get {
             register_id,

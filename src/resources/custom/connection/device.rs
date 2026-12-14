@@ -20,7 +20,7 @@ use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, eyre};
 use serde_json::Value;
@@ -120,7 +120,6 @@ pub async fn handle(
             serial_number,
             personnel_id,
             expand,
-            all,
             list,
         } => {
             let filters = ListFilters {
@@ -132,7 +131,7 @@ pub async fn handle(
             };
             let path = list_path(connection_id, &filters)?;
             debug!(path, "custom-connection device list");
-            print_list_as(client, config, &path, list, Output { all: *all, limit: None }).await
+            print_list(client, config, &path, list).await
         }
         CustomDeviceAction::Upsert {
             connection_id,

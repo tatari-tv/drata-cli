@@ -15,7 +15,7 @@ use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
-use crate::resources::list::print_sorted;
+use crate::resources::list::print_uncounted_list;
 use eyre::{Result, bail};
 use serde_json::Value;
 use tracing::{debug, instrument};
@@ -88,8 +88,8 @@ pub async fn handle(
 ) -> Result<()> {
     use PersonnelGroupAction as G;
     match action {
-        G::List { workspace_id, order } => {
-            print_sorted(client, config, &groups_path(workspace_id)?, order).await?;
+        G::List { workspace_id, list } => {
+            print_uncounted_list(client, config, &groups_path(workspace_id)?, list).await?;
         }
         G::Counts { workspace_id } => {
             print_value(&client.get(&counts_path(workspace_id)?).await?, &config.output_format);

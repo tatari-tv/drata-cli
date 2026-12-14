@@ -37,19 +37,40 @@ fn numeric_position_accepts_a_positive_integer() {
     assert_eq!(build("/vendors/{vendorId}", &[&42u64]).unwrap(), "/vendors/42");
 }
 
+const RECORDS: &str = "/custom-connections/{connectionId}/resources/{resourceId}/records";
+
+/// Audit round 3, cheap-win 4 (inverts the old
+/// `a_position_one_op_types_as_string_takes_strings`, which let `build` take
+/// the wider type): POST types `connectionId` / `resourceId` `oneOf
+/// [number, name:]`, GET types them number. Each method gets its own type.
 #[test]
-fn a_position_one_op_types_as_string_takes_strings() {
-    // GET types `connectionId` oneOf number/string (`name:` form); POST types
-    // it number. The builder does not know the method, so it takes the wider.
-    let path = build(
-        "/custom-connections/{connectionId}/resources/{resourceId}/records",
-        &[&"name:HR System", &"name:Employees"],
-    )
-    .unwrap();
+fn build_for_types_each_position_by_the_method() {
+    let path = build_for("POST", RECORDS, &[&"name:HR System", &"name:Employees"]).unwrap();
     assert_eq!(
         path,
         "/custom-connections/name:HR%20System/resources/name:Employees/records"
     );
+    let err = build_for("GET", RECORDS, &[&"name:HR System", &"2"]).unwrap_err();
+    assert_eq!(err.downcast_ref::<PathIdError>().unwrap().name, "connectionId");
+    let err = build_for("GET", RECORDS, &[&"1", &"0"]).unwrap_err();
+    assert_eq!(err.downcast_ref::<PathIdError>().unwrap().name, "resourceId");
+    assert_eq!(
+        build_for("GET", RECORDS, &[&"1", &"2"]).unwrap(),
+        "/custom-connections/1/resources/2/records"
+    );
+}
+
+#[test]
+fn build_refuses_a_template_whose_ops_disagree_and_names_build_for() {
+    let err = build(RECORDS, &[&"1", &"2"]).unwrap_err();
+    assert!(!is_path_id_error(&err), "a caller bug, not a usage error: {err}");
+    assert!(err.to_string().contains("build_for"), "{err}");
+}
+
+#[test]
+fn build_for_a_method_the_template_lacks_is_a_caller_bug() {
+    let err = build_for("PATCH", RECORDS, &[&"1", &"2"]).unwrap_err();
+    assert!(err.to_string().contains("no PATCH operation"), "{err}");
 }
 
 #[test]

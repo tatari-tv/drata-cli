@@ -28,7 +28,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::print_sorted;
+use crate::resources::list::print_uncounted_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::{Map, Value, json};
@@ -346,7 +346,7 @@ pub async fn handle(
         EvidenceItemAction::List(args) => {
             let path = list_path(args)?;
             debug!(path, "evidence-item list");
-            print_sorted(client, config, &path, &args.order).await?;
+            print_uncounted_list(client, config, &path, &args.list).await?;
         }
         EvidenceItemAction::Get { target, expand } => {
             let path = get_path(target, expand)?;
@@ -469,11 +469,11 @@ async fn handle_artifact(
             name,
             artifact_type,
             archived,
-            order,
+            list,
         } => {
             let path = artifact_list_path(target, name.as_deref(), artifact_type, *archived)?;
             debug!(path, "evidence-item artifact list");
-            print_sorted(client, config, &path, order).await?;
+            print_uncounted_list(client, config, &path, list).await?;
         }
         EvidenceArtifactAction::Update {
             target,

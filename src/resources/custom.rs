@@ -15,7 +15,7 @@ use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::output::print_value;
-use crate::resources::list::print_sorted;
+use crate::resources::list::print_uncounted_list;
 use crate::spec;
 use eyre::{Result, bail};
 use tracing::{debug, instrument};
@@ -42,11 +42,11 @@ pub async fn handle_field(
         CustomFieldAction::List {
             entity_type,
             hidden,
-            order,
+            list,
         } => {
             let path = field::list_path(entity_type.as_ref(), *hidden);
             debug!(path, "custom-field list");
-            print_sorted(client, config, &path, order).await?;
+            print_uncounted_list(client, config, &path, list).await?;
         }
         CustomFieldAction::Get { custom_field_id } => {
             let path = field::get_path(custom_field_id)?;

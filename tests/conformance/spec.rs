@@ -61,6 +61,37 @@ pub fn body_content_types(op: &Value) -> Vec<String> {
         .unwrap_or_default()
 }
 
+/// True when the op's `requestBody` is `required: true`.
+pub fn body_required(op: &Value) -> bool {
+    op.pointer("/requestBody/required").and_then(Value::as_bool) == Some(true)
+}
+
+/// The properties of the op's 2xx JSON response schema (first 2xx listed).
+fn success_properties(op: &'static Value) -> BTreeMap<String, &'static Value> {
+    let Some(responses) = op.get("responses").and_then(Value::as_object) else {
+        return BTreeMap::new();
+    };
+    responses
+        .iter()
+        .filter(|(code, _)| code.starts_with('2'))
+        .find_map(|(_, r)| r.pointer("/content/application~1json/schema"))
+        .map(|schema| properties(schema).0)
+        .unwrap_or_default()
+}
+
+/// True when the op answers a list: its 2xx JSON body's `data` is an array.
+pub fn returns_list(op: &'static Value) -> bool {
+    success_properties(op)
+        .get("data")
+        .is_some_and(|d| resolve(d).get("type").and_then(Value::as_str) == Some("array"))
+}
+
+/// True when the op is a cursor-paginated list: it answers a list with a
+/// `pagination` object and takes a `cursor` query param.
+pub fn is_cursor_list(op: &'static Value) -> bool {
+    returns_list(op) && success_properties(op).contains_key("pagination") && query_params(op).contains_key("cursor")
+}
+
 /// The op's request-body schema for `content_type`, resolved.
 pub fn body_schema(op: &'static Value, content_type: &str) -> Option<&'static Value> {
     op.get("requestBody")
@@ -157,31 +188,31 @@ pub fn has_binary_property(schema: &'static Value) -> bool {
     })
 }
 
-/// A path position is numeric when every op on the path item that declares
-/// it types it `number | integer` (the rule `path::build` applies).
-pub fn numeric_position(path: &str, name: &str) -> bool {
+/// A path position is numeric when the op `method path` types it `number |
+/// integer` (the rule `path::build_for` applies; `path::build` refuses a
+/// template whose ops disagree).
+pub fn numeric_position(method: &str, path: &str, name: &str) -> bool {
     let item = root()
         .get("paths")
         .and_then(|p| p.get(path))
         .unwrap_or_else(|| panic!("no spec path {path}"));
+    let op = item
+        .get(method.to_ascii_lowercase().as_str())
+        .unwrap_or_else(|| panic!("no spec op {method} {path}"));
     let mut seen = false;
-    for op in item.as_object().into_iter().flat_map(|m| m.values()) {
-        for p in op.get("parameters").and_then(Value::as_array).into_iter().flatten() {
-            let p = resolve(p);
-            if p.get("in").and_then(Value::as_str) != Some("path")
-                || p.get("name").and_then(Value::as_str) != Some(name)
-            {
-                continue;
-            }
-            seen = true;
-            let ty = p
-                .get("schema")
-                .map(resolve)
-                .and_then(|s| s.get("type"))
-                .and_then(Value::as_str);
-            if !matches!(ty, Some("number" | "integer")) {
-                return false;
-            }
+    for p in op.get("parameters").and_then(Value::as_array).into_iter().flatten() {
+        let p = resolve(p);
+        if p.get("in").and_then(Value::as_str) != Some("path") || p.get("name").and_then(Value::as_str) != Some(name) {
+            continue;
+        }
+        seen = true;
+        let ty = p
+            .get("schema")
+            .map(resolve)
+            .and_then(|s| s.get("type"))
+            .and_then(Value::as_str);
+        if !matches!(ty, Some("number" | "integer")) {
+            return false;
         }
     }
     seen

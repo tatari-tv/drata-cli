@@ -6,9 +6,12 @@
 //! start a query string. The template must be a path in one of the embedded
 //! specs; that is how the builder knows each position's type.
 //!
-//! A position every op on the template types as a number (`type: number` or
+//! A position the op being built types as a number (`type: number` or
 //! `integer`, not a `oneOf` that also takes a string such as `code:DCF-37`)
-//! takes only a positive integer: digits, not zero. Anything else is a
+//! takes only a positive integer: digits, not zero. `build` serves every
+//! template whose ops agree on each position's type; the one template whose
+//! ops disagree (`GET .../records` numeric, `POST` taking `name:` too) must be
+//! built with `build_for(method, ...)`, and `build` refuses it. Anything else is a
 //! `PathIdError` before any request, which the binary maps to exit 2. The live
 //! spec added `minimum: 1` on the evidence ids; zero is rejected everywhere a
 //! number is required, since Drata ids start at 1.
@@ -48,9 +51,20 @@ pub fn is_path_id_error(err: &eyre::Report) -> bool {
 
 /// `template` with each `{param}` replaced by the matching id, percent-encoded
 /// as one segment. `Err(PathIdError)` when a numeric position gets a non-digit
-/// or zero value; any other `Err` is a caller bug (a template no spec has, or
-/// the wrong number of ids).
+/// or zero value; any other `Err` is a caller bug (a template no spec has, the
+/// wrong number of ids, or a template whose ops disagree on a position's type,
+/// which needs `build_for`).
 pub fn build(template: &str, ids: &[&dyn Display]) -> Result<String> {
+    build_inner(None, template, ids)
+}
+
+/// `build` for the op `method template`: each position takes the type that
+/// op declares. `Err` (a caller bug) when the template has no such op.
+pub fn build_for(method: &str, template: &str, ids: &[&dyn Display]) -> Result<String> {
+    build_inner(Some(method), template, ids)
+}
+
+fn build_inner(method: Option<&str>, template: &str, ids: &[&dyn Display]) -> Result<String> {
     let names = placeholders(template)?;
     if names.len() != ids.len() {
         return Err(eyre!(
@@ -64,7 +78,7 @@ pub fn build(template: &str, ids: &[&dyn Display]) -> Result<String> {
     let mut rest = template;
     for (name, id) in names.iter().zip(ids) {
         let value = id.to_string();
-        if is_numeric(item, name) && !is_positive_integer(&value) {
+        if is_numeric(item, method, template, name)? && !is_positive_integer(&value) {
             debug!(%backend, template, name, "path id rejected: not a positive integer");
             return Err(PathIdError {
                 name: name.to_string(),
@@ -109,32 +123,63 @@ fn spec_path_item(template: &str) -> Result<(Backend, &'static Value)> {
     Err(eyre!("path template {template} is not a path in any embedded spec"))
 }
 
-/// True when every op on the path item that declares `name` types it as a
-/// number. One op taking a string form (`oneOf`) makes the position a string:
-/// the builder does not know the method, so it takes the wider type.
-fn is_numeric(item: &Value, name: &str) -> bool {
+/// True when the op being built types `name` as a number. With a `method`,
+/// that op's own parameters (and the path item's shared ones) decide. With
+/// none, every op that declares `name` must agree, or the caller needs
+/// `build_for`: a loud `Err`, never the wider type.
+fn is_numeric(item: &Value, method: Option<&str>, template: &str, name: &str) -> Result<bool> {
     let shared = item.get("parameters").and_then(Value::as_array);
-    let mut seen = false;
-    let ops = item
-        .as_object()
-        .into_iter()
-        .flat_map(|m| m.values())
-        .filter_map(|op| op.get("parameters").and_then(Value::as_array));
-    for params in ops.chain(shared) {
-        for p in params {
-            if p.get("in").and_then(Value::as_str) != Some("path")
-                || p.get("name").and_then(Value::as_str) != Some(name)
-            {
-                continue;
-            }
-            seen = true;
-            let ty = p.get("schema").and_then(|s| s.get("type")).and_then(Value::as_str);
-            if !matches!(ty, Some("number" | "integer")) {
-                return false;
-            }
+    let ops: Vec<(&str, &Value)> = match method {
+        Some(m) => {
+            let key = m.to_ascii_lowercase();
+            let op = item
+                .get(key.as_str())
+                .ok_or_else(|| eyre!("path template {template} has no {} operation", m.to_uppercase()))?;
+            vec![(m, op)]
+        }
+        None => item
+            .as_object()
+            .into_iter()
+            .flat_map(|m| m.iter())
+            .filter(|(k, v)| k.as_str() != "parameters" && v.is_object())
+            .map(|(k, v)| (k.as_str(), v))
+            .collect(),
+    };
+    let mut verdicts: Vec<(&str, bool)> = Vec::new();
+    for (verb, op) in ops {
+        if let Some(numeric) = op_types_numeric(op.get("parameters").and_then(Value::as_array), shared, name) {
+            verdicts.push((verb, numeric));
         }
     }
-    seen
+    let first = verdicts.first().map(|(_, n)| *n);
+    if verdicts.iter().any(|(_, n)| Some(*n) != first) {
+        return Err(eyre!(
+            "path template {template}: its operations disagree on whether `{name}` is a number ({}); build it with path::build_for",
+            verdicts
+                .iter()
+                .map(|(verb, n)| format!("{} {}", verb.to_uppercase(), if *n { "number" } else { "not a number" }))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ));
+    }
+    Ok(first.unwrap_or(false))
+}
+
+/// Whether one op's (or the shared) declaration of path param `name` is a
+/// number; `None` when neither declares it. Pure.
+fn op_types_numeric(own: Option<&Vec<Value>>, shared: Option<&Vec<Value>>, name: &str) -> Option<bool> {
+    let mut seen = false;
+    for p in own.into_iter().chain(shared).flatten() {
+        if p.get("in").and_then(Value::as_str) != Some("path") || p.get("name").and_then(Value::as_str) != Some(name) {
+            continue;
+        }
+        seen = true;
+        let ty = p.get("schema").and_then(|s| s.get("type")).and_then(Value::as_str);
+        if !matches!(ty, Some("number" | "integer")) {
+            return Some(false);
+        }
+    }
+    seen.then_some(true)
 }
 
 /// Digits only, and not zero. Pure.

@@ -213,6 +213,11 @@ fn count_conflicts_with_all_and_limit() {
     assert!(!parses(&["event", "list", "--count", "--all"]));
     assert!(!parses(&["event", "list", "--count", "--limit", "5"]));
     assert!(!parses(&["vendor", "search", "--count", "--facet", "status"]));
+    // Facets come from one page's envelope; --all streams rows only.
+    assert!(!parses(&["vendor", "search", "--all", "--facet", "status"]));
+    assert!(!parses(&["risk", "search", "--all", "--facet", "STATUS"]));
+    assert!(parses(&["workspace", "list", "--all"]));
+    assert!(!parses(&["workspace", "list", "--all", "--count"]));
     assert!(parses(&["event", "list", "--count", "--sort", "createdAt"]));
     // Each list offers its op's own sort enum: events sort by createdAt only.
     assert!(!parses(&["event", "list", "--sort", "updatedAt"]));

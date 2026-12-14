@@ -14,7 +14,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
-use crate::resources::list::{Output, print_list_as};
+use crate::resources::list::print_list_limited;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::Value;
@@ -35,7 +35,6 @@ fn example_skeleton(method: &str, path: &str) -> Result<String> {
 pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         AssetAction::List {
-            all,
             limit,
             asset_class_type,
             asset_type,
@@ -52,7 +51,7 @@ pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config,
                 .push_opt("userId", *user_id)
                 .push_opt("employmentStatus", employment_status.as_ref().map(wire_name))
                 .push_each("expand[]", expand.iter().map(wire_name));
-            list(client, config, *all, *limit, &q.finish(), list_args).await
+            list(client, config, *limit, &q.finish(), list_args).await
         }
         AssetAction::Get { asset_id, expand } => get(client, config, asset_id, expand).await,
         AssetAction::Create {
@@ -112,20 +111,9 @@ pub async fn handle(action: &AssetAction, client: &DrataClient, config: &Config,
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn list(
-    client: &DrataClient,
-    config: &Config,
-    all: bool,
-    limit: Option<u64>,
-    path: &str,
-    list: &ListArgs,
-) -> Result<()> {
-    debug!(all, ?limit, path, "asset list");
-    let output = Output {
-        all,
-        limit: limit.map(|n| n as usize),
-    };
-    print_list_as(client, config, path, list, output).await
+async fn list(client: &DrataClient, config: &Config, limit: Option<u64>, path: &str, list: &ListArgs) -> Result<()> {
+    debug!(all = list.all, ?limit, path, "asset list");
+    print_list_limited(client, config, path, list, limit.map(|n| n as usize)).await
 }
 
 #[instrument(skip(client, config))]
