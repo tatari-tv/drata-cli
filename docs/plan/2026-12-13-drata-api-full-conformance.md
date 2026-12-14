@@ -438,7 +438,7 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
 
 - [x] `cargo test --test coverage -- --nocapture` prints `curated coverage: 345/345`
 - [x] `cargo test --test coverage raw_only_is_empty -- --exact` reports `1 passed`
-- [x] `cargo test --test conformance` reports `10 passed`
+- [x] `cargo test --test conformance` reports `11 passed`
 - [x] `cargo test --test appendix_b` reports `81 passed`
 - [x] `jq '[.paths[] | to_entries[] | select(.key|test("^(get|post|put|patch|delete)$"))] | length' spec/drata-openapi-v2.json` prints `345`
 - [x] `rg -c "tickets/action-create" src tests` exits 1
@@ -534,7 +534,7 @@ Coverage numbers are `cargo test --test coverage -- --nocapture` against the liv
 
 ### Testing Strategy
 - Command table: one row per op, one request with that method and path
-- `tests/conformance.rs`: ten spec-driven tests (Architecture)
+- `tests/conformance.rs`: eleven spec-driven tests (the ten in Architecture, plus `every_cursor_list_streams_with_all` from the round-3 audit fold)
 - `tests/appendix_b.rs`: 81 tests, one per Appendix B row, each run once against its reverted fix
 - wiremock for multipart and the JSON retry, 207 and per-item rules, malformed pages, `nextPage` drains, empty 200, write-guard refusal, presigned download
 - Phase 19 live shakedown, Phase 20 live comparison

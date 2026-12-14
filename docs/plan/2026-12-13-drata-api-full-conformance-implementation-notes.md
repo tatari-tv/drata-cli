@@ -819,3 +819,18 @@ Synthesis: `~/.cache/review-panel/runs/cda79c45/synthesis.md` (round 3), Staff E
 
 ### Open questions
 - None.
+
+## Orchestrator: acceptance criterion 3 amended (10 -> 11 passed)
+
+### Design decisions
+- Acceptance criterion 3 read `cargo test --test conformance` reports `10 passed`. The round-3 audit fold (d9fdc4e) added an eleventh spec-driven test, `every_cursor_list_streams_with_all`, which enforces the doc's own Lists rule (`--all` streams NDJSON). The criterion pinned a count that later in-scope work had to change, so it is a doc defect: amended to `11 passed`, and Testing Strategy now says eleven. Observed at 22d7c14: `test result: ok. 11 passed; 0 failed`. Phase 2's own criterion (`10 passed` at that phase) stays as written; it was true when Phase 2 landed.
+- Round-3 worker open question 1 (list "upserts exit 1 on a short response" as breaking?): no. The upsert commands are new in this release, so no existing caller changes.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- None.
+
+### Open questions
+- None.
