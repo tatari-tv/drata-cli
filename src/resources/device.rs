@@ -1,37 +1,86 @@
-//! `drata device ...` - devices (read-only curated surface).
+//! `drata device ...` - devices, their apps, and their compliance documents.
 //!
-//! The custom-connection create/delete ops require a `connectionId` and are
-//! left to `raw` (they have a different path prefix `/custom-connections/`).
+//! Reads: `/devices`, `/devices/{deviceId}`, `/personnel/{personnelId}/devices`,
+//! `/devices/{deviceId}/apps`. Write: `device upload`, a multipart (or JSON)
+//! POST to `/devices/{deviceId}/documents`. Custom-connection devices
+//! (`/custom-connections/{connectionId}/devices`) are a different resource.
 //! Confirmed camelCase response fields: `osVersion`, `serialNumber`, `macAddress`,
 //! `lastCheckedAt`, `sourceType`, `isDeviceCompliant`.
-//!
-//! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation,
-//! document upload (multipart POST).
 
-use crate::cli::{DeviceAction, DeviceDocumentType};
+use crate::cli::{DeviceAction, DeviceDocumentType, DeviceFilters, DeviceGetExpand};
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::expand::append_expand;
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
+use crate::path;
+use crate::query::{QueryPath, wire_name};
+use crate::resources::document;
+use crate::resources::list::print_list;
 use eyre::{Result, bail};
-use serde_json::json;
-use std::io;
 use tracing::{debug, instrument};
+
+/// `base` with the shared device filters appended. Pure.
+pub fn filtered(base: String, filters: &DeviceFilters) -> QueryPath {
+    let mut q = QueryPath::new(base);
+    q.push_opt("externalId", filters.external_id.as_deref())
+        .push_opt("macAddress", filters.mac_address.as_deref())
+        .push_opt("serialNumber", filters.serial_number.as_deref())
+        .push_opt("sourceType", filters.source_type.as_ref().map(wire_name))
+        .push_each("expand[]", filters.expand.iter().map(wire_name));
+    q
+}
 
 pub async fn handle(action: &DeviceAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        DeviceAction::List { all, expand } => list(client, config, *all, expand).await,
-        DeviceAction::Get { device_id, expand } => get(client, config, device_id, expand).await,
-        DeviceAction::ForPersonnel { personnel_id, expand } => {
-            for_personnel(client, config, personnel_id, expand).await
+        DeviceAction::List {
+            personnel_id,
+            filters,
+            list: list_args,
+        } => {
+            debug!(?personnel_id, "device list");
+            let mut q = filtered("/devices".to_string(), filters);
+            q.push_opt("personnelId", *personnel_id);
+            print_list(client, config, &q.finish(), list_args).await
         }
-        DeviceAction::Apps { device_id } => apps(client, config, device_id).await,
+        DeviceAction::Get { device_id, expand } => get(client, config, device_id, expand).await,
+        DeviceAction::ForPersonnel {
+            personnel_id,
+            filters,
+            list,
+        } => {
+            debug!(personnel_id, "device for-personnel");
+            let base = path::build("/personnel/{personnelId}/devices", &[&personnel_id])?;
+            print_list(client, config, &filtered(base, filters).finish(), list).await
+        }
+        DeviceAction::Apps { device_id, list } => {
+            debug!(device_id, "device apps");
+            print_list(
+                client,
+                config,
+                &path::build("/devices/{deviceId}/apps", &[&device_id])?,
+                list,
+            )
+            .await
+        }
+        DeviceAction::Document { action } => document::device(action, client, config, confirm).await,
         DeviceAction::Upload {
             device_id,
             file,
             doc_type,
-        } => upload(client, config, confirm, device_id, file, doc_type).await,
+            data,
+        } => {
+            upload(
+                client,
+                config,
+                confirm,
+                device_id,
+                file.as_deref(),
+                doc_type.as_ref(),
+                data.as_deref(),
+            )
+            .await
+        }
     }
 }
 
@@ -51,66 +100,50 @@ fn device_document_type_str(t: &DeviceDocumentType) -> &'static str {
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String]) -> Result<()> {
-    debug!(all, expand_len = expand.len(), "device list");
-    let base = append_expand("/devices", expand);
-    if all {
-        let mut stdout = io::stdout();
-        client.stream_all(&base, &mut stdout).await?;
-    } else {
-        let items = client.get_all(&base).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, device_id: &str, expand: &[String]) -> Result<()> {
+async fn get(client: &DrataClient, config: &Config, device_id: &str, expand: &[DeviceGetExpand]) -> Result<()> {
     debug!(device_id, expand_len = expand.len(), "device get");
-    let path = append_expand(&format!("/devices/{}", device_id), expand);
-    let resp = client.get(&path).await?;
+    let mut q = QueryPath::new(path::build("/devices/{deviceId}", &[&device_id])?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let resp = client.get(&q.finish()).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
 
-#[instrument(skip(client, config))]
-async fn for_personnel(client: &DrataClient, config: &Config, personnel_id: &str, expand: &[String]) -> Result<()> {
-    debug!(personnel_id, expand_len = expand.len(), "device for-personnel");
-    let base = append_expand(&format!("/personnel/{}/devices", personnel_id), expand);
-    let all = client.get_all(&base).await?;
-    let result = json!({ "data": all });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn apps(client: &DrataClient, config: &Config, device_id: &str) -> Result<()> {
-    debug!(device_id, "device apps");
-    let all = client.get_all(&format!("/devices/{}/apps", device_id)).await?;
-    let result = json!({ "data": all });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, data))]
 async fn upload(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     device_id: &str,
-    file: &std::path::Path,
-    doc_type: &DeviceDocumentType,
+    file: Option<&std::path::Path>,
+    doc_type: Option<&DeviceDocumentType>,
+    data: Option<&str>,
 ) -> Result<()> {
-    debug!(device_id, file = %file.display(), "device upload document");
-    let path = format!("/devices/{}/documents", device_id);
-    if !confirm("POST", &path)? {
-        bail!("aborted");
-    }
-    // Spec requires the `type` field alongside the file.
-    let mut form = Multipart::single("file", file);
-    form.add_field("type", device_document_type_str(doc_type));
-    let result = client.post_multipart(&path, &form).await?;
+    debug!(device_id, has_file = file.is_some(), "device upload document");
+    let path = path::build("/devices/{deviceId}/documents", &[&device_id])?;
+    client.require_writes("POST", &path)?;
+    let result = match file {
+        Some(file) => {
+            // Spec requires the `type` field alongside the file.
+            let doc_type = doc_type.ok_or_else(|| eyre::eyre!("--file requires --type"))?;
+            let mut form = Multipart::single("file", file);
+            form.add_field("type", device_document_type_str(doc_type));
+            if !confirm("POST", &path)? {
+                bail!("aborted");
+            }
+            client.post_multipart(&path, &form).await?
+        }
+        None => {
+            let mut flags = Flags::new();
+            flags.set_opt("type", doc_type.map(device_document_type_str));
+            let body = data::merge(data, DataSource::Any, flags)?;
+            data::require(&body, "type", "--type")?;
+            if !confirm("POST", &path)? {
+                bail!("aborted");
+            }
+            client.post(&path, body).await?
+        }
+    };
     print_value(&result, &config.output_format);
     Ok(())
 }

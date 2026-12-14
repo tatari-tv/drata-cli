@@ -10,7 +10,8 @@ fn list_path_repeats_bracketed_keys() {
         Some("mfa"),
         &[AssessmentStatus::NotMet, AssessmentStatus::NotApplicable],
         &[Severity::High],
-    );
+    )
+    .unwrap();
     assert_eq!(
         path,
         "/vendors/1/security-reviews/2/assessments?criteriaName=mfa\
@@ -21,16 +22,19 @@ fn list_path_repeats_bracketed_keys() {
 #[test]
 fn list_path_without_filters_is_bare() {
     assert_eq!(
-        build_list_path("1", 2, None, &[], &[]),
+        build_list_path("1", 2, None, &[], &[]).unwrap(),
         "/vendors/1/security-reviews/2/assessments"
     );
 }
 
 #[test]
 fn get_and_stats_paths() {
-    assert_eq!(build_get_path("1", 2, 3), "/vendors/1/security-reviews/2/assessments/3");
     assert_eq!(
-        build_stats_path("1", 2),
+        build_get_path("1", 2, 3).unwrap(),
+        "/vendors/1/security-reviews/2/assessments/3"
+    );
+    assert_eq!(
+        build_stats_path("1", 2).unwrap(),
         "/vendors/1/security-reviews/2/assessments-stats"
     );
 }

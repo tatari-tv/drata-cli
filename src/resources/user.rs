@@ -1,25 +1,81 @@
-//! `drata user ...` - users and roles (read-only).
+//! `drata user ...` - users, roles, and the policies assigned to a user.
 //!
-//! Covers GET /users, GET /users/{userId}, GET /roles, GET /roles/{roleId},
-//! GET /roles/{roleId}/users. All read-only; no create/update/delete curated here.
+//! Reads: GET /users, GET /users/{userId}, GET /roles, GET /roles/{roleId},
+//! GET /roles/{roleId}/users. `user assigned-policy` (`user/policy.rs`) lists a
+//! user's assigned policies and acknowledges them on the user's behalf, the one
+//! write under `user`: guarded, confirmed, one POST per policy. Users and roles
+//! themselves have no create, update or delete in the API.
 //! Confirmed camelCase fields from spec: `firstName`, `lastName`, `jobTitle`,
 //! `createdAt`, `drataTermsAgreedAt`.
 
-use crate::cli::UserAction;
+pub mod policy;
+
+use crate::cli::{UserAction, UserFilters};
 use crate::client::DrataClient;
 use crate::config::Config;
+use crate::confirm::ConfirmFn;
 use crate::output::print_value;
+use crate::path;
+use crate::query::{QueryPath, wire_name};
+use crate::resources::document;
+use crate::resources::list::print_list;
 use eyre::Result;
-use serde_json::json;
 use tracing::{debug, instrument};
 
-pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config) -> Result<()> {
+/// `base` with the shared user filters appended. Pure.
+pub fn filtered(base: impl Into<String>, filters: &UserFilters) -> String {
+    let mut q = QueryPath::new(base);
+    q.push_opt("firstName", filters.first_name.as_deref())
+        .push_opt("lastName", filters.last_name.as_deref())
+        .push_each("expand[]", filters.expand.iter().map(wire_name));
+    q.finish()
+}
+
+/// `base` with `expand[]` once per value. Pure.
+fn expanded<E: clap::ValueEnum>(base: impl Into<String>, expand: &[E]) -> String {
+    let mut q = QueryPath::new(base);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    q.finish()
+}
+
+/// `--example` for the one user verb with a JSON body.
+pub fn example_if_requested(action: &UserAction) -> Option<Result<String>> {
     match action {
-        UserAction::List { all } => list(client, config, *all).await,
-        UserAction::Get { user_id } => get(client, config, user_id).await,
-        UserAction::Roles => roles(client, config).await,
-        UserAction::Role { role_id } => role(client, config, role_id).await,
-        UserAction::RoleUsers { role_id, all } => role_users(client, config, role_id, *all).await,
+        UserAction::AssignedPolicy { action } => policy::example_if_requested(action),
+        UserAction::Document { action } => document::user_example_if_requested(action),
+        _ => None,
+    }
+}
+
+pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
+    match action {
+        UserAction::AssignedPolicy { action } => policy::handle(action, client, config, confirm).await,
+        UserAction::Document { action } => document::user(action, client, config, confirm).await,
+        UserAction::List {
+            filters,
+            list: list_args,
+        } => {
+            debug!("user list");
+            let path = filtered("/users", filters);
+            print_list(client, config, &path, list_args).await
+        }
+        UserAction::Get { user_id, expand } => {
+            let path = expanded(path::build("/users/{userId}", &[&user_id])?, expand);
+            get(client, config, &path).await
+        }
+        UserAction::Roles { expand, list } => {
+            debug!("user roles list");
+            print_list(client, config, &expanded("/roles", expand), list).await
+        }
+        UserAction::Role { role_id, expand } => {
+            let path = expanded(path::build("/roles/{roleId}", &[&role_id])?, expand);
+            get(client, config, &path).await
+        }
+        UserAction::RoleUsers { role_id, filters, list } => {
+            debug!(role_id, "user role-users list");
+            let path = filtered(path::build("/roles/{roleId}/users", &[&role_id])?, filters);
+            print_list(client, config, &path, list).await
+        }
     }
 }
 
@@ -28,57 +84,10 @@ pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config) 
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, all: bool) -> Result<()> {
-    debug!(all, "user list");
-    if all {
-        let mut stdout = std::io::stdout();
-        client.stream_all("/users", &mut stdout).await?;
-    } else {
-        let items = client.get_all("/users").await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, user_id: &str) -> Result<()> {
-    debug!(user_id, "user get");
-    let resp = client.get(&format!("/users/{}", user_id)).await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "user/role get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn roles(client: &DrataClient, config: &Config) -> Result<()> {
-    debug!("user roles list");
-    let items = client.get_all("/roles").await?;
-    let result = json!({ "data": items });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn role(client: &DrataClient, config: &Config, role_id: &str) -> Result<()> {
-    debug!(role_id, "user role get");
-    let resp = client.get(&format!("/roles/{}", role_id)).await?;
-    print_value(&resp, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn role_users(client: &DrataClient, config: &Config, role_id: &str, all: bool) -> Result<()> {
-    debug!(role_id, all, "user role-users list");
-    if all {
-        let mut stdout = std::io::stdout();
-        client
-            .stream_all(&format!("/roles/{}/users", role_id), &mut stdout)
-            .await?;
-    } else {
-        let items = client.get_all(&format!("/roles/{}/users", role_id)).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
     Ok(())
 }
 

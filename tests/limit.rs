@@ -2,7 +2,7 @@
 //! list on a large tenant fetched ~1,900 pages and tripped Drata's rate limit).
 #![allow(clippy::unwrap_used)]
 use clap::Parser;
-use drata_cli::cli::{AssetAction, Cli, Commands, EventAction};
+use drata_cli::cli::{AssetAction, Cli, Commands, EventAction, ListArgs};
 
 fn parse(argv: &[&str]) -> Result<Cli, clap::Error> {
     Cli::try_parse_from(std::iter::once("drata").chain(argv.iter().copied()))
@@ -22,8 +22,9 @@ fn asset_and_event_list_take_a_limit() {
         cli.command,
         Commands::Event {
             action: EventAction::List {
-                all: true,
-                limit: Some(5)
+                limit: Some(5),
+                list: ListArgs { all: true, .. },
+                ..
             }
         }
     ));
@@ -42,8 +43,9 @@ fn list_without_limit_still_fetches_everything() {
         cli.command,
         Commands::Event {
             action: EventAction::List {
-                all: false,
-                limit: None
+                limit: None,
+                list: ListArgs { all: false, .. },
+                ..
             }
         }
     ));

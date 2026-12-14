@@ -56,9 +56,10 @@ fn example_skeleton(backend: Backend, method: &str, path: &str) -> Result<String
                     path
                 )),
                 None => Err(eyre!(
-                    "no operation `{} {}` in the {backend} spec; check the method and path template (e.g. /vendors/{{id}})",
+                    "no operation `{} {}` in the {backend} spec; check the method and path template (e.g. {})",
                     method.to_uppercase(),
-                    path
+                    path,
+                    backend.example_path()
                 )),
             }
         }
@@ -90,6 +91,7 @@ pub async fn handle(args: &RawArgs, client: &DrataClient, config: &Config, confi
 
     // Confirm before any non-GET mutation.
     let upper = args.method.to_uppercase();
+    client.require_writes(&upper, &args.path)?;
     if upper != "GET" && !confirm(&upper, &args.path)? {
         bail!("aborted");
     }

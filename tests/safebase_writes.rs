@@ -16,6 +16,9 @@ use uuid::Uuid;
 use wiremock::matchers::{method, path, query_param};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
+#[path = "support/raw.rs"]
+mod raw;
+
 const SB_KEY: &str = "sb-test-key";
 const FILE_ID: &str = "0b5a7c3e-1111-4222-8333-444455556666";
 const EXTERNAL_ID: &str = "6f9619ff-8b86-4011-b42d-00c04fc964ff";
@@ -722,4 +725,83 @@ async fn write_verbs_on_a_read_only_credential_send_no_request() {
         assert!(err.downcast_ref::<WriteGuardError>().is_some(), "{argv:?}: {err:?}");
     }
     assert!(requests(&server).await.is_empty());
+}
+
+/// Audit round 3, must-fix 2: a 2xx step 3 whose body cannot be read (cut
+/// short) or parsed (not JSON) leaves the outcome open, so the lookup by
+/// externalId runs once and a matching document is success with a warning.
+/// The API is a raw-socket server (wiremock cannot send a short body); the
+/// storage URL is wiremock. Returns the reply and the API's request lines.
+async fn unreadable_step3(step3: Vec<u8>) -> (eyre::Result<Reply>, Vec<String>) {
+    let storage = MockServer::start().await;
+    Mock::given(method("PUT"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&storage)
+        .await;
+    let ticket = json!({"ok": true, "result": {
+        "fileId": FILE_ID,
+        "signedUrl": format!("{}/org/documents/{FILE_ID}?{SIGNED_QUERY}", storage.uri()),
+        "headers": {"content-type": "application/pdf"}
+    }})
+    .to_string();
+    let found = json!({"ok": true, "result": document(FIXTURE_SIZE, FIXTURE_MD5B64)}).to_string();
+    let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+    let log = seen.clone();
+    let base = raw::start(std::sync::Arc::new(move |verb: &str, target: &str| {
+        log.lock().expect("lock").push(format!("{verb} {target}"));
+        match verb {
+            "POST" => raw::complete(200, &ticket),
+            "PUT" => step3.clone(),
+            _ => raw::complete(200, &found),
+        }
+    }))
+    .await;
+    let client = DrataClient::new(Backend::Safebase, SB_KEY.to_string(), None, true)
+        .expect("client builds")
+        .with_base_url(base);
+    let file = fixture();
+    let result = run_with(
+        &client,
+        &always_yes(),
+        &upload_argv(file.to_str().expect("utf-8"), &["--external-id", EXTERNAL_ID]),
+    )
+    .await;
+    let lines = seen.lock().expect("lock").clone();
+    (result, lines)
+}
+
+fn assert_put_then_lookup(lines: &[String]) {
+    assert_eq!(
+        lines,
+        [
+            "POST /documents/upload".to_string(),
+            "PUT /documents/upload".to_string(),
+            format!("GET /document/{EXTERNAL_ID}?type=external"),
+        ],
+        "one PUT, then one lookup"
+    );
+}
+
+#[tokio::test]
+async fn upload_step3_truncated_2xx_body_looks_up_by_external_id() {
+    let (result, lines) = unreadable_step3(raw::truncated(500, "{\"ok\": t")).await;
+    let reply = result.expect("a found matching document is success");
+    let Reply::Warned { warning, row, .. } = reply else {
+        panic!("expected a warned reply, got {reply:?}");
+    };
+    assert!(warning.contains("did not answer"), "{warning}");
+    assert_eq!(row["id"], json!("d-1"));
+    assert_put_then_lookup(&lines);
+}
+
+#[tokio::test]
+async fn upload_step3_malformed_json_2xx_body_looks_up_by_external_id() {
+    let (result, lines) = unreadable_step3(raw::complete(200, "{")).await;
+    let reply = result.expect("a found matching document is success");
+    let Reply::Warned { warning, row, .. } = reply else {
+        panic!("expected a warned reply, got {reply:?}");
+    };
+    assert!(warning.contains("Failed to parse response JSON"), "{warning}");
+    assert_eq!(row["id"], json!("d-1"));
+    assert_put_then_lookup(&lines);
 }

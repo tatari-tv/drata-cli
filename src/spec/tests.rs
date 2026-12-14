@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn enumerates_every_operation_in_the_committed_spec() {
     let ops = operations(Backend::Drata).unwrap();
-    assert_eq!(ops.len(), 308, "spec should expose exactly 308 operations");
+    assert_eq!(ops.len(), 345, "spec should expose exactly 345 operations");
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn operation_tags_include_tags_once_missing_from_top_level() {
     // Tags are sourced from operations because the top-level `tags` list once
     // omitted these two; keep asserting them so a regression in either list shows.
     let tags = operation_tags(Backend::Drata).unwrap();
-    assert_eq!(tags.len(), 51, "expected 51 operation-level tags, got {}", tags.len());
+    assert_eq!(tags.len(), 55, "expected 55 operation-level tags, got {}", tags.len());
     assert!(tags.contains(&"Audit Requests".to_string()));
     assert!(tags.contains(&"Procurement Connection Mappings".to_string()));
 }
@@ -222,4 +222,32 @@ fn example_for_safebase_schema_and_enum_values_take_the_backend() {
     assert!(example_for_schema(Backend::Safebase, "NoSuchSchemaDto").is_err());
     assert!(enum_values(Backend::Safebase, "ClientTypeEnum").is_err());
     assert!(enum_values(Backend::Drata, "ClientTypeEnum").is_ok());
+}
+
+#[test]
+fn full_example_carries_every_top_level_property() {
+    let text = full_example_for_operation(Backend::Drata, "POST", "/vendors")
+        .unwrap()
+        .unwrap();
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let spec = Backend::Drata.spec().unwrap();
+    let props = spec["components"]["schemas"]["VendorCreateRequestPublicV2Dto"]["properties"]
+        .as_object()
+        .unwrap();
+    let got = value.as_object().unwrap();
+    for name in props.keys() {
+        assert!(got.contains_key(name), "`{name}` missing from {value}");
+    }
+    assert_eq!(got.len(), props.len());
+    // A property with no example still gets its skeleton.
+    assert_eq!(value["vendorRelationshipContact"], json!({"userId": 1}));
+}
+
+#[test]
+fn full_example_is_none_without_a_json_body() {
+    assert!(
+        full_example_for_operation(Backend::Drata, "GET", "/vendors")
+            .unwrap()
+            .is_none()
+    );
 }

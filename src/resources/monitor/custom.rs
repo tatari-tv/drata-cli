@@ -1,12 +1,13 @@
 //! Custom monitoring tests: create, recipe validate and replace, and retest.
 //!
-//! Every builder here is pure: the handler in `monitor.rs` reads `--recipe` and
-//! `--data`, calls these, confirms, and sends.
+//! The handler in `monitor.rs` reads `--recipe`, calls these builders (which
+//! merge `--data` with the given flags), confirms, and sends.
 
 use crate::client::ApiError;
+use crate::data::{self, DataSource, Flags};
 use eyre::{Result, bail};
 use reqwest::StatusCode;
-use serde_json::{Value, json};
+use serde_json::Value;
 
 /// The spec's `maxItems` on `connectionIds`.
 pub const MAX_CONNECTION_IDS: usize = 300;
@@ -19,53 +20,65 @@ pub fn check_recipe(recipe: Value) -> Result<Value> {
     Ok(recipe)
 }
 
-fn check_connection_ids(connection_ids: &[u64]) -> Result<()> {
-    if connection_ids.len() > MAX_CONNECTION_IDS {
-        bail!(
-            "--connection-id takes {MAX_CONNECTION_IDS} IDs at most, got {}",
-            connection_ids.len()
-        );
+/// The merged body's `connectionIds`, at most `MAX_CONNECTION_IDS`.
+fn check_connection_ids(body: &Value) -> Result<()> {
+    let count = body.get("connectionIds").and_then(Value::as_array).map_or(0, Vec::len);
+    if count > MAX_CONNECTION_IDS {
+        bail!("--connection-id takes {MAX_CONNECTION_IDS} IDs at most, got {count}");
     }
     Ok(())
 }
 
-fn require_recipe(recipe: Option<Value>) -> Result<Value> {
-    recipe.ok_or_else(|| eyre::eyre!("requires --recipe (or use --data/--example)"))
+/// The merged body's `recipe`: present and a JSON object.
+fn check_body_recipe(body: &Value) -> Result<()> {
+    match body.get("recipe") {
+        Some(recipe) if !recipe.is_null() => check_recipe(recipe.clone()).map(|_| ()),
+        _ => bail!("requires --recipe (or `recipe` in --data)"),
+    }
 }
 
-/// `POST .../monitoring-tests` body. `name` and `recipe` are required by the
-/// spec; `description` and `connectionIds` are sent only when given.
+/// The flags every recipe body shares, when given.
+fn recipe_flags(connection_ids: &[u64], recipe: Option<Value>) -> Flags {
+    let mut flags = Flags::new();
+    if !connection_ids.is_empty() {
+        flags.set("connectionIds", connection_ids.to_vec());
+    }
+    flags.set_opt("recipe", recipe);
+    flags
+}
+
+/// `POST .../monitoring-tests` body: `--data` merged with the given flags.
+/// `name` and `recipe` are required by the spec; `description` and
+/// `connectionIds` are sent only when given.
 pub fn build_create_body(
     name: Option<&str>,
     description: Option<&str>,
     connection_ids: &[u64],
     recipe: Option<Value>,
+    data: Option<&str>,
 ) -> Result<Value> {
-    let name = name.ok_or_else(|| eyre::eyre!("requires --name (or use --data/--example)"))?;
-    check_connection_ids(connection_ids)?;
-    let mut body = json!({ "name": name, "recipe": require_recipe(recipe)? });
-    if let Some(d) = description {
-        body["description"] = json!(d);
-    }
-    if !connection_ids.is_empty() {
-        body["connectionIds"] = json!(connection_ids);
-    }
+    let mut flags = recipe_flags(connection_ids, recipe);
+    flags.set_opt("name", name).set_opt("description", description);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "name", "--name")?;
+    check_body_recipe(&body)?;
+    check_connection_ids(&body)?;
     Ok(body)
 }
 
-/// `POST .../action-validate-recipe` body: `{"recipe": ...}`.
-pub fn build_validate_body(recipe: Option<Value>) -> Result<Value> {
-    Ok(json!({ "recipe": require_recipe(recipe)? }))
+/// `POST .../action-validate-recipe` body: `--data` merged with `--recipe`.
+pub fn build_validate_body(recipe: Option<Value>, data: Option<&str>) -> Result<Value> {
+    let body = data::merge(data, DataSource::Any, recipe_flags(&[], recipe))?;
+    check_body_recipe(&body)?;
+    Ok(body)
 }
 
-/// `PUT .../{testId}/recipe` body: the replacement `recipe`, plus
-/// `connectionIds` when given.
-pub fn build_recipe_body(connection_ids: &[u64], recipe: Option<Value>) -> Result<Value> {
-    check_connection_ids(connection_ids)?;
-    let mut body = json!({ "recipe": require_recipe(recipe)? });
-    if !connection_ids.is_empty() {
-        body["connectionIds"] = json!(connection_ids);
-    }
+/// `PUT .../{testId}/recipe` body: `--data` merged with the replacement
+/// `recipe`, plus `connectionIds` when given.
+pub fn build_recipe_body(connection_ids: &[u64], recipe: Option<Value>, data: Option<&str>) -> Result<Value> {
+    let body = data::merge(data, DataSource::Any, recipe_flags(connection_ids, recipe))?;
+    check_body_recipe(&body)?;
+    check_connection_ids(&body)?;
     Ok(body)
 }
 

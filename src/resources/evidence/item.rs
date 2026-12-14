@@ -19,14 +19,16 @@
 
 use crate::cli::{
     ArtifactActionKind, ArtifactRef, ArtifactType, EvidenceArtifactAction, EvidenceItemAction, EvidenceItemExpand,
-    EvidenceItemFields, EvidenceItemListArgs, EvidenceItemRef, NewArtifactArgs, RenewalScheduleType,
+    EvidenceItemFields, EvidenceItemListArgs, EvidenceItemRef, NewArtifactArgs,
 };
-use crate::client::{DrataClient, Multipart, encode_path_segment};
+use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_uncounted_list;
 use crate::spec;
 use eyre::{Result, bail, eyre};
 use serde_json::{Map, Value, json};
@@ -35,58 +37,65 @@ use tracing::{debug, instrument};
 
 const ITEM_TEMPLATE: &str = "/workspaces/{workspaceId}/evidence/{evidenceId}";
 const ARTIFACT_TEMPLATE: &str = "/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts/{artifactId}";
+const ARTIFACT_ACTIONS_TEMPLATE: &str =
+    "/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts/{artifactId}/actions";
 
 /// `/workspaces/{w}/evidence`. Pure.
-pub fn collection_path(workspace_id: &str) -> String {
-    format!("/workspaces/{}/evidence", encode_path_segment(workspace_id))
+pub fn collection_path(workspace_id: &str) -> Result<String> {
+    path::build("/workspaces/{workspaceId}/evidence", &[&workspace_id])
 }
 
 /// `/workspaces/{w}/evidence/{id}`. Pure.
-pub fn item_path(workspace_id: &str, evidence_id: u64) -> String {
-    format!("{}/{}", collection_path(workspace_id), evidence_id)
+pub fn item_path(workspace_id: &str, evidence_id: u64) -> Result<String> {
+    path::build(ITEM_TEMPLATE, &[&workspace_id, &evidence_id])
 }
 
 /// `/workspaces/{w}/evidence-files`, the artifact file pre-upload. Pure.
-pub fn files_path(workspace_id: &str) -> String {
-    format!("/workspaces/{}/evidence-files", encode_path_segment(workspace_id))
+pub fn files_path(workspace_id: &str) -> Result<String> {
+    path::build("/workspaces/{workspaceId}/evidence-files", &[&workspace_id])
 }
 
 /// `/workspaces/{w}/evidence/{id}/artifacts`. Pure.
-pub fn artifacts_path(target: &EvidenceItemRef) -> String {
-    format!("{}/artifacts", item_path(&target.workspace_id, target.evidence_id))
+pub fn artifacts_path(target: &EvidenceItemRef) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/evidence/{evidenceId}/artifacts",
+        &[&target.workspace_id, &target.evidence_id],
+    )
 }
 
 /// `/workspaces/{w}/evidence/{id}/artifacts/{a}`. Pure.
-pub fn artifact_path(target: &ArtifactRef) -> String {
-    format!(
-        "{}/artifacts/{}",
-        item_path(&target.workspace_id, target.evidence_id),
-        target.artifact_id
+pub fn artifact_path(target: &ArtifactRef) -> Result<String> {
+    path::build(
+        ARTIFACT_TEMPLATE,
+        &[&target.workspace_id, &target.evidence_id, &target.artifact_id],
     )
 }
 
 /// `.../artifacts/{a}/actions`. Pure.
-pub fn artifact_actions_path(target: &ArtifactRef) -> String {
-    format!("{}/actions", artifact_path(target))
+pub fn artifact_actions_path(target: &ArtifactRef) -> Result<String> {
+    path::build(
+        ARTIFACT_ACTIONS_TEMPLATE,
+        &[&target.workspace_id, &target.evidence_id, &target.artifact_id],
+    )
 }
 
 /// `GET` the item list with every filter the op takes. Pure.
-pub fn list_path(args: &EvidenceItemListArgs) -> String {
-    let mut q = QueryPath::new(collection_path(&args.workspace_id));
+pub fn list_path(args: &EvidenceItemListArgs) -> Result<String> {
+    let mut q = QueryPath::new(collection_path(&args.workspace_id)?);
     q.push_opt("name", args.name.as_deref())
         .push_each("ownerIds[]", &args.owner_ids)
         .push_each("frameworkIds[]", &args.framework_ids)
         .push_each("evidenceStatuses[]", args.status.iter().map(wire_name))
         .push_each("artifactTypes[]", args.artifact_type.iter().map(wire_name))
         .push_each("expand[]", args.expand.iter().map(wire_name));
-    q.finish()
+    Ok(q.finish())
 }
 
 /// `GET` one item with `expand[]`. Pure.
-pub fn get_path(target: &EvidenceItemRef, expand: &[EvidenceItemExpand]) -> String {
-    let mut q = QueryPath::new(item_path(&target.workspace_id, target.evidence_id));
+pub fn get_path(target: &EvidenceItemRef, expand: &[EvidenceItemExpand]) -> Result<String> {
+    let mut q = QueryPath::new(item_path(&target.workspace_id, target.evidence_id)?);
     q.push_each("expand[]", expand.iter().map(wire_name));
-    q.finish()
+    Ok(q.finish())
 }
 
 /// `GET` an item's artifacts with the op's filters. Pure.
@@ -95,12 +104,12 @@ pub fn artifact_list_path(
     name: Option<&str>,
     types: &[ArtifactType],
     archived: Option<bool>,
-) -> String {
-    let mut q = QueryPath::new(artifacts_path(target));
+) -> Result<String> {
+    let mut q = QueryPath::new(artifacts_path(target)?);
     q.push_opt("name", name)
         .push_each("artifactTypes[]", types.iter().map(wire_name))
         .push_opt("isArchived", archived);
-    q.finish()
+    Ok(q.finish())
 }
 
 /// The new artifacts from `--url`, `--file-key` and `--ticket-url`, each filed
@@ -133,41 +142,55 @@ pub fn build_new_artifacts(args: &NewArtifactArgs, type_key: &str) -> Result<Vec
     Ok(artifacts)
 }
 
-/// Copy the shared scalar fields into a body. Pure.
-fn put_fields(body: &mut Map<String, Value>, fields: &EvidenceItemFields) {
-    let text = [
-        ("description", &fields.description),
-        ("implementationGuidance", &fields.implementation_guidance),
-        ("stepsToReproduce", &fields.steps_to_reproduce),
-        ("renewalDate", &fields.renewal_date),
-    ];
-    for (key, value) in text {
-        if let Some(v) = value {
-            body.insert(key.to_string(), json!(v));
-        }
-    }
-    if let Some(id) = fields.owner_id {
-        body.insert("ownerId".to_string(), json!(id));
-    }
+/// The shared scalar fields the user gave, as body keys; a `--clear-*` switch
+/// sends `null`. Pure.
+fn field_flags(flags: &mut Flags, fields: &EvidenceItemFields) {
+    flags
+        .set_opt("description", fields.description.as_deref())
+        .set_if("description", fields.clear_description, Value::Null)
+        .set_opt("implementationGuidance", fields.implementation_guidance.as_deref())
+        .set_if(
+            "implementationGuidance",
+            fields.clear_implementation_guidance,
+            Value::Null,
+        )
+        .set_opt("stepsToReproduce", fields.steps_to_reproduce.as_deref())
+        .set_if("stepsToReproduce", fields.clear_steps_to_reproduce, Value::Null)
+        .set_opt("renewalDate", fields.renewal_date.as_deref())
+        .set_if("renewalDate", fields.clear_renewal_date, Value::Null)
+        .set_opt("ownerId", fields.owner_id)
+        .set_opt(
+            "renewalScheduleType",
+            fields.renewal_schedule_type.as_ref().map(wire_name),
+        )
+        .set_if("renewalScheduleType", fields.clear_renewal_schedule_type, Value::Null);
     if !fields.control_ids.is_empty() {
-        body.insert("controlIds".to_string(), json!(fields.control_ids));
-    }
-    if let Some(schedule) = &fields.renewal_schedule_type {
-        body.insert("renewalScheduleType".to_string(), json!(wire_name(schedule)));
+        flags.set("controlIds", fields.control_ids.clone());
     }
 }
 
-/// The `create` body. `artifacts` is required by the spec, so it is always
-/// sent, empty when no artifact flag is given. Pure.
-pub fn build_create_body(name: &str, fields: &EvidenceItemFields, artifacts: &NewArtifactArgs) -> Result<Value> {
-    let mut body = Map::new();
-    body.insert("name".to_string(), json!(name));
-    put_fields(&mut body, fields);
-    body.insert(
-        "artifacts".to_string(),
-        Value::Array(build_new_artifacts(artifacts, "type")?),
-    );
-    Ok(Value::Object(body))
+/// The `create` body: `--data` merged with the given flags. `name` is
+/// required; `artifacts` is required by the spec, so it is sent empty when
+/// neither `--data` nor an artifact flag gives one.
+pub fn build_create_body(
+    name: Option<&str>,
+    fields: &EvidenceItemFields,
+    artifacts: &NewArtifactArgs,
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("name", name);
+    field_flags(&mut flags, fields);
+    let new_artifacts = build_new_artifacts(artifacts, "type")?;
+    if !new_artifacts.is_empty() {
+        flags.set("artifacts", new_artifacts);
+    }
+    let mut body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "name", "--name")?;
+    if let Some(object) = body.as_object_mut() {
+        object.entry("artifacts").or_insert_with(|| json!([]));
+    }
+    Ok(body)
 }
 
 /// What `update` changes beyond the shared fields.
@@ -180,79 +203,70 @@ pub struct UpdateChanges<'a> {
     pub restore: &'a [u64],
 }
 
-/// The `update` body: a partial update, so only what a flag names is sent. An
-/// update that changes nothing, an artifact both archived and restored, or a
-/// non-`NONE` schedule without `--renewal-date` (the spec: "required if
-/// renewalScheduleType is not NONE") is rejected before the confirm. Pure.
-pub fn build_update_body(changes: &UpdateChanges) -> Result<Value> {
-    if let Some(id) = changes.archive.iter().find(|id| changes.restore.contains(id)) {
-        bail!("artifact {id} is in both --archive-artifact and --restore-artifact");
-    }
-    let schedule_needs_date = changes
-        .fields
-        .renewal_schedule_type
-        .as_ref()
-        .is_some_and(|s| !matches!(s, RenewalScheduleType::None));
-    if schedule_needs_date && changes.fields.renewal_date.is_none() {
-        bail!("--renewal-schedule-type other than NONE requires --renewal-date");
-    }
-    let mut body = Map::new();
-    if let Some(name) = changes.name {
-        body.insert("name".to_string(), json!(name));
-    }
-    put_fields(&mut body, changes.fields);
+/// The `update` body: `--data` merged with the given flags, a partial update.
+/// An update that changes nothing, an artifact both archived and restored, or
+/// a non-`NONE` schedule without a renewal date (the spec: "required if
+/// renewalScheduleType is not NONE") is rejected before the confirm.
+pub fn build_update_body(changes: &UpdateChanges, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("name", changes.name);
+    field_flags(&mut flags, changes.fields);
     let new_artifacts = build_new_artifacts(changes.artifacts, "artifactType")?;
     if !new_artifacts.is_empty() {
-        body.insert("newArtifacts".to_string(), Value::Array(new_artifacts));
+        flags.set("newArtifacts", new_artifacts);
     }
     if !changes.archive.is_empty() {
-        body.insert("pastArtifacts".to_string(), json!(changes.archive));
+        flags.set("pastArtifacts", changes.archive.to_vec());
     }
     if !changes.restore.is_empty() {
-        body.insert("currentArtifacts".to_string(), json!(changes.restore));
+        flags.set("currentArtifacts", changes.restore.to_vec());
     }
-    if body.is_empty() {
-        bail!("`evidence-item update` needs at least one field to change (or --data)");
+    let body = data::merge(data, DataSource::Any, flags)?;
+    let ids = |key: &str| -> Vec<Value> { body.get(key).and_then(Value::as_array).cloned().unwrap_or_default() };
+    let restore = ids("currentArtifacts");
+    if let Some(id) = ids("pastArtifacts").iter().find(|id| restore.contains(id)) {
+        bail!("artifact {id} is in both --archive-artifact and --restore-artifact");
     }
-    Ok(Value::Object(body))
+    let schedule_needs_date = body
+        .get("renewalScheduleType")
+        .and_then(Value::as_str)
+        .is_some_and(|s| s != "NONE");
+    if schedule_needs_date && body.get("renewalDate").is_none_or(Value::is_null) {
+        bail!("--renewal-schedule-type other than NONE requires --renewal-date");
+    }
+    data::require_any(&body, "at least one field to change")?;
+    Ok(body)
 }
 
-/// The artifact `update` body: `artifactName` and `filedAt`, each set, cleared
-/// (`null`, the spec's documented clear) or left out. Pure.
+/// The artifact `update` body: `--data` merged with `artifactName` and
+/// `filedAt`, each set, cleared (`null`, the spec's documented clear) or left
+/// out.
 pub fn build_artifact_update_body(
     name: Option<&str>,
     clear_name: bool,
     filed_at: Option<&str>,
     clear_filed_at: bool,
+    data: Option<&str>,
 ) -> Result<Value> {
-    let mut body = Map::new();
-    match (name, clear_name) {
-        (Some(n), _) => {
-            body.insert("artifactName".to_string(), json!(n));
-        }
-        (None, true) => {
-            body.insert("artifactName".to_string(), Value::Null);
-        }
-        (None, false) => {}
-    }
-    match (filed_at, clear_filed_at) {
-        (Some(d), _) => {
-            body.insert("filedAt".to_string(), json!(d));
-        }
-        (None, true) => {
-            body.insert("filedAt".to_string(), Value::Null);
-        }
-        (None, false) => {}
-    }
-    if body.is_empty() {
-        bail!("`evidence-item artifact update` needs --name, --filed-at, --clear-name or --clear-filed-at (or --data)");
-    }
-    Ok(Value::Object(body))
+    let mut flags = Flags::new();
+    flags
+        .set_opt("artifactName", name)
+        .set_if("artifactName", clear_name, Value::Null)
+        .set_opt("filedAt", filed_at)
+        .set_if("filedAt", clear_filed_at, Value::Null);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require_any(&body, "--name, --filed-at, --clear-name or --clear-filed-at")?;
+    Ok(body)
 }
 
-/// The artifact `run-action` body. Pure.
-pub fn build_artifact_action_body(action: &ArtifactActionKind) -> Value {
-    json!({ "action": wire_name(action) })
+/// The artifact `run-action` body: `--data` merged with `--action`, which is
+/// required in the merged body.
+pub fn build_artifact_action_body(action: Option<&ArtifactActionKind>, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("action", action.map(wire_name));
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "action", "--action")?;
+    Ok(body)
 }
 
 /// The `upload` multipart body: the spec's `file` part. Pure.
@@ -309,16 +323,8 @@ pub fn example_if_requested(action: &EvidenceItemAction) -> Option<Result<String
         } => Some(example("PUT", ARTIFACT_TEMPLATE)),
         EvidenceItemAction::Artifact {
             action: EvidenceArtifactAction::RunAction { example: true, .. },
-        } => Some(example("POST", &format!("{ARTIFACT_TEMPLATE}/actions"))),
+        } => Some(example("POST", ARTIFACT_ACTIONS_TEMPLATE)),
         _ => None,
-    }
-}
-
-/// `--data` when given, otherwise the body the flags build.
-fn body_or_data(data: Option<&str>, build: impl FnOnce() -> Result<Value>) -> Result<Value> {
-    match data {
-        Some(raw) => read_data(raw, DataSource::Any),
-        None => build(),
     }
 }
 
@@ -338,13 +344,12 @@ pub async fn handle(
 ) -> Result<()> {
     match action {
         EvidenceItemAction::List(args) => {
-            let path = list_path(args);
+            let path = list_path(args)?;
             debug!(path, "evidence-item list");
-            let items = client.get_all(&path).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_uncounted_list(client, config, &path, &args.list).await?;
         }
         EvidenceItemAction::Get { target, expand } => {
-            let path = get_path(target, expand);
+            let path = get_path(target, expand)?;
             debug!(path, "evidence-item get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
@@ -357,12 +362,10 @@ pub async fn handle(
             example: _,
         } => {
             let workspace_id = require(workspace_id.as_deref(), "<workspace_id>", "create")?;
-            let path = collection_path(workspace_id);
-            let body = body_or_data(data.as_deref(), || {
-                let name = require(name.as_deref(), "--name", "create")?;
-                build_create_body(name, fields, artifacts)
-            })?;
+            let path = collection_path(workspace_id)?;
+            let body = build_create_body(name.as_deref(), fields, artifacts, data.as_deref())?;
             debug!(path, "evidence-item create");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -382,17 +385,19 @@ pub async fn handle(
         } => {
             let workspace_id = require(target.workspace_id.as_deref(), "<workspace_id>", "update")?;
             let evidence_id = *require(target.evidence_id.as_ref(), "<evidence_id>", "update")?;
-            let path = item_path(workspace_id, evidence_id);
-            let body = body_or_data(data.as_deref(), || {
-                build_update_body(&UpdateChanges {
+            let path = item_path(workspace_id, evidence_id)?;
+            let body = build_update_body(
+                &UpdateChanges {
                     name: name.as_deref(),
                     fields,
                     artifacts,
                     archive: archive_artifacts,
                     restore: restore_artifacts,
-                })
-            })?;
+                },
+                data.as_deref(),
+            )?;
             debug!(path, "evidence-item update");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
@@ -401,19 +406,21 @@ pub async fn handle(
             check_artifacts_created(&resp)?;
         }
         EvidenceItemAction::Remove(target) => {
-            let path = item_path(&target.workspace_id, target.evidence_id);
+            let path = item_path(&target.workspace_id, target.evidence_id)?;
             debug!(path, "evidence-item remove");
+            client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &remove_prompt(&path))? {
                 bail!("aborted");
             }
             print_value(&client.delete(&path, None).await?, &config.output_format);
         }
         EvidenceItemAction::Upload { workspace_id, file } => {
-            let path = files_path(workspace_id);
+            let path = files_path(workspace_id)?;
             if !std::fs::metadata(file).is_ok_and(|m| m.is_file()) {
                 bail!("--file `{}` is not a readable file", file.display());
             }
             debug!(path, file = %file.display(), "evidence-item upload");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -462,11 +469,11 @@ async fn handle_artifact(
             name,
             artifact_type,
             archived,
+            list,
         } => {
-            let path = artifact_list_path(target, name.as_deref(), artifact_type, *archived);
+            let path = artifact_list_path(target, name.as_deref(), artifact_type, *archived)?;
             debug!(path, "evidence-item artifact list");
-            let items = client.get_all(&path).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_uncounted_list(client, config, &path, list).await?;
         }
         EvidenceArtifactAction::Update {
             target,
@@ -483,19 +490,25 @@ async fn handle_artifact(
                 target.artifact_id,
                 "update",
             )?;
-            let path = artifact_path(&target);
-            let body = body_or_data(data.as_deref(), || {
-                build_artifact_update_body(name.as_deref(), *clear_name, filed_at.as_deref(), *clear_filed_at)
-            })?;
+            let path = artifact_path(&target)?;
+            let body = build_artifact_update_body(
+                name.as_deref(),
+                *clear_name,
+                filed_at.as_deref(),
+                *clear_filed_at,
+                data.as_deref(),
+            )?;
             debug!(path, "evidence-item artifact update");
+            client.require_writes("PUT", &path)?;
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
             print_value(&client.put(&path, body).await?, &config.output_format);
         }
         EvidenceArtifactAction::Remove(target) => {
-            let path = artifact_path(target);
+            let path = artifact_path(target)?;
             debug!(path, "evidence-item artifact remove");
+            client.require_writes("DELETE", &path)?;
             if !confirm("DELETE", &artifact_remove_prompt(&path))? {
                 bail!("aborted");
             }
@@ -513,14 +526,10 @@ async fn handle_artifact(
                 target.artifact_id,
                 "run-action",
             )?;
-            let path = artifact_actions_path(&target);
-            let body = body_or_data(data.as_deref(), || {
-                let action = action.as_ref().ok_or_else(|| {
-                    eyre!("`evidence-item artifact run-action` requires --action (or --data/--example)")
-                })?;
-                Ok(build_artifact_action_body(action))
-            })?;
+            let path = artifact_actions_path(&target)?;
+            let body = build_artifact_action_body(action.as_ref(), data.as_deref())?;
             debug!(path, "evidence-item artifact run-action");
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }

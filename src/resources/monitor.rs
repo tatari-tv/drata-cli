@@ -23,15 +23,17 @@ pub mod custom;
 pub mod exclusion;
 
 use crate::cli::{
-    ExampleMonitorTestIds, MonitorAction, MonitorCodebaseExclusionAction, MonitorExclusionAction, MonitorTestIds,
-    MonitorTicketAction,
+    ExampleMonitorTestIds, ListArgs, MonitorAction, MonitorCodebaseExclusionAction, MonitorExclusionAction,
+    MonitorTestIds, MonitorTicketAction,
 };
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::{CURSOR_SIZE_MAX, DrataClient};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags, read_data};
 use crate::output::print_value;
-use crate::query::QueryPath;
+use crate::path;
+use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{listed, ordered, print_count, print_items, print_list};
 use crate::resources::{bulk, ticket};
 use crate::spec;
 use eyre::{Result, bail};
@@ -86,22 +88,26 @@ pub fn recipe_example() -> Result<Value> {
     Ok(recipe)
 }
 
-/// `/workspaces/{ws}/monitoring-tests`, each id one encoded segment. Pure.
-pub fn tests_path(workspace_id: &str) -> String {
-    format!("/workspaces/{}/monitoring-tests", encode_path_segment(workspace_id))
+/// `/workspaces/{ws}/monitoring-tests`, the id one encoded segment. Pure.
+pub fn tests_path(workspace_id: &str) -> Result<String> {
+    path::build("/workspaces/{workspaceId}/monitoring-tests", &[&workspace_id])
 }
 
-/// `/workspaces/{ws}/monitoring-tests/{test}/<segment>`. Pure.
-pub fn test_path(workspace_id: &str, test_id: &str, segment: &str) -> String {
-    format!(
-        "{}/{}/{}",
-        tests_path(workspace_id),
-        encode_path_segment(test_id),
-        segment
+/// `/workspaces/{ws}/monitoring-tests/{test}`. Pure.
+fn one_test_path(workspace_id: &str, test_id: &str) -> Result<String> {
+    path::build(
+        "/workspaces/{workspaceId}/monitoring-tests/{testId}",
+        &[&workspace_id, &test_id],
     )
 }
 
-fn ids_path(ids: &MonitorTestIds, segment: &str) -> String {
+/// `/workspaces/{ws}/monitoring-tests/{test}/<segment>`. Pure.
+pub fn test_path(workspace_id: &str, test_id: &str, segment: &str) -> Result<String> {
+    let template = ["/workspaces/{workspaceId}/monitoring-tests/{testId}/", segment].concat();
+    path::build(&template, &[&workspace_id, &test_id])
+}
+
+fn ids_path(ids: &MonitorTestIds, segment: &str) -> Result<String> {
     test_path(&ids.workspace_id, &ids.test_id, segment)
 }
 
@@ -119,14 +125,6 @@ fn required_workspace(workspace_id: &Option<String>, verb: &str) -> Result<Strin
     })
 }
 
-/// `--data` when given, else the flag-built body.
-fn body_or_data(data: Option<&str>, build: impl FnOnce() -> Result<Value>) -> Result<Value> {
-    match data {
-        Some(raw) => read_data(raw, DataSource::Any),
-        None => build(),
-    }
-}
-
 /// Read `--recipe` (inline, @file or -) when given.
 fn read_recipe(recipe: Option<&str>) -> Result<Option<Value>> {
     recipe
@@ -137,8 +135,12 @@ fn read_recipe(recipe: Option<&str>) -> Result<Option<Value>> {
 /// One custom-test or exclusion verb resolved to its request.
 #[derive(Debug)]
 pub enum Call {
+    /// A cursor list, sort flags already on `path`; `count` is `--count`,
+    /// `all` is `--all` (NDJSON).
     Get {
         path: String,
+        count: bool,
+        all: bool,
     },
     /// A confirmed JSON POST whose response prints whole.
     Post {
@@ -178,7 +180,7 @@ impl Call {
 
     pub fn path(&self) -> &str {
         match self {
-            Call::Get { path }
+            Call::Get { path, .. }
             | Call::Post { path, .. }
             | Call::Validate { path, .. }
             | Call::Put { path, .. }
@@ -203,15 +205,14 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
             data,
             example: _,
         } => Call::Post {
-            path: tests_path(&required_workspace(workspace_id, "create")?),
-            body: body_or_data(data.as_deref(), || {
-                custom::build_create_body(
-                    name.as_deref(),
-                    description.as_deref(),
-                    connection_id,
-                    read_recipe(recipe.as_deref())?,
-                )
-            })?,
+            path: tests_path(&required_workspace(workspace_id, "create")?)?,
+            body: custom::build_create_body(
+                name.as_deref(),
+                description.as_deref(),
+                connection_id,
+                read_recipe(recipe.as_deref())?,
+                data.as_deref(),
+            )?,
         },
         M::ValidateRecipe {
             workspace_id,
@@ -219,13 +220,11 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
             data,
             example: _,
         } => Call::Validate {
-            path: format!(
-                "{}/action-validate-recipe",
-                tests_path(&required_workspace(workspace_id, "validate-recipe")?)
-            ),
-            body: body_or_data(data.as_deref(), || {
-                custom::build_validate_body(read_recipe(recipe.as_deref())?)
-            })?,
+            path: path::build(
+                "/workspaces/{workspaceId}/monitoring-tests/action-validate-recipe",
+                &[&required_workspace(workspace_id, "validate-recipe")?],
+            )?,
+            body: custom::build_validate_body(read_recipe(recipe.as_deref())?, data.as_deref())?,
         },
         M::Recipe {
             ids,
@@ -236,14 +235,12 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
         } => {
             let (w, t) = required_ids(ids, "recipe")?;
             Call::Put {
-                path: test_path(&w, &t, "recipe"),
-                body: body_or_data(data.as_deref(), || {
-                    custom::build_recipe_body(connection_id, read_recipe(recipe.as_deref())?)
-                })?,
+                path: test_path(&w, &t, "recipe")?,
+                body: custom::build_recipe_body(connection_id, read_recipe(recipe.as_deref())?, data.as_deref())?,
             }
         }
         M::Retest(ids) => Call::Retest {
-            path: ids_path(ids, "action-retest"),
+            path: ids_path(ids, "action-retest")?,
             test_id: ids.test_id.clone(),
         },
         M::Exclusion { action } => match action {
@@ -256,15 +253,17 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
             } => {
                 let (w, t) = required_ids(ids, "exclusion create")?;
                 Call::Bulk {
-                    path: test_path(&w, &t, "exclusions"),
-                    body: body_or_data(data.as_deref(), || {
-                        exclusion::build_create_body(reason.as_deref(), failures)
-                    })?,
+                    path: test_path(&w, &t, "exclusions")?,
+                    body: exclusion::build_create_body(reason.as_deref(), failures, data.as_deref())?,
                 }
             }
-            MonitorExclusionAction::Remove { ids, exclusion_id } => Call::Bulk {
-                path: ids_path(ids, "exclusions/action-delete"),
-                body: exclusion::build_delete_body(exclusion_id)?,
+            MonitorExclusionAction::Remove {
+                ids,
+                exclusion_id,
+                data,
+            } => Call::Bulk {
+                path: ids_path(ids, "exclusions/action-delete")?,
+                body: exclusion::build_delete_body(exclusion_id, data.as_deref())?,
             },
         },
         M::CodebaseExclusion { action } => match action {
@@ -272,12 +271,18 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
                 ids,
                 repository_name,
                 expand,
+                list,
             } => Call::Get {
-                path: exclusion::build_codebase_list_path(
-                    &ids_path(ids, "codebase-exclusions"),
-                    repository_name.as_deref(),
-                    expand,
+                path: listed(
+                    exclusion::build_codebase_list_path(
+                        &ids_path(ids, "codebase-exclusions")?,
+                        repository_name.as_deref(),
+                        expand,
+                    ),
+                    list,
                 ),
+                count: list.count,
+                all: list.all,
             },
             MonitorCodebaseExclusionAction::Create {
                 ids,
@@ -288,15 +293,17 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
             } => {
                 let (w, t) = required_ids(ids, "codebase-exclusion create")?;
                 Call::Bulk {
-                    path: test_path(&w, &t, "codebase-exclusions"),
-                    body: body_or_data(data.as_deref(), || {
-                        exclusion::build_codebase_create_body(reason.as_deref(), finding_id)
-                    })?,
+                    path: test_path(&w, &t, "codebase-exclusions")?,
+                    body: exclusion::build_codebase_create_body(reason.as_deref(), finding_id, data.as_deref())?,
                 }
             }
-            MonitorCodebaseExclusionAction::Remove { ids, exclusion_id } => Call::Bulk {
-                path: ids_path(ids, "codebase-exclusions/action-delete"),
-                body: exclusion::build_delete_body(exclusion_id)?,
+            MonitorCodebaseExclusionAction::Remove {
+                ids,
+                exclusion_id,
+                data,
+            } => Call::Bulk {
+                path: ids_path(ids, "codebase-exclusions/action-delete")?,
+                body: exclusion::build_delete_body(exclusion_id, data.as_deref())?,
             },
         },
         _ => return Ok(None),
@@ -309,15 +316,18 @@ pub fn plan(action: &MonitorAction) -> Result<Option<Call>> {
 async fn run(call: Call, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     let (method, path) = (call.method(), call.path().to_string());
     debug!(method, path, "monitor");
+    client.require_writes(method, &path)?;
     let needs_confirm = !matches!(call, Call::Get { .. } | Call::Validate { .. });
     if needs_confirm && !confirm(method, &path)? {
         bail!("aborted");
     }
     match call {
-        Call::Get { path } => {
-            let items = client.get_all(&path).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
-        }
+        Call::Get { path, count: true, .. } => print_count(client, config, &path).await?,
+        Call::Get {
+            path,
+            count: false,
+            all,
+        } => print_items(client, config, &path, all).await?,
         Call::Post { path, body } => print_value(&client.post(&path, body).await?, &config.output_format),
         Call::Put { path, body } => print_value(&client.put(&path, body).await?, &config.output_format),
         Call::Validate { path, body } => {
@@ -340,41 +350,77 @@ async fn run(call: Call, client: &DrataClient, config: &Config, confirm: &Confir
 
 pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        MonitorAction::List {
-            workspace_id,
-            all,
-            draft,
-            name,
-        } => {
-            let path = build_list_path(workspace_id, *draft, name.as_deref());
-            list(client, config, &path, *all).await
+        MonitorAction::List { list: list_args, .. } => {
+            let path = listed(build_list_path(action)?, list_args);
+            if list_args.count {
+                return print_count(client, config, &path).await;
+            }
+            list(client, config, &path, list_args.all).await
         }
-        MonitorAction::Get { workspace_id, test_id } => get(client, config, workspace_id, test_id).await,
+        MonitorAction::Get {
+            workspace_id,
+            test_id,
+            expand,
+            order,
+        } => {
+            let mut q = QueryPath::new(one_test_path(workspace_id, test_id)?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            get(client, config, &ordered(q.finish(), order)).await
+        }
         MonitorAction::Update {
             workspace_id,
             test_id,
             name,
             enabled,
             description,
+            clear_description,
+            data,
         } => {
-            update(
-                client,
-                config,
-                confirm,
-                workspace_id,
-                test_id,
-                name.as_deref(),
-                *enabled,
-                description.as_deref(),
-            )
-            .await
+            let mut flags = Flags::new();
+            flags
+                .set_opt("name", name.as_deref())
+                .set_opt("enabled", *enabled)
+                .set_opt("description", description.as_deref())
+                .set_if("description", *clear_description, Value::Null);
+            update(client, config, confirm, workspace_id, test_id, flags, data.as_deref()).await
         }
-        MonitorAction::Exclusions { workspace_id, test_id } => exclusions(client, config, workspace_id, test_id).await,
-        MonitorAction::Failures { workspace_id, test_id } => failures(client, config, workspace_id, test_id).await,
-        MonitorAction::Passes { workspace_id, test_id } => passes(client, config, workspace_id, test_id).await,
+        MonitorAction::Exclusions {
+            workspace_id,
+            test_id,
+            target_id,
+            expand,
+            list,
+        } => {
+            let mut q = QueryPath::new(test_path(workspace_id, test_id, "exclusions")?);
+            q.push_opt("targetId", target_id.as_deref())
+                .push_each("expand[]", expand.iter().map(wire_name));
+            print_list(client, config, &q.finish(), list).await
+        }
+        MonitorAction::Failures {
+            workspace_id,
+            test_id,
+            include_exclusions,
+            expand,
+            list,
+        } => {
+            let mut q = QueryPath::new(test_path(workspace_id, test_id, "failures")?);
+            q.push_opt("includeExclusions", include_exclusions.then_some(true))
+                .push_each("expand[]", expand.iter().map(wire_name));
+            print_results(client, config, &listed(q.finish(), list), list).await
+        }
+        MonitorAction::Passes {
+            workspace_id,
+            test_id,
+            expand,
+            list,
+        } => {
+            let mut q = QueryPath::new(test_path(workspace_id, test_id, "passes")?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            print_results(client, config, &listed(q.finish(), list), list).await
+        }
         MonitorAction::Ticket { action } => {
-            let (tickets, op) = ticket::monitor_target(action)?;
-            ticket::handle(client, config, confirm, &tickets, op).await
+            let (parent, op) = ticket::monitor_target(action)?;
+            ticket::handle(client, config, confirm, parent, op).await
         }
         MonitorAction::Create { .. }
         | MonitorAction::ValidateRecipe { .. }
@@ -392,12 +438,64 @@ pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Confi
 // Verbs
 // ---------------------------------------------------------------------------
 
-/// Build the `GET .../monitoring-tests` path with the `draft` and `name`
-/// filters. Pure.
-fn build_list_path(workspace_id: &str, draft: Option<bool>, name: Option<&str>) -> String {
-    let mut q = QueryPath::new(format!("/workspaces/{}/monitoring-tests", workspace_id));
-    q.push_opt("draft", draft).push_opt("name", name);
-    q.finish()
+/// Build the `GET .../monitoring-tests` path with every given filter. An
+/// error for any other verb. Pure.
+pub fn build_list_path(action: &MonitorAction) -> Result<String> {
+    let MonitorAction::List {
+        workspace_id,
+        draft,
+        name,
+        check_result_status,
+        check_status,
+        check_type,
+        test_source,
+        expand,
+        ..
+    } = action
+    else {
+        bail!("internal: monitor build_list_path on another verb");
+    };
+    let mut q = QueryPath::new(tests_path(workspace_id)?);
+    q.push_opt("draft", *draft)
+        .push_opt("name", name.as_deref())
+        .push_opt("checkResultStatus", check_result_status.as_ref().map(wire_name))
+        .push_opt("checkStatus", check_status.as_ref().map(wire_name))
+        .push_opt("type", check_type.as_ref().map(wire_name))
+        .push_opt("testSource", test_source.as_ref().map(wire_name))
+        .push_each("expand[]", expand.iter().map(wire_name));
+    Ok(q.finish())
+}
+
+/// The failures or passes body: every item under `data`, beside the first
+/// page's other top-level keys (`lastCheck`), which a plain drain drops. Pure.
+pub fn results_body(items: Vec<Value>, envelope: serde_json::Map<String, Value>) -> Value {
+    let mut body = envelope;
+    body.insert("data".to_string(), Value::Array(items));
+    Value::Object(body)
+}
+
+/// Every failure or pass of `path`, as `monitor failures | passes` prints it:
+/// `{data, lastCheck}`.
+#[instrument(skip(client))]
+pub async fn fetch_results(client: &DrataClient, path: &str) -> Result<Value> {
+    let (items, envelope) = client.get_all_envelope(path, CURSOR_SIZE_MAX).await?;
+    debug!(items = items.len(), keys = envelope.len(), "monitor results drained");
+    Ok(results_body(items, envelope))
+}
+
+/// `monitor failures | passes`: `--count` prints the total; `--all` streams
+/// the rows as NDJSON (rows only: `lastCheck` is not a row); otherwise every
+/// page, printed with the envelope's `lastCheck`.
+#[instrument(skip(client, config, list))]
+async fn print_results(client: &DrataClient, config: &Config, path: &str, list: &ListArgs) -> Result<()> {
+    if list.count {
+        return print_count(client, config, path).await;
+    }
+    if list.all {
+        return print_items(client, config, path, true).await;
+    }
+    print_value(&fetch_results(client, path).await?, &config.output_format);
+    Ok(())
 }
 
 #[instrument(skip(client, config))]
@@ -405,9 +503,9 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
     debug!(path, all, "monitor list");
     if all {
         let mut stdout = std::io::stdout();
-        client.stream_all(path, &mut stdout).await?;
+        client.stream_all(path, CURSOR_SIZE_MAX, &mut stdout).await?;
     } else {
-        let items = client.get_all(path).await?;
+        let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
     }
@@ -415,84 +513,31 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
 }
 
 #[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, workspace_id: &str, test_id: &str) -> Result<()> {
-    debug!(workspace_id, test_id, "monitor get");
-    let resp = client
-        .get(&format!("/workspaces/{}/monitoring-tests/{}", workspace_id, test_id))
-        .await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "monitor get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
 
-#[instrument(skip(client, config, confirm))]
+#[instrument(skip(client, config, confirm, flags, data))]
 async fn update(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     workspace_id: &str,
     test_id: &str,
-    name: Option<&str>,
-    enabled: Option<bool>,
-    description: Option<&str>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(workspace_id, test_id, "monitor update");
-    let path = format!("/workspaces/{}/monitoring-tests/{}", workspace_id, test_id);
+    let path = one_test_path(workspace_id, test_id)?;
+    client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-    let mut body = json!({});
-    if let Some(v) = name {
-        body["name"] = json!(v);
-    }
-    if let Some(v) = enabled {
-        body["enabled"] = json!(v);
-    }
-    if let Some(v) = description {
-        body["description"] = json!(v);
-    }
     let result = client.put(&path, body).await?;
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn exclusions(client: &DrataClient, config: &Config, workspace_id: &str, test_id: &str) -> Result<()> {
-    debug!(workspace_id, test_id, "monitor exclusions");
-    let items = client
-        .get_all(&format!(
-            "/workspaces/{}/monitoring-tests/{}/exclusions",
-            workspace_id, test_id
-        ))
-        .await?;
-    let result = json!({ "data": items });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn failures(client: &DrataClient, config: &Config, workspace_id: &str, test_id: &str) -> Result<()> {
-    debug!(workspace_id, test_id, "monitor failures");
-    let items = client
-        .get_all(&format!(
-            "/workspaces/{}/monitoring-tests/{}/failures",
-            workspace_id, test_id
-        ))
-        .await?;
-    let result = json!({ "data": items });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn passes(client: &DrataClient, config: &Config, workspace_id: &str, test_id: &str) -> Result<()> {
-    debug!(workspace_id, test_id, "monitor passes");
-    let items = client
-        .get_all(&format!(
-            "/workspaces/{}/monitoring-tests/{}/passes",
-            workspace_id, test_id
-        ))
-        .await?;
-    let result = json!({ "data": items });
     print_value(&result, &config.output_format);
     Ok(())
 }

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use serde_json::json;
 use std::io::Write;
 
 fn body_file(contents: &str) -> (tempfile::TempDir, String) {
@@ -54,4 +55,74 @@ fn file_or_stdin_only_reads_at_file() {
     let v = read_data(&arg, DataSource::FileOrStdinOnly).unwrap();
     assert_eq!(v["k"], 1);
     drop(dir);
+}
+
+fn flags(pairs: &[(&str, Value)]) -> Flags {
+    let mut f = Flags::new();
+    for (k, v) in pairs {
+        f.set(k, v.clone());
+    }
+    f
+}
+
+#[test]
+fn merge_without_data_is_the_flags() {
+    let body = merge(None, DataSource::Any, flags(&[("name", json!("n"))])).unwrap();
+    assert_eq!(body, json!({"name": "n"}));
+}
+
+#[test]
+fn merge_flags_overwrite_data_keys() {
+    let body = merge(
+        Some(r#"{"name": "from-data", "url": "u"}"#),
+        DataSource::Any,
+        flags(&[("name", json!("from-flag"))]),
+    )
+    .unwrap();
+    assert_eq!(body, json!({"name": "from-flag", "url": "u"}));
+}
+
+#[test]
+fn merge_keeps_an_explicit_null_from_data() {
+    let body = merge(Some(r#"{"description": null}"#), DataSource::Any, Flags::new()).unwrap();
+    assert_eq!(body, json!({"description": null}));
+}
+
+#[test]
+fn merge_skips_flags_not_given() {
+    let mut f = Flags::new();
+    f.set_opt::<String>("name", None).set_if("archived", false, true);
+    let body = merge(Some(r#"{"name": "kept"}"#), DataSource::Any, f).unwrap();
+    assert_eq!(body, json!({"name": "kept"}));
+}
+
+#[test]
+fn merge_takes_an_array_whole_but_refuses_flags_with_it() {
+    assert_eq!(
+        merge(Some("[1, 2]"), DataSource::Any, Flags::new()).unwrap(),
+        json!([1, 2])
+    );
+    let err = merge(Some("[1]"), DataSource::Any, flags(&[("k", json!(1))])).unwrap_err();
+    assert!(err.to_string().contains("not a JSON object"), "{err}");
+}
+
+#[test]
+fn merge_honors_file_or_stdin_only() {
+    let err = merge(Some("{}"), DataSource::FileOrStdinOnly, Flags::new()).unwrap_err();
+    assert!(err.to_string().contains("@file"), "{err}");
+}
+
+#[test]
+fn require_names_the_flag_and_the_key() {
+    assert!(require(&json!({"name": "n"}), "name", "--name").is_ok());
+    for body in [json!({}), json!({"name": null})] {
+        let err = require(&body, "name", "--name").unwrap_err().to_string();
+        assert!(err.contains("--name") && err.contains("`name`"), "{err}");
+    }
+}
+
+#[test]
+fn require_any_refuses_an_empty_object() {
+    assert!(require_any(&json!({"a": 1}), "--a").is_ok());
+    assert!(require_any(&json!({}), "--a").unwrap_err().to_string().contains("--a"));
 }

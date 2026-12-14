@@ -1,5 +1,5 @@
 //! Wiremock integration tests for `DrataClient`: auth header, cursor
-//! pagination + hardening, 204 handling, error parsing, the write guardrail,
+//! pagination + hardening, empty-body handling, error parsing, the write guardrail,
 //! and the SafeBase backend (auth header, envelope, redirect policy).
 
 use drata_cli::backend::Backend;
@@ -8,6 +8,9 @@ use reqwest::StatusCode;
 use serde_json::json;
 use wiremock::matchers::{any, body_json, header, method, path, query_param};
 use wiremock::{Mock, MockServer, ResponseTemplate};
+
+#[path = "support/raw.rs"]
+mod raw;
 
 async fn ro_client(server: &MockServer) -> DrataClient {
     DrataClient::new(Backend::Drata, "test-key".to_string(), Some("us"), false)
@@ -110,7 +113,10 @@ async fn cursor_pagination_drains_all_pages() {
         .await;
 
     let client = ro_client(&server).await;
-    let all = client.get_all("/vendors").await.expect("pagination ok");
+    let all = client
+        .get_all("/vendors", drata_cli::client::CURSOR_SIZE_MAX)
+        .await
+        .expect("pagination ok");
     assert_eq!(all.len(), 3, "should drain both pages");
     assert_eq!(all[0]["name"], "A");
     assert_eq!(all[2]["name"], "C");
@@ -131,7 +137,7 @@ async fn cursor_pagination_aborts_on_repeated_cursor() {
         .await;
 
     let client = ro_client(&server).await;
-    let result = client.get_all("/vendors").await;
+    let result = client.get_all("/vendors", drata_cli::client::CURSOR_SIZE_MAX).await;
     assert!(result.is_err(), "repeated cursor must return Err, not partial data");
     let msg = result.unwrap_err().to_string();
     assert!(
@@ -467,4 +473,153 @@ fn safebase_client_rejects_a_region() {
         .err()
         .expect("region must be rejected");
     assert!(err.to_string().contains("Drata only"), "{err}");
+}
+
+#[tokio::test]
+async fn empty_2xx_body_is_null_whatever_the_status() {
+    for status in [200u16, 201, 202] {
+        let server = MockServer::start().await;
+        Mock::given(any())
+            .respond_with(ResponseTemplate::new(status))
+            .mount(&server)
+            .await;
+        let client = rw_client(&server).await;
+        assert_eq!(
+            client.delete("/devices/1/documents/2", None).await.unwrap(),
+            json!(null),
+            "{status} DELETE"
+        );
+        assert_eq!(
+            client.post("/x", json!({})).await.unwrap(),
+            json!(null),
+            "{status} POST"
+        );
+        assert_eq!(client.get("/x").await.unwrap(), json!(null), "{status} GET");
+    }
+}
+
+#[tokio::test]
+async fn a_non_empty_2xx_body_that_is_not_json_is_still_an_error() {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200).set_body_string("<html>"))
+        .mount(&server)
+        .await;
+    let err = ro_client(&server).await.get("/x").await.unwrap_err();
+    assert!(format!("{err:#}").contains("Failed to parse response JSON"), "{err:#}");
+}
+
+#[tokio::test]
+async fn safebase_empty_200_is_an_envelope_error() {
+    // SafeBase promises `{"ok": true}` on every success but 204: an empty 200
+    // is not a success.
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let err = safebase_client(&server, false).get("/accounts").await.unwrap_err();
+    assert!(err.downcast_ref::<EnvelopeError>().is_some(), "{err:#}");
+}
+
+/// SafeBase shakedown item 4: a non-JSON error page prints its status,
+/// content type and first line, never the whole page.
+#[tokio::test]
+async fn non_json_error_page_prints_one_line() {
+    let server = MockServer::start().await;
+    let page = format!(
+        "<!DOCTYPE html>\n<html><head><script>{}</script></head></html>",
+        "x".repeat(20_000)
+    );
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(404).set_body_raw(page.clone(), "text/html; charset=utf-8"))
+        .mount(&server)
+        .await;
+    let err = safebase_client(&server, false).get("/vendors").await.unwrap_err();
+    let api = err.downcast_ref::<ApiError>().expect("an ApiError");
+    assert_eq!(api.body, page, "the full body stays on the error for callers");
+    let shown = err.to_string();
+    assert!(
+        shown.ends_with("/vendors: non-JSON body (text/html; charset=utf-8): <!DOCTYPE html>"),
+        "{shown}"
+    );
+    assert!(shown.len() < 400, "printed {} bytes", shown.len());
+}
+
+#[test]
+fn require_writes_passes_a_get_and_a_write_enabled_key() {
+    let ro = DrataClient::new(Backend::Drata, "k".to_string(), Some("us"), false).unwrap();
+    assert!(ro.require_writes("GET", "/vendors").is_ok());
+    let err = ro.require_writes("post", "/vendors").unwrap_err();
+    let guard = err.downcast_ref::<WriteGuardError>().expect("WriteGuardError");
+    assert_eq!((guard.method.as_str(), guard.path.as_str()), ("POST", "/vendors"));
+    let rw = DrataClient::new(Backend::Drata, "k".to_string(), Some("us"), true).unwrap();
+    assert!(rw.require_writes("DELETE", "/vendors/1").is_ok());
+}
+
+/// Run the built binary against `base` through the debug-only
+/// `DRATA_TEST_BASE_URL`, a key from the environment and an empty config home.
+async fn run_binary(base: String, argv: &[&str]) -> std::process::Output {
+    let scratch = tempfile::tempdir().expect("tempdir");
+    let argv: Vec<String> = argv.iter().map(|s| s.to_string()).collect();
+    tokio::task::spawn_blocking({
+        let dir = scratch.path().to_path_buf();
+        move || {
+            std::process::Command::new(env!("CARGO_BIN_EXE_drata"))
+                .args(&argv)
+                .env("DRATA_TEST_BASE_URL", base)
+                .env("DRATA_API_KEY", "drata-test-key")
+                .env_remove("DRATA_PROFILE")
+                .env("XDG_CONFIG_HOME", &dir)
+                .env("XDG_DATA_HOME", &dir)
+                .output()
+                .expect("run drata")
+        }
+    })
+    .await
+    .expect("join")
+}
+
+/// Audit round 3, must-fix 1: a 200 whose body is cut short (Content-Length
+/// 500, 8 bytes sent) is a failed read, never `null` and success.
+#[tokio::test(flavor = "multi_thread")]
+async fn truncated_2xx_body_exits_non_zero() {
+    let base = raw::start(std::sync::Arc::new(|_: &str, _: &str| {
+        raw::truncated(500, "{\"id\": 1")
+    }))
+    .await;
+    for argv in [
+        &["raw", "GET", "/company", "--output", "json"][..],
+        &["company", "get", "--output", "json"][..],
+    ] {
+        let out = run_binary(base.clone(), argv).await;
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert_ne!(
+            out.status.code(),
+            Some(0),
+            "{argv:?} stdout: {stdout}\nstderr: {stderr}"
+        );
+        assert!(!stdout.contains("null"), "{argv:?} printed {stdout}");
+        assert!(stderr.contains("Failed to read the response body"), "{argv:?} {stderr}");
+    }
+}
+
+#[tokio::test]
+async fn truncated_2xx_body_is_an_error_in_the_client() {
+    let base = raw::start(std::sync::Arc::new(|_: &str, _: &str| {
+        raw::truncated(500, "{\"id\": 1")
+    }))
+    .await;
+    let client = DrataClient::new(Backend::Drata, "test-key".to_string(), Some("us"), false)
+        .expect("client builds")
+        .with_base_url(base);
+    let err = client
+        .get("/company")
+        .await
+        .expect_err("a cut-short body is not success");
+    assert!(
+        format!("{err:#}").contains("Failed to read the response body"),
+        "{err:#}"
+    );
 }

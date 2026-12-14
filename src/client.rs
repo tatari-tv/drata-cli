@@ -27,12 +27,12 @@
 //!   when it is present (nine ops answer `{"ok": true}` alone).
 
 use crate::backend::Backend;
+use error::format_api_error;
 use eyre::{Context, Result, bail};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
 use reqwest::header::{HeaderName, HeaderValue};
 use reqwest::{Client, Method, StatusCode};
 use serde_json::Value;
-use std::io::Write;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::time::Duration;
@@ -59,6 +59,19 @@ pub struct EnvelopeError {
     pub status: StatusCode,
     pub body: String,
     pub formatted: String,
+}
+
+/// A 2xx whose body was read whole but is not JSON. Typed so a caller can
+/// tell "the server answered, unreadably" from "the server said no": the
+/// SafeBase upload treats it as an open outcome and looks the document up.
+#[derive(Debug, Error)]
+#[error("Failed to parse response JSON from {method} {url} ({status})")]
+pub struct UnparsableBodyError {
+    pub status: StatusCode,
+    pub method: String,
+    pub url: String,
+    #[source]
+    pub source: serde_json::Error,
 }
 
 /// Raised when a non-GET request is attempted on a client whose resolved
@@ -131,6 +144,36 @@ impl Multipart {
         self
     }
 
+    /// Append every key of a merged JSON body as text fields: a string as is,
+    /// a number or boolean as its JSON text, an array as one field per element
+    /// under the same name. A `null` or an object has no multipart form, so it
+    /// is an error naming the key rather than a silently dropped field.
+    pub fn add_body_fields(&mut self, body: &Value) -> Result<&mut Self> {
+        let Some(map) = body.as_object() else {
+            bail!("a multipart body needs a JSON object of fields");
+        };
+        for (key, value) in map {
+            let items: Vec<&Value> = match value {
+                Value::Array(items) => items.iter().collect(),
+                other => vec![other],
+            };
+            for item in items {
+                let text = match item {
+                    Value::String(s) => s.clone(),
+                    Value::Number(_) | Value::Bool(_) => item.to_string(),
+                    Value::Null => {
+                        bail!("`{key}` is null: a multipart upload cannot send null; drop --file to send JSON")
+                    }
+                    Value::Array(_) | Value::Object(_) => {
+                        bail!("`{key}` holds an object: a multipart upload cannot send it; drop --file to send JSON")
+                    }
+                };
+                self.fields.push((key.clone(), text));
+            }
+        }
+        Ok(self)
+    }
+
     /// True when the body carries no files and no fields.
     pub fn is_empty(&self) -> bool {
         self.files.is_empty() && self.fields.is_empty()
@@ -182,10 +225,6 @@ pub fn encode_path_segment(value: &str) -> String {
     utf8_percent_encode(value, PATH_SEGMENT_ENCODE_SET).to_string()
 }
 
-/// Per-page size requested from cursor-paginated list endpoints: the spec's
-/// `size` maximum on every cursor endpoint. The server default of 50 put the
-/// page cap at 500k items, below a real tenant's `/events` count (~945k).
-const PAGINATION_SIZE: u32 = 500;
 const MAX_RETRY_ATTEMPTS: u32 = 3;
 const DEFAULT_RETRY_DELAY_SECS: u64 = 5;
 /// Upper bound on a server-provided `Retry-After`. A hostile or buggy server
@@ -198,7 +237,7 @@ const REQUEST_TIMEOUT_SECS: u64 = 30;
 /// Drata's 500/min per-IP limit with room for other calls.
 const MIN_PAGE_INTERVAL: Duration = Duration::from_millis(150);
 /// Hard cap on pages drained by cursor pagination, so a server that never
-/// returns a null cursor cannot loop forever. At `PAGINATION_SIZE` this is 5M items.
+/// returns a null cursor cannot loop forever. At a 500 page size this is 5M items.
 const MAX_PAGES: u32 = 10_000;
 
 /// Whether `send_inner` retries an HTTP 429.
@@ -240,7 +279,11 @@ impl DrataClient {
     #[instrument(skip(api_key))]
     pub fn new(backend: Backend, api_key: String, region: Option<&str>, allow_writes: bool) -> Result<Self> {
         debug!(%backend, ?region, allow_writes, "building DrataClient");
-        let base_url = backend.base_url(region)?;
+        let base_url = backend.base_url(region)?.to_string();
+        // Debug builds only: lets a test run the built binary against a mock
+        // server. A release binary has no way to redirect the credential.
+        #[cfg(debug_assertions)]
+        let base_url = std::env::var("DRATA_TEST_BASE_URL").unwrap_or(base_url);
         let auth = backend.auth_header(&api_key)?;
         let http = Client::builder()
             .timeout(Duration::from_secs(REQUEST_TIMEOUT_SECS))
@@ -251,7 +294,7 @@ impl DrataClient {
         Ok(Self {
             http,
             backend,
-            base_url: base_url.to_string(),
+            base_url,
             auth,
             allow_writes,
             page_interval: MIN_PAGE_INTERVAL,
@@ -294,22 +337,95 @@ impl DrataClient {
         self.allow_writes
     }
 
+    /// `Err(WriteGuardError)` when `method` mutates (anything but GET) and the
+    /// credential is not write-enabled. Every mutating handler calls this
+    /// before any preamble or confirm prompt, so a read-only key never sees a
+    /// prompt for a write it cannot make. `send_inner` calls it again at send
+    /// time: the backstop for any path that skips the handler check.
+    pub fn require_writes(&self, method: &str, path: &str) -> Result<()> {
+        if method.eq_ignore_ascii_case("GET") {
+            return Ok(());
+        }
+        self.require_writes_always(method, path)
+    }
+
+    /// The write guard with no GET exemption: a multipart body is a write
+    /// whatever its method.
+    fn require_writes_always(&self, method: &str, path: &str) -> Result<()> {
+        if self.allow_writes {
+            return Ok(());
+        }
+        warn!(backend = %self.backend, method, path, "write blocked: credential not write-enabled");
+        Err(WriteGuardError {
+            backend: self.backend,
+            method: method.to_uppercase(),
+            path: path.to_string(),
+        }
+        .into())
+    }
+
+    /// Turn a non-429 response into the call's result. A non-2xx is an
+    /// `ApiError` formatted by `format_api_error` (content type included, so a
+    /// non-JSON page prints one line). A 2xx whose body was read and is empty
+    /// (nothing but whitespace) is `Null`, whatever the status (204, or a 200/201 with
+    /// nothing in it). A 2xx whose body failed to read is an error, never
+    /// `Null`; any other 2xx body must parse as JSON (`UnparsableBodyError`).
+    async fn read_response(&self, method: &Method, url: &str, resp: reqwest::Response) -> Result<Value> {
+        let status = resp.status();
+        let content_type = resp
+            .headers()
+            .get(reqwest::header::CONTENT_TYPE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+        let read = resp.text().await;
+
+        if !status.is_success() {
+            // The status is the answer; a body that fails to read only costs the detail.
+            let body = read.unwrap_or_else(|e| {
+                warn!(%method, %url, %status, error = %e, "error body unreadable");
+                String::new()
+            });
+            debug!(%method, %url, %status, body = %body, "API request failed");
+            return Err(ApiError {
+                status,
+                formatted: format_api_error(method, url, status, content_type.as_deref(), &body),
+                body,
+            }
+            .into());
+        }
+
+        // A 2xx whose body never arrived whole (truncated, timed out) is not
+        // an empty body: the read error is the result.
+        let body =
+            read.with_context(|| format!("Failed to read the response body from {} {} ({})", method, url, status))?;
+
+        if body.trim().is_empty() {
+            debug!(%status, "empty success body");
+            // 204 is the one status that promises no body, envelope or not.
+            if status == StatusCode::NO_CONTENT {
+                return Ok(Value::Null);
+            }
+            return self.check_envelope(method, url, status, Value::Null);
+        }
+
+        let json: Value = serde_json::from_str(&body).map_err(|source| UnparsableBodyError {
+            status,
+            method: method.to_string(),
+            url: url.to_string(),
+            source,
+        })?;
+        debug!(%status, "request succeeded");
+        self.check_envelope(method, url, status, json)
+    }
+
     /// Shared request machinery: builds the request, sends it, retries 429
     /// with `Retry-After` (bounded) unless `retry` is `Retry429::Never`, maps
-    /// 204 to `Value::Null`, and parses error bodies through
+    /// an empty 2xx body to `Value::Null`, and parses error bodies through
     /// `format_api_error`. The write guardrail is enforced here so every
     /// mutating path is covered, including `raw`.
     #[instrument(skip(self, body), fields(%method, %path, ?retry))]
     async fn send_inner(&self, method: Method, path: &str, body: Option<Value>, retry: Retry429) -> Result<Value> {
-        if method != Method::GET && !self.allow_writes {
-            warn!(backend = %self.backend, %method, %path, "write blocked: credential not write-enabled");
-            return Err(WriteGuardError {
-                backend: self.backend,
-                method: method.to_string(),
-                path: path.to_string(),
-            }
-            .into());
-        }
+        self.require_writes(method.as_str(), path)?;
 
         let url = format!("{}{}", self.base_url, path);
         let mut attempts = 0u32;
@@ -342,29 +458,10 @@ impl DrataClient {
                 continue;
             }
 
-            // 204 No Content (e.g. DELETE /vendors/{id}) has an empty body.
-            if status == StatusCode::NO_CONTENT {
-                debug!("204 No Content");
-                return Ok(Value::Null);
-            }
-
-            if !status.is_success() {
-                let error_body = resp.text().await.unwrap_or_default();
-                // debug! (not warn!): this path also fires for the 404s that
-                // `try_get` deliberately swallows as "not found", so warning here
-                // would cry wolf on every expected-miss lookup.
-                debug!(%method, %url, %status, body = %error_body, "API request failed");
-                return Err(ApiError {
-                    status,
-                    formatted: format_api_error(&method, &url, status, &error_body),
-                    body: error_body,
-                }
-                .into());
-            }
-
-            let json: Value = resp.json().await.context("Failed to parse response JSON")?;
-            debug!(%status, "request succeeded");
-            return self.check_envelope(&method, &url, status, json);
+            // debug! (not warn!) on failure: this path also fires for the 404s
+            // that `try_get` deliberately swallows as "not found", so warning
+            // here would cry wolf on every expected-miss lookup.
+            return self.read_response(&method, &url, resp).await;
         }
     }
 
@@ -381,15 +478,8 @@ impl DrataClient {
     pub async fn send_multipart(&self, method: Method, path: &str, form: &Multipart) -> Result<Value> {
         debug!(%method, path, files = form.files.len(), fields = form.fields.len(), "multipart request");
 
-        if !self.allow_writes {
-            warn!(backend = %self.backend, %method, %path, "write blocked: credential not write-enabled");
-            return Err(WriteGuardError {
-                backend: self.backend,
-                method: method.to_string(),
-                path: path.to_string(),
-            }
-            .into());
-        }
+        // Multipart always carries a body: guarded whatever the method.
+        self.require_writes_always(method.as_str(), path)?;
 
         // Read every file part upfront. reqwest consumes the `Form` on send, so
         // the retry loop rebuilds it each attempt from these buffered bytes.
@@ -459,25 +549,7 @@ impl DrataClient {
                 continue;
             }
 
-            if status == StatusCode::NO_CONTENT {
-                debug!("multipart 204 No Content");
-                return Ok(Value::Null);
-            }
-
-            if !status.is_success() {
-                let error_body = resp.text().await.unwrap_or_default();
-                debug!(%method, %url, %status, body = %error_body, "multipart API request failed");
-                return Err(ApiError {
-                    status,
-                    formatted: format_api_error(&method, &url, status, &error_body),
-                    body: error_body,
-                }
-                .into());
-            }
-
-            let json: Value = resp.json().await.context("Failed to parse multipart response JSON")?;
-            debug!(%status, "multipart request succeeded");
-            return self.check_envelope(&method, &url, status, json);
+            return self.read_response(&method, &url, resp).await;
         }
     }
 
@@ -529,6 +601,14 @@ impl DrataClient {
         self.send_inner(Method::POST, path, None, Retry429::Never).await
     }
 
+    /// POST with no request body, for ops whose spec declares none (event
+    /// download-job create). A 429 is retried like any other call: the server
+    /// did not act on it.
+    #[instrument(skip(self))]
+    pub async fn post_empty(&self, path: &str) -> Result<Value> {
+        self.send_inner(Method::POST, path, None, Retry429::Default).await
+    }
+
     #[instrument(skip(self, body))]
     pub async fn put(&self, path: &str, body: Value) -> Result<Value> {
         self.send_inner(Method::PUT, path, Some(body), Retry429::Default).await
@@ -562,146 +642,6 @@ impl DrataClient {
     pub async fn raw(&self, method: &str, path: &str, body: Option<Value>) -> Result<Value> {
         let m = Method::from_str(&method.to_uppercase()).map_err(|_| eyre::eyre!("Invalid HTTP method: {}", method))?;
         self.send_inner(m, path, body, Retry429::Default).await
-    }
-
-    /// Paginate through all results for a Drata v2 cursor-paginated list
-    /// endpoint. `path` may already carry query parameters. Accumulates the
-    /// `data[]` array; stops when `pagination.cursor` is null.
-    #[instrument(skip(self))]
-    pub async fn get_all(&self, path: &str) -> Result<Vec<Value>> {
-        self.get_all_limited(path, None).await
-    }
-
-    /// `get_all`, stopping once `limit` items are collected.
-    #[instrument(skip(self))]
-    pub async fn get_all_limited(&self, path: &str, limit: Option<usize>) -> Result<Vec<Value>> {
-        let mut all = Vec::new();
-        let (items, pages) = self
-            .drain_pages(path, limit, |item| {
-                all.push(item.clone());
-                Ok(())
-            })
-            .await?;
-        debug!(total = items, pages, "cursor pagination complete");
-        Ok(all)
-    }
-
-    /// Stream all results from a cursor-paginated list endpoint as NDJSON.
-    /// Writes one JSON object per line to `writer` instead of buffering an
-    /// unbounded `Vec<Value>`. This is the `--all` path for large tenants.
-    #[instrument(skip(self, writer))]
-    pub async fn stream_all<W: Write>(&self, path: &str, writer: &mut W) -> Result<u64> {
-        self.stream_all_limited(path, None, writer).await
-    }
-
-    /// `stream_all`, stopping once `limit` items are written.
-    #[instrument(skip(self, writer))]
-    pub async fn stream_all_limited<W: Write>(&self, path: &str, limit: Option<usize>, writer: &mut W) -> Result<u64> {
-        let (items, pages) = self
-            .drain_pages(path, limit, |item| {
-                let line = serde_json::to_string(item).context("Failed to serialize item as NDJSON")?;
-                writeln!(writer, "{}", line).context("Failed to write NDJSON line")?;
-                Ok(())
-            })
-            .await?;
-        debug!(total_items = items, pages, "stream_all complete");
-        Ok(items)
-    }
-
-    /// The one cursor loop behind `get_all*` and `stream_all*`. Hands each item
-    /// to `sink`, stops at a null cursor or at `limit` items, and returns
-    /// (items, pages).
-    ///
-    /// Hardened: aborts if the server returns a cursor it already gave us (no
-    /// forward progress), and caps total pages at `MAX_PAGES`.
-    ///
-    /// Paced: page requests are spaced at least `MIN_PAGE_INTERVAL` apart, so a
-    /// large tenant (~495k assets, ~945k events) cannot outrun Drata's 500/min
-    /// limit and trip the edge's multi-minute 429 block (v0.2.0 shakedown).
-    async fn drain_pages<F>(&self, path: &str, limit: Option<usize>, mut sink: F) -> Result<(u64, u32)>
-    where
-        F: FnMut(&Value) -> Result<()>,
-    {
-        let mut cursor: Option<String> = None;
-        let mut seen_cursors: std::collections::HashSet<String> = std::collections::HashSet::new();
-        let sep = if path.contains('?') { '&' } else { '?' };
-        let size = match limit {
-            Some(n) => n.clamp(1, PAGINATION_SIZE as usize) as u32,
-            None => PAGINATION_SIZE,
-        };
-        let mut pages = 0u32;
-        let mut items: u64 = 0;
-        let mut last_page: Option<tokio::time::Instant> = None;
-
-        loop {
-            if limit.is_some_and(|n| items >= n as u64) {
-                break;
-            }
-            pages += 1;
-            if pages > MAX_PAGES {
-                bail!(
-                    "cursor pagination hit the {}-page cap on {} after {} items (size {}) \
-                     without a null cursor; the result set is larger than the cap allows",
-                    MAX_PAGES,
-                    path,
-                    items,
-                    size
-                );
-            }
-
-            if let Some(prev) = last_page {
-                let wait = self.page_interval.saturating_sub(prev.elapsed());
-                if !wait.is_zero() {
-                    trace!(wait_ms = wait.as_millis() as u64, "pacing page request");
-                    sleep(wait).await;
-                }
-            }
-            last_page = Some(tokio::time::Instant::now());
-
-            let paginated = match &cursor {
-                Some(c) => format!("{}{}size={}&cursor={}", path, sep, size, encode_query(c)),
-                None => format!("{}{}size={}", path, sep, size),
-            };
-            let resp = self.get(&paginated).await?;
-
-            if let Some(page) = resp.get("data").and_then(|v| v.as_array()) {
-                trace!(page = pages, items = page.len(), "draining page");
-                for item in page {
-                    if limit.is_some_and(|n| items >= n as u64) {
-                        break;
-                    }
-                    sink(item)?;
-                    items += 1;
-                }
-            }
-
-            let next = resp
-                .get("pagination")
-                .and_then(|p| p.get("cursor"))
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(String::from);
-
-            match next {
-                Some(n) => {
-                    // No-progress guard: a server that echoes the same cursor
-                    // forever would otherwise loop until MAX_PAGES.
-                    if !seen_cursors.insert(n.clone()) {
-                        bail!(
-                            "repeated cursor {:?} detected on path {}; \
-                             server is not making forward progress. Aborting to avoid \
-                             returning silently truncated results.",
-                            n,
-                            path
-                        );
-                    }
-                    cursor = Some(n);
-                }
-                None => break,
-            }
-        }
-
-        Ok((items, pages))
     }
 }
 
@@ -762,92 +702,10 @@ fn announce_retry(delay: u64, attempts: u32) {
     );
 }
 
-/// Format a Drata API error response into a human-readable message. Drata
-/// returns structured JSON errors; this names the failing `METHOD url` and
-/// never collapses to "Unknown error" - the raw body always survives.
-fn format_api_error(method: &Method, url: &str, status: StatusCode, body: &str) -> String {
-    // Always name the request that failed. The key lives in a header, not the
-    // URL, so this leaks nothing - and "which call broke" is the first question.
-    let target = format!("{} {}", method, url);
-
-    if let Ok(parsed) = serde_json::from_str::<Value>(body) {
-        // Drata's envelope: `{ "message": "...", "errors": [...] }`. Also try
-        // a nested `error.message` and a bare-string `error` for robustness.
-        let message: Option<String> = parsed
-            .get("message")
-            .and_then(|m| m.as_str())
-            .map(|s| s.to_string())
-            .or_else(|| {
-                parsed
-                    .get("error")
-                    .and_then(|e| e.get("message"))
-                    .and_then(|m| m.as_str())
-                    .map(|s| s.to_string())
-            })
-            .or_else(|| parsed.get("error").and_then(|e| e.as_str()).map(|s| s.to_string()));
-
-        let details: Vec<String> = parsed
-            .get("errors")
-            .and_then(|e| e.as_array())
-            .map(|arr| {
-                arr.iter()
-                    .map(|v| v.as_str().map(|s| s.to_string()).unwrap_or_else(|| v.to_string()))
-                    .collect()
-            })
-            .unwrap_or_default();
-
-        let msg = match message {
-            Some(m) => {
-                let mut s = format!("API error {} on {}: {}", status, target, m);
-                if !details.is_empty() {
-                    s.push_str(&format!("\nDetails: {}", details.join("; ")));
-                }
-                s.push_str(&agent_guidance(&parsed));
-                s
-            }
-            // No message at the expected path: surface the raw body verbatim so
-            // the real Drata error is never hidden behind "Unknown error".
-            None => format!("API error {} on {}: {}", status, target, body.trim()),
-        };
-
-        return msg;
-    }
-
-    format!("API error {} on {}: {}", status, target, body)
-}
-
-/// The agent review's 422 (`AgentActionNotAvailableResponsePublicV2Dto`)
-/// carries what to do next beside its `message`: one line per blocker
-/// (`reason: message [resolution]`), the actions available now, and the
-/// current step. Empty for any body without those keys.
-fn agent_guidance(parsed: &Value) -> String {
-    let mut out = String::new();
-    if let Some(blockers) = parsed.get("blockers").and_then(|b| b.as_array()) {
-        for b in blockers {
-            let reason = b.get("reason").and_then(|v| v.as_str()).unwrap_or("UNKNOWN");
-            let message = b.get("message").and_then(|v| v.as_str()).unwrap_or("");
-            out.push_str(&format!("\nBlocker {}: {}", reason, message));
-            let resolution = b.get("resolution");
-            let r_type = resolution.and_then(|r| r.get("type")).and_then(|v| v.as_str());
-            let r_action = resolution.and_then(|r| r.get("action")).and_then(|v| v.as_str());
-            match (r_type, r_action) {
-                (Some(t), Some(a)) => out.push_str(&format!(" [{}: {}]", t, a)),
-                (Some(t), None) => out.push_str(&format!(" [{}]", t)),
-                _ => {}
-            }
-        }
-    }
-    if let Some(actions) = parsed.get("availableActions").and_then(|a| a.as_array()) {
-        let names: Vec<&str> = actions.iter().filter_map(|a| a.as_str()).collect();
-        let shown = if names.is_empty() { "none".to_string() } else { names.join(", ") };
-        out.push_str(&format!("\nAvailable actions: {}", shown));
-    }
-    if let Some(step) = parsed.get("currentStep").and_then(|s| s.as_str()) {
-        out.push_str(&format!("\nCurrent step: {}", step));
-    }
-    out
-}
-
+mod cursor;
+pub use cursor::CURSOR_SIZE_MAX;
+mod error;
+mod next;
 pub mod pages;
 pub mod presigned;
 

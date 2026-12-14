@@ -55,7 +55,7 @@ const REVIEW: &str = "/vendors/{vendorId}/security-reviews/{securityReviewId}";
 #[test]
 fn vendor_search_enums_match_the_spec() {
     let p = "/vendors-search";
-    same::<VendorSearchStatus>(p, "status[]");
+    same::<VendorStatus>(p, "status[]");
     same::<VendorCategory>(p, "category[]");
     same::<VendorRisk>(p, "risk");
     same::<ImpactLevel>(p, "impactLevel");
@@ -159,7 +159,7 @@ fn agent_body_enums_match_the_spec() {
         "finalize --decision"
     );
     assert_eq!(
-        flag_values::<SecurityReviewDocumentType>(),
+        flag_values::<VendorDocumentType>(),
         body_values(&format!("{REVIEW}/documents"), "multipart/form-data", "type"),
         "add-documents --type"
     );
@@ -492,7 +492,7 @@ fn evidence_item_enum_flags_take_spec_values_case_insensitively() {
 }
 
 #[test]
-fn evidence_item_artifact_flags_need_filed_at_and_ids_are_numeric() {
+fn evidence_item_artifact_flags_need_filed_at_ids_are_numeric_and_flags_merge_with_data() {
     assert!(!parses(&[
         "evidence-item",
         "create",
@@ -503,15 +503,8 @@ fn evidence_item_artifact_flags_need_filed_at_and_ids_are_numeric() {
         "https://example.com"
     ]));
     assert!(!parses(&["evidence-item", "get", "1", "abc"]));
-    assert!(!parses(&[
-        "evidence-item",
-        "create",
-        "1",
-        "--name",
-        "x",
-        "--data",
-        "{}"
-    ]));
+    // --data is the starting body and --name overwrites its `name`: they parse together.
+    assert!(parses(&["evidence-item", "create", "1", "--name", "x", "--data", "{}"]));
 }
 
 #[test]
@@ -550,33 +543,28 @@ fn access_review_flags_take_spec_values_case_insensitively_and_numeric_ids() {
         "reopen"
     ]));
     assert!(!parses(&["access-review", "app", "get", "abc"]));
-    assert!(!parses(&[
-        "access-review",
-        "app",
-        "users",
-        "set",
-        "1",
-        "--user",
-        "only-an-id"
-    ]));
+    // `--user` takes exactly three argv values, `--role` exactly two.
+    for flags in [
+        &["--user", "only-an-id"][..],
+        &["--user", "a", "b"],
+        &["--user", "a:b:c@d.e"],
+        &["--role", "a", "Admin"],
+        &["--user", "a", "b", "c@d.e", "--role", "a"],
+    ] {
+        let argv = [&["access-review", "app", "users", "set", "1"][..], flags].concat();
+        assert!(!parses(&argv), "{argv:?}");
+    }
     assert!(!parses(&["access-review", "app", "users", "set", "1"]));
-    assert!(!parses(&[
-        "access-review",
-        "app",
-        "users",
-        "set",
-        "1",
-        "--role",
-        "a:Admin"
-    ]));
-    assert!(!parses(&[
+    assert!(parses(&[
         "access-review",
         "app",
         "users",
         "set",
         "1",
         "--user",
-        "a:b:c@d.e:Admin"
+        "arn:aws:iam::1:user/a",
+        "b",
+        "c@d.e"
     ]));
     assert!(!parses(&[
         "access-review",
@@ -606,8 +594,8 @@ fn dcf_suggestion_enums_match_the_spec() {
     let list = "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions";
     same::<DcfSuggestionStatus>(list, "status[]");
     same::<DcfConfidenceLevel>(list, "confidenceLevel[]");
-    same::<DcfSuggestionSort>(list, "sort");
-    same::<DcfSortDirection>(list, "sortDir");
+    same::<SortTypeLimited>(list, "sort");
+    same::<SortDirection>(list, "sortDir");
     assert_eq!(
         flag_values::<DcfSuggestionDecision>(),
         body_values(
@@ -670,7 +658,7 @@ fn dcf_suggestion_flags_take_spec_values_case_insensitively_and_never_split_comm
 
 #[test]
 fn vendor_list_and_control_list_enums_match_the_spec() {
-    same::<VendorStatus>("/vendors", "statuses[]");
+    same::<VendorListStatus>("/vendors", "statuses[]");
     same::<VendorType>("/vendors", "types[]");
     same::<RequiredApprovals>("/workspaces/{workspaceId}/controls", "requiredApprovals");
 }
@@ -679,8 +667,8 @@ fn vendor_list_and_control_list_enums_match_the_spec() {
 fn risk_search_enums_match_the_spec() {
     let all = "/risks-search";
     let scoped = "/risk-registers/{riskRegisterId}/risks-search";
-    same::<RiskSearchExpand>(all, "expand[]");
-    same::<RiskSearchExpand>(scoped, "expand[]");
+    same::<RiskExpand>(all, "expand[]");
+    same::<RiskExpand>(scoped, "expand[]");
     same::<RiskSearchFacet>(all, "facets[]");
     // The one-register search takes every facet but `riskRegisterId`, which
     // `risk search --register-id` refuses before any request.
@@ -723,6 +711,43 @@ fn request_values(method: &str, path: &str, content_type: &str, field: &str) -> 
 }
 
 #[test]
+fn control_monitor_framework_audit_register_and_risk_enums_match_the_spec() {
+    let controls = "/workspaces/{workspaceId}/controls";
+    same::<ControlExpand>(controls, "expand[]");
+    same::<ControlExpand>("/workspaces/{workspaceId}/controls/{controlId}", "expand[]");
+    same::<ControlTicketStatus>(controls, "ticketStatus");
+    same::<FrameworkTag>(
+        "/workspaces/{workspaceId}/controls/{controlId}/requirements",
+        "frameworkTag",
+    );
+    same::<FrameworkTag>("/workspaces/{workspaceId}/framework-requirements", "frameworkTag");
+    same::<FrameworkRequirementsExpand>(
+        "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements",
+        "expand[]",
+    );
+    let tests = "/workspaces/{workspaceId}/monitoring-tests";
+    same::<CheckResultStatus>(tests, "checkResultStatus");
+    same::<CheckStatus>(tests, "checkStatus");
+    same::<CheckType>(tests, "type");
+    same::<TestSource>(tests, "testSource");
+    same::<MonitorExpand>(tests, "expand[]");
+    same::<MonitorExpand>("/workspaces/{workspaceId}/monitoring-tests/{testId}", "expand[]");
+    for results in ["failures", "passes"] {
+        same::<MonitorResultExpand>(&format!("{tests}/{{testId}}/{results}"), "expand[]");
+    }
+    same::<MonitorExclusionExpand>(&format!("{tests}/{{testId}}/exclusions"), "expand[]");
+    same::<AuditListExpand>("/workspaces/{workspaceId}/audits", "expand[]");
+    same::<AuditExpand>("/workspaces/{workspaceId}/audits/{auditId}", "expand[]");
+    same::<RegisterExpand>("/risk-registers", "expand[]");
+    let risks = "/risk-registers/{riskRegisterId}/risks";
+    same::<RiskExpand>(risks, "expand[]");
+    same::<RiskExpand>("/risk-registers/{riskRegisterId}/risks/{riskId}", "expand[]");
+    same::<RiskStatus>(risks, "status");
+    same::<RiskTreatmentPlan>(risks, "treatmentPlan");
+    same::<RiskStatus>("/risk-registers/{riskRegisterId}/insights", "status[]");
+}
+
+#[test]
 fn risk_search_filter_enums_match_the_spec_on_both_ops() {
     for path in ["/risks-search", "/risk-registers/{riskRegisterId}/risks-search"] {
         same::<RiskStatus>(path, "status[]");
@@ -744,8 +769,9 @@ fn ticket_field_types_match_the_spec_on_every_create_op() {
     );
     let spec = spec();
     for path in [
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/action-create",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/action-create",
+        "/workspaces/{workspaceId}/controls/{controlId}/tickets",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets",
+        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets",
     ] {
         let body = resolve(
             &spec,
@@ -761,6 +787,11 @@ fn ticket_field_types_match_the_spec_on_every_create_op() {
             .collect();
         assert_eq!(accepted, want, "POST {path} fields[].type");
     }
+}
+
+#[test]
+fn ticketing_list_directory_type_matches_the_spec() {
+    same::<TicketingListDirectoryType>("/ticketing-connections/{connectionId}/lists", "directoryType");
 }
 
 /// The enum flags v0.1.5 shipped without a spec-parity check. All match the

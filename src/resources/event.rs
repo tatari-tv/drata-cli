@@ -1,24 +1,81 @@
-//! `drata event ...` - events (read-only list/get).
+//! `drata event ...` - events: list, get, and PDF download jobs (`job.rs`).
 //!
-//! Paths: GET /events, GET /events/{eventId}.
+//! Paths: GET /events, GET /events/{eventId}; `download-job` in `job.rs`.
 //! Confirmed camelCase fields from spec: `userId`, `connectionId`,
 //! `requestDescription`, `testName`, `testId`, `createdAt`.
 //!
-//! Download-job creation/status is deferred to `raw` (requires event ID and a
-//! multi-step polling workflow; `raw` is sufficient for occasional use).
+//! `event list` takes every filter the op declares. `--no-connection` and
+//! `--no-user` send `connectionId` / `userId` blank, which the spec reads as
+//! "events with no connection / no user". The date range
+//! (`--created-at-start`, `--created-at-end`) keeps a lookup from paging the
+//! whole tenant.
 
 use crate::cli::EventAction;
 use crate::client::DrataClient;
 use crate::config::Config;
+use crate::confirm::ConfirmFn;
 use crate::output::print_value;
+use crate::path;
+use crate::query::{QueryPath, wire_name};
+use crate::resources::list::{ordered, print_list_limited};
 use eyre::Result;
-use serde_json::json;
 use tracing::{debug, instrument};
 
-pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config) -> Result<()> {
+pub mod job;
+
+/// The `event list` path with every given filter. Pure.
+pub fn list_path(action: &EventAction) -> Option<String> {
+    let EventAction::List {
+        event_type,
+        source,
+        category,
+        connection_id,
+        no_connection,
+        user_id,
+        no_user,
+        workspace_id,
+        created_at_start,
+        created_at_end,
+        expand,
+        ..
+    } = action
+    else {
+        return None;
+    };
+    let mut q = QueryPath::new("/events");
+    q.push_opt("type", event_type.as_deref())
+        .push_opt("source", source.as_ref().map(wire_name))
+        .push_opt("category", category.as_ref().map(wire_name))
+        .push_opt("connectionId", *connection_id)
+        .push_opt("connectionId", no_connection.then_some(""))
+        .push_opt("userId", *user_id)
+        .push_opt("userId", no_user.then_some(""))
+        .push_opt("workspaceId", *workspace_id)
+        .push_opt("createdAtStartDate", created_at_start.as_deref())
+        .push_opt("createdAtEndDate", created_at_end.as_deref())
+        .push_each("expand[]", expand.iter().map(wire_name));
+    Some(q.finish())
+}
+
+pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        EventAction::List { all, limit } => list(client, config, *all, *limit).await,
-        EventAction::Get { event_id } => get(client, config, event_id).await,
+        EventAction::List {
+            limit, list: list_args, ..
+        } => {
+            debug!(all = list_args.all, ?limit, "event list");
+            let path = list_path(action).unwrap_or_else(|| "/events".to_string());
+            print_list_limited(client, config, &path, list_args, limit.map(|n| n as usize)).await
+        }
+        EventAction::Get {
+            event_id,
+            expand,
+            order,
+        } => {
+            let mut q = QueryPath::new(path::build("/events/{eventId}", &[&event_id])?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            get(client, config, &ordered(q.finish(), order)).await
+        }
+        EventAction::DownloadJob { action } => job::handle(action, client, config, confirm).await,
     }
 }
 
@@ -27,24 +84,9 @@ pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config)
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, all: bool, limit: Option<u64>) -> Result<()> {
-    debug!(all, ?limit, "event list");
-    let limit = limit.map(|n| n as usize);
-    if all {
-        let mut stdout = std::io::stdout();
-        client.stream_all_limited("/events", limit, &mut stdout).await?;
-    } else {
-        let items = client.get_all_limited("/events", limit).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, event_id: &str) -> Result<()> {
-    debug!(event_id, "event get");
-    let resp = client.get(&format!("/events/{}", event_id)).await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "event get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }

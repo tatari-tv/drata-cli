@@ -1,0 +1,283 @@
+#!/usr/bin/env python3
+"""Refresh the embedded Drata v2 OpenAPI spec from Drata's live docs site.
+
+The developer portal serves the spec inside a Gatsby page-data blob:
+`result.data.contentItem.data.redocStoreStr` is a JSON string whose
+`definition.data` is the OpenAPI document.
+
+Default: fetch, extract, write `spec/drata-openapi-v2.json` pretty-printed
+with sorted keys. `--check`: fetch and compare against the embedded spec,
+print ops added / removed / changed, exit 1 on any difference; never writes.
+Operations are compared with every `$ref` resolved (params, requestBody,
+responses, transitively, cycles cut), so a change only inside a referenced
+`components` schema is reported against each op that uses it, with what
+changed (params / body / response / status codes / metadata). A changed,
+added or removed component no op references is reported on its own.
+
+Every mode that has the spec also owns `docs/drata/endpoint-index.md`: the
+default writes it right after the spec, generated from the new spec;
+`--check` also exits 1 (naming the file) when the committed index differs
+from what the embedded spec would generate. `--index-only` regenerates the
+index from the embedded spec without touching the network, for offline use
+and for proving the generator is byte-stable.
+
+`--check` and `--index-only` conflict (exit 2). The extracted spec must carry
+`openapi`, `info.version`, `servers[].url` and `paths`; a missing key anywhere
+exits 1 naming it and leaves both the embedded spec and the index untouched.
+Both files are rendered before either is written. Stdlib only, so it runs anywhere python3
+does. Deliberately not part of `otto ci`: CI must not depend on Drata's docs
+site being up.
+"""
+
+import argparse
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+PAGE_DATA_URL = "https://developers.drata.com/page-data/openapi/reference/v2/overview/page-data.json"
+PAGE_DATA_PATH = ("result", "data", "contentItem", "data", "redocStoreStr")
+STORE_PATH = ("definition", "data")
+HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SPEC = REPO_ROOT / "spec" / "drata-openapi-v2.json"
+DEFAULT_INDEX = REPO_ROOT / "docs" / "drata" / "endpoint-index.md"
+USER_AGENT = "drata-cli-refresh-spec"
+TIMEOUT_SECS = 60
+
+
+class ExtractError(Exception):
+    pass
+
+
+def dig(doc, keys, label):
+    node = doc
+    walked = []
+    for key in keys:
+        walked.append(key)
+        if not isinstance(node, dict) or key not in node:
+            raise ExtractError(f"{label}: missing key `{'.'.join(walked)}`")
+        node = node[key]
+    return node
+
+
+def extract_spec(page_data):
+    store_str = dig(page_data, PAGE_DATA_PATH, "page-data")
+    if not isinstance(store_str, str):
+        raise ExtractError(f"page-data: `{'.'.join(PAGE_DATA_PATH)}` is not a JSON string")
+    try:
+        store = json.loads(store_str)
+    except json.JSONDecodeError as err:
+        raise ExtractError(f"page-data: `{'.'.join(PAGE_DATA_PATH)}` is not valid JSON: {err}") from err
+    spec = dig(store, STORE_PATH, "redocStore")
+    validate_spec(spec)
+    return spec
+
+
+def validate_spec(spec):
+    """Every key the spec file and the index need, checked before either is written."""
+    label = "redocStore"
+    prefix = ".".join(STORE_PATH)
+    if not isinstance(spec, dict):
+        raise ExtractError(f"{label}: `{prefix}` is not an object")
+    for key, kind in (("openapi", str), ("info", dict), ("servers", list), ("paths", dict)):
+        if key not in spec:
+            raise ExtractError(f"{label}: missing key `{prefix}.{key}`")
+        if not isinstance(spec[key], kind):
+            raise ExtractError(f"{label}: `{prefix}.{key}` is not a {kind.__name__}")
+    if "version" not in spec["info"]:
+        raise ExtractError(f"{label}: missing key `{prefix}.info.version`")
+    for i, server in enumerate(spec["servers"]):
+        if not isinstance(server, dict) or "url" not in server:
+            raise ExtractError(f"{label}: missing key `{prefix}.servers[{i}].url`")
+
+
+def fetch_page_data(url):
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECS) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def operations(spec):
+    ops = {}
+    for path, item in spec.get("paths", {}).items():
+        for method, op in item.items():
+            if method in HTTP_METHODS:
+                ops[f"{method.upper()} {path}"] = op
+    return ops
+
+
+def render(spec):
+    return json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def render_index(spec):
+    """The endpoint index: one table per tag, paths sorted, methods in HTTP_METHODS order."""
+    by_tag = {}
+    for path in sorted(spec["paths"]):
+        item = spec["paths"][path]
+        for method in HTTP_METHODS:
+            op = item.get(method)
+            if op is None:
+                continue
+            for tag in op.get("tags", []):
+                by_tag.setdefault(tag, []).append((method.upper(), path, op.get("summary", "")))
+    lines = [
+        "# Drata API v2 - Endpoint Index",
+        "",
+        f"Generated from `spec/drata-openapi-v2.json` (OpenAPI {spec['openapi']}, spec version "
+        f"{spec['info']['version']}), one table per operation tag. "
+        "An operation with two tags is listed under both.",
+        "",
+        "Servers:",
+    ]
+    lines += [f"- `{server['url']}`" for server in spec["servers"]]
+    for tag in sorted(by_tag):
+        lines += ["", f"## {tag}", "", "| Method | Path | Summary |", "|---|---|---|"]
+        lines += [f"| `{method}` | `{path}` | {summary} |" for method, path, summary in by_tag[tag]]
+    return "\n".join(lines) + "\n"
+
+
+def resolve(node, components, used, trail=()):
+    """Deep copy of `node` with every local `$ref` replaced by its target.
+
+    A ref already being resolved (a cycle) stays as `{"$ref": ...}`, as does a
+    dangling one. Every ref followed is added to `used`.
+    """
+    if isinstance(node, list):
+        return [resolve(item, components, used, trail) for item in node]
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        if ref in trail:
+            return {"$ref": ref}
+        target = components.get(ref)
+        if target is None:
+            return {"$ref": ref}
+        used.add(ref)
+        return resolve(target, components, used, trail + (ref,))
+    return {key: resolve(value, components, used, trail) for key, value in node.items()}
+
+
+def component_index(spec):
+    """`#/components/<kind>/<name>` -> component, the targets a `$ref` can name."""
+    index = {}
+    for kind, members in (spec.get("components") or {}).items():
+        if isinstance(members, dict):
+            for name, member in members.items():
+                index[f"#/components/{kind}/{name}"] = member
+    return index
+
+
+def resolved_operations(spec):
+    """Operation key -> op with refs resolved; also the set of refs any op reaches."""
+    components, used, ops = component_index(spec), set(), {}
+    for path, item in spec.get("paths", {}).items():
+        shared = item.get("parameters", [])
+        for method, op in item.items():
+            if method in HTTP_METHODS:
+                merged = dict(op)
+                if shared or "parameters" in op:
+                    merged["parameters"] = shared + op.get("parameters", [])
+                ops[f"{method.upper()} {path}"] = resolve(merged, components, used)
+    return ops, used
+
+
+def op_changes(old, new):
+    """What differs between two resolved operations, as labels."""
+    changes = []
+    if old.get("parameters") != new.get("parameters"):
+        changes.append("params")
+    if old.get("requestBody") != new.get("requestBody"):
+        changes.append("body")
+    old_resp, new_resp = old.get("responses") or {}, new.get("responses") or {}
+    if set(old_resp) != set(new_resp):
+        changes.append("status codes")
+    if any(old_resp[code] != new_resp[code] for code in set(old_resp) & set(new_resp)):
+        changes.append("response")
+    skip = ("parameters", "requestBody", "responses")
+    if {k: v for k, v in old.items() if k not in skip} != {k: v for k, v in new.items() if k not in skip}:
+        changes.append("metadata")
+    return changes
+
+
+def diff_report(embedded, live):
+    (old, old_used), (new, new_used) = resolved_operations(embedded), resolved_operations(live)
+    added = sorted(set(new) - set(old))
+    removed = sorted(set(old) - set(new))
+    changed = {k: op_changes(old[k], new[k]) for k in set(old) & set(new) if old[k] != new[k]}
+    old_components, new_components = component_index(embedded), component_index(live)
+    referenced = old_used | new_used
+    orphans = []
+    for ref in sorted(set(old_components) | set(new_components)):
+        if ref in referenced:
+            continue
+        if ref not in old_components:
+            orphans.append(f"added   {ref} (no op references it)")
+        elif ref not in new_components:
+            orphans.append(f"removed {ref} (no op references it)")
+        elif old_components[ref] != new_components[ref]:
+            orphans.append(f"changed {ref} (no op references it)")
+    lines = [f"ops: embedded {len(old)}, live {len(new)}"]
+    lines += [f"added   {op}" for op in added]
+    lines += [f"removed {op}" for op in removed]
+    lines += [f"changed {op}: {', '.join(changed[op])}" for op in sorted(changed)]
+    lines += orphans
+    if not (added or removed or changed or orphans) and embedded != live:
+        lines.append("changed (outside paths and components: tags, info or servers)")
+    return lines
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument("--check", action="store_true", help="compare only; exit 1 when the live spec differs; never writes")
+    mode.add_argument("--index-only", action="store_true", help="offline: regenerate the endpoint index from the embedded spec")
+    parser.add_argument("--index", type=Path, default=DEFAULT_INDEX, help="endpoint index path")
+    parser.add_argument("--url", default=PAGE_DATA_URL, help="page-data URL to fetch")
+    parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC, help="embedded spec path")
+    args = parser.parse_args(argv)
+
+    if args.index_only:
+        embedded = json.loads(args.spec.read_text(encoding="utf-8"))
+        args.index.write_text(render_index(embedded), encoding="utf-8")
+        print(f"refresh-spec: wrote {args.index} from {args.spec}")
+        return 0
+
+    try:
+        live = extract_spec(fetch_page_data(args.url))
+    except ExtractError as err:
+        print(f"refresh-spec: {err}; {args.spec} untouched", file=sys.stderr)
+        return 1
+    except (OSError, json.JSONDecodeError) as err:
+        print(f"refresh-spec: fetching {args.url} failed: {err}; {args.spec} untouched", file=sys.stderr)
+        return 1
+
+    embedded = json.loads(args.spec.read_text(encoding="utf-8"))
+    if args.check:
+        stale_index = not args.index.exists() or args.index.read_text(encoding="utf-8") != render_index(embedded)
+        if stale_index:
+            print(f"index differs: {args.index} does not match what the embedded spec generates")
+        if embedded == live:
+            if not stale_index:
+                print(f"refresh-spec: embedded spec matches live ({len(operations(live))} ops)")
+            return 1 if stale_index else 0
+        for line in diff_report(embedded, live):
+            print(line)
+        return 1
+
+    for line in diff_report(embedded, live):
+        print(line)
+    # Both files are rendered before either is written, so a spec the index
+    # cannot be generated from never replaces the embedded one.
+    spec_text, index_text = render(live), render_index(live)
+    args.spec.write_text(spec_text, encoding="utf-8")
+    print(f"refresh-spec: wrote {args.spec}")
+    args.index.write_text(index_text, encoding="utf-8")
+    print(f"refresh-spec: wrote {args.index}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

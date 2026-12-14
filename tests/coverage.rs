@@ -1,24 +1,23 @@
-//! Coverage test: every spec operation must be reachable.
+//! Coverage test: every spec operation has a curated command.
 //!
-//! Reachability has two sources:
-//! - **curated** typed commands, counted from the command table
-//!   (`tests/commands/table.rs`), and
-//! - the **`raw`** namespace, which reaches ANY method+path pair.
+//! The curated set is counted from the command table
+//! (`tests/commands/table.rs`): one row per operation, each dispatched by
+//! `tests/commands.rs` and observed on the wire. Coverage is equality, not a
+//! floor: `curated_coverage_is_complete` asserts the table reaches exactly
+//! `EXPECTED_OPERATIONS`, and `raw_only_is_empty` fails printing every spec
+//! operation (`METHOD path`) that has no row. There is no exemption list, so a
+//! spec refresh that adds an operation stays red until its command lands.
 //!
-//! Because `raw` routes by method+path, an operation is reachable as long as it
-//! is routable (has a non-empty, upper-cased HTTP method and an absolute path).
-//! This test enumerates all operations from the spec, asserts each is routable
-//! (so the curated/raw split genuinely covers every op), and reports the
-//! curated-coverage percentage. It FAILS if a future op becomes unroutable or if
-//! a curated entry stops matching a real operation - the early-warning the
-//! design doc asks for.
+//! `raw` still reaches any method and path; `every_operation_is_reachable`
+//! keeps checking that each op is routable, and the SafeBase tests below
+//! check the same for `drata safebase raw`.
 
 use drata_cli::backend::Backend;
 use drata_cli::spec::{self, Operation};
 
 /// Operation count of the committed spec: a tripwire that fails on every spec refresh,
 /// so a refresh is a deliberate, reviewed change.
-const EXPECTED_OPERATIONS: usize = 308;
+const EXPECTED_OPERATIONS: usize = 345;
 
 /// Operation count of the committed SafeBase spec (`spec/safebase-openapi-v1.json`).
 const EXPECTED_SAFEBASE_OPERATIONS: usize = 47;
@@ -28,11 +27,6 @@ const EXPECTED_SAFEBASE_OPERATIONS: usize = 47;
 #[allow(dead_code)]
 #[path = "commands/table.rs"]
 mod table;
-
-/// Curated ops floor: the ops the curated commands reach as of the latest
-/// phase of `docs/plan/2026-11-05-drata-v2-endpoint-coverage.md`. A floor, not
-/// an equality: each phase raises it.
-const CURATED_FLOOR: usize = 227;
 
 /// The curated set, derived from the command table: every `(method, path)`
 /// here is reached by a command that `tests/commands.rs` dispatches and
@@ -166,7 +160,7 @@ fn every_curated_entry_matches_a_real_operation() {
 }
 
 #[test]
-fn reports_curated_coverage_percentage() {
+fn curated_coverage_is_complete() {
     let ops = spec::operations(Backend::Drata).expect("spec operations parse");
     let total = ops.len();
     let curated = ops.iter().filter(|op| is_curated(op)).count();
@@ -178,19 +172,41 @@ fn reports_curated_coverage_percentage() {
         curated, total, pct, total
     );
 
-    assert!(
-        curated >= CURATED_FLOOR,
-        "curated coverage dropped below the floor of {} ops (got {})",
-        CURATED_FLOOR,
-        curated
-    );
     assert_eq!(total, EXPECTED_OPERATIONS);
+    assert_eq!(
+        curated, EXPECTED_OPERATIONS,
+        "curated coverage must equal the spec: {curated} of {EXPECTED_OPERATIONS} ops have a command-table row \
+         (`raw_only_is_empty` names the rest)"
+    );
+}
+
+/// Every spec op with no command-table row, as `METHOD path`.
+fn raw_only() -> Vec<String> {
+    let ops = spec::operations(Backend::Drata).expect("spec operations parse");
+    ops.iter()
+        .filter(|op| !is_curated(op))
+        .map(|op| format!("{} {}", op.method, op.path))
+        .collect()
+}
+
+#[test]
+fn raw_only_is_empty() {
+    let missing = raw_only();
+    for op in &missing {
+        println!("raw-only: {op}");
+    }
+    assert!(
+        missing.is_empty(),
+        "{} spec operation(s) have no curated command (add a command and its command-table row):\n{}",
+        missing.len(),
+        missing.join("\n")
+    );
 }
 
 #[test]
 fn operation_level_tags_match_the_committed_spec() {
     let tags = spec::operation_tags(Backend::Drata).expect("operation tags parse");
-    assert_eq!(tags.len(), 51);
+    assert_eq!(tags.len(), 55);
     assert!(tags.contains(&"Audit Requests".to_string()));
     assert!(tags.contains(&"Procurement Connection Mappings".to_string()));
 }

@@ -35,22 +35,27 @@
 //!
 //! The `upload-questionnaire` and `upload-questionnaire-to-review` endpoints are
 //! confirmed `multipart/form-data` with a `files` array (Q1a). `create-with-file`
-//! is sent as multipart with a single `file` part; if the endpoint actually
-//! requires `application/json`, it returns `415` and an actionable error message
-//! points the user at the `raw` JSON fallback (Q1b).
+//! is the spec's self-contradiction: an `application/json` body holding a
+//! `format: binary` `file`. It is sent as multipart (a `file` part plus the
+//! other fields); a `415` means nothing was created, so it is re-sent once as
+//! JSON with `file` base64-encoded. Without `--file`, `--data` carries a
+//! base64 `file` and the body goes as JSON.
 
 use crate::cli::{
-    SecurityReviewAction, SecurityReviewDecision, SecurityReviewDocumentType, SecurityReviewStatus, SecurityReviewType,
-    VendorSecurityReviewAction,
+    ListArgs, SecurityReviewAction, SecurityReviewDecision, SecurityReviewExpand, SecurityReviewStatus,
+    SecurityReviewType, VendorSecurityReviewAction,
 };
-use crate::client::{ApiError, DrataClient, Multipart};
+use crate::client::{ApiError, CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
-use crate::expand::append_expand;
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
+use crate::path;
 use crate::query::{QueryPath, wire_name};
-use eyre::{Result, bail};
+use crate::resources::list::{listed, print_count, print_list};
+use base64::Engine;
+use base64::engine::general_purpose::STANDARD;
+use eyre::{Context, Result, bail};
 use reqwest::StatusCode;
 use serde_json::{Value, json};
 use std::io;
@@ -107,6 +112,8 @@ pub(crate) fn decision_str(d: &SecurityReviewDecision) -> &'static str {
 // ---------------------------------------------------------------------------
 
 /// JSON skeleton printed by `vendor security-review create --example`.
+/// `reviewDeadlineAt` is a date-time; `--review-deadline-at` also takes a
+/// bare `YYYY-MM-DD` and expands it to this midnight-UTC form.
 const SECURITY_REVIEW_CREATE_EXAMPLE: &str = r#"{
   "securityReviewStatus": "NOT_YET_STARTED",
   "securityReviewType": "SECURITY",
@@ -174,7 +181,7 @@ pub async fn handle(
             updated_from,
             updated_to,
             expand,
-            all,
+            list: list_args,
         } => {
             let path = build_list_path(
                 vendor_id,
@@ -186,8 +193,12 @@ pub async fn handle(
                 updated_from.as_deref(),
                 updated_to.as_deref(),
                 expand,
-            );
-            list(client, config, &path, *all).await
+            )?;
+            let path = listed(path, list_args);
+            if list_args.count {
+                return print_count(client, config, &path).await;
+            }
+            list(client, config, &path, list_args.all).await
         }
         VendorSecurityReviewAction::Create {
             vendor_id,
@@ -195,27 +206,33 @@ pub async fn handle(
             status,
             review_type,
             title,
+            clear_title,
             note,
+            clear_note,
             requested_at,
             requester_user_id,
+            clear_requester_user_id,
             data,
             example: _,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                vendor_id,
-                review_deadline_at.as_deref(),
-                status.as_ref(),
-                review_type.as_ref(),
-                title.as_deref(),
-                note.as_deref(),
-                requested_at.as_deref(),
-                *requester_user_id,
-                data.as_deref(),
-            )
-            .await
+            let vendor_id = vendor_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("requires <VENDOR_ID>"))?;
+            // The status and type flags translate to the body keys
+            // `securityReviewStatus` / `securityReviewType`.
+            let mut flags = Flags::new();
+            flags
+                .set_opt("securityReviewStatus", status.as_ref().map(status_str))
+                .set_opt("securityReviewType", review_type.as_ref().map(type_str))
+                .set_opt("reviewDeadlineAt", review_deadline_at.as_deref())
+                .set_opt("title", title.as_deref())
+                .set_if("title", *clear_title, Value::Null)
+                .set_opt("note", note.as_deref())
+                .set_if("note", *clear_note, Value::Null)
+                .set_opt("requestedAt", requested_at.as_deref())
+                .set_opt("requesterUserId", *requester_user_id)
+                .set_if("requesterUserId", *clear_requester_user_id, Value::Null);
+            create(client, config, confirm, vendor_id, flags, data.as_deref()).await
         }
         VendorSecurityReviewAction::Get {
             vendor_id,
@@ -227,19 +244,23 @@ pub async fn handle(
             security_review_id,
             title,
             soc_form,
+            clear_soc_form,
             updated_at,
             data,
             example: _,
         } => {
+            let (Some(vendor_id), Some(security_review_id)) = (vendor_id.as_deref(), *security_review_id) else {
+                bail!("requires <VENDOR_ID> and <SECURITY_REVIEW_ID>");
+            };
+            let mut flags = build_update_flags(title.as_deref(), soc_form.as_deref(), updated_at.as_deref())?;
+            flags.set_if("socForm", *clear_soc_form, Value::Null);
             update(
                 client,
                 config,
                 confirm,
                 vendor_id,
-                *security_review_id,
-                title.as_deref(),
-                soc_form.as_deref(),
-                updated_at.as_deref(),
+                security_review_id,
+                flags,
                 data.as_deref(),
             )
             .await
@@ -255,14 +276,25 @@ pub async fn handle(
             decision,
             note,
             reset_decision,
+            data,
         } => {
-            let body = build_run_action_body(action, decision.as_ref(), note.as_deref(), *reset_decision)?;
+            let flags = match action {
+                Some(action) => build_run_action_body(action, decision.as_ref(), note.as_deref(), *reset_decision)?,
+                None if decision.is_some() || note.is_some() || *reset_decision => {
+                    bail!("--decision, --note and --reset-decision need --action")
+                }
+                None => json!({}),
+            };
+            let flags = Flags::from(flags.as_object().cloned().unwrap_or_default());
+            let body = data::merge(data.as_deref(), DataSource::Any, flags)?;
+            data::require(&body, "action", "--action")?;
             run_action(client, config, confirm, vendor_id, *security_review_id, body).await
         }
         VendorSecurityReviewAction::Questionnaires {
             vendor_id,
             security_review_id,
-        } => questionnaires(client, config, vendor_id, *security_review_id).await,
+            list,
+        } => questionnaires(client, config, vendor_id, *security_review_id, list).await,
         VendorSecurityReviewAction::CreateWithFile {
             vendor_id,
             file,
@@ -274,21 +306,26 @@ pub async fn handle(
             note,
             requested_at,
             requester_user_id,
+            data,
         } => {
+            let mut flags = Flags::new();
+            flags
+                .set_opt("title", title.as_deref())
+                .set_opt("reviewDeadlineAt", review_deadline_at.as_deref())
+                .set_opt("securityReviewStatus", status.as_ref().map(status_str))
+                .set_opt("securityReviewType", review_type.as_ref().map(type_str))
+                .set_opt("documentType", document_type.as_ref().map(wire_name))
+                .set_opt("note", note.as_deref())
+                .set_opt("requestedAt", requested_at.as_deref())
+                .set_opt("requesterUserId", *requester_user_id);
             create_with_file(
                 client,
                 config,
                 confirm,
                 vendor_id,
-                file,
-                title,
-                review_deadline_at,
-                status,
-                review_type,
-                document_type,
-                note.as_deref(),
-                requested_at.as_deref(),
-                *requester_user_id,
+                file.as_deref(),
+                flags,
+                data.as_deref(),
             )
             .await
         }
@@ -320,10 +357,10 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
 
     if all {
         let mut stdout = io::stdout();
-        let total = client.stream_all(path, &mut stdout).await?;
+        let total = client.stream_all(path, CURSOR_SIZE_MAX, &mut stdout).await?;
         debug!(total, "security_review list stream complete");
     } else {
-        let items = client.get_all(path).await?;
+        let items = client.get_all(path, CURSOR_SIZE_MAX).await?;
         let count = items.len();
         let result = json!({ "data": items });
         print_value(&result, &config.output_format);
@@ -332,66 +369,26 @@ async fn list(client: &DrataClient, config: &Config, path: &str, all: bool) -> R
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
 async fn create(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     vendor_id: &str,
-    review_deadline_at: Option<&str>,
-    status: Option<&SecurityReviewStatus>,
-    review_type: Option<&SecurityReviewType>,
-    title: Option<&str>,
-    note: Option<&str>,
-    requested_at: Option<&str>,
-    requester_user_id: Option<u64>,
+    flags: Flags,
     data: Option<&str>,
 ) -> Result<()> {
-    debug!(
-        vendor_id,
-        has_review_deadline_at = review_deadline_at.is_some(),
-        status = status.map(status_str),
-        review_type = review_type.map(type_str),
-        has_title = title.is_some(),
-        has_note = note.is_some(),
-        has_requested_at = requested_at.is_some(),
-        has_requester_user_id = requester_user_id.is_some(),
-        has_data = data.is_some(),
-        "security_review create"
-    );
+    debug!(vendor_id, has_data = data.is_some(), "security_review create");
 
-    let path = format!("/vendors/{}/security-reviews", vendor_id);
+    let path = path::build("/vendors/{vendorId}/security-reviews", &[&vendor_id])?;
 
+    client.require_writes("POST", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "reviewDeadlineAt", "--review-deadline-at")?;
+    data::require(&body, "securityReviewStatus", "--status")?;
+    data::require(&body, "securityReviewType", "--type")?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
-
-    let body: Value = if let Some(raw) = data {
-        read_data(raw, DataSource::Any)?
-    } else {
-        // The trio is required unless --data (or --example) supplies the body.
-        let review_deadline_at = review_deadline_at.ok_or_else(|| {
-            eyre::eyre!("`vendor security-review create` requires --review-deadline-at (or use --data/--example)")
-        })?;
-        let status = status.ok_or_else(|| {
-            eyre::eyre!("`vendor security-review create` requires --status (or use --data/--example)")
-        })?;
-        let review_type = review_type
-            .ok_or_else(|| eyre::eyre!("`vendor security-review create` requires --type (or use --data/--example)"))?;
-        // Required fields with translated body keys (securityReviewStatus / securityReviewType).
-        let mut b = json!({
-            "securityReviewStatus": status_str(status),
-            "securityReviewType": type_str(review_type),
-            "reviewDeadlineAt": review_deadline_at,
-        });
-        set_opt_str(&mut b, "title", title);
-        set_opt_str(&mut b, "note", note);
-        set_opt_str(&mut b, "requestedAt", requested_at);
-        if let Some(id) = requester_user_id {
-            b["requesterUserId"] = json!(id);
-        }
-        b
-    };
 
     let result = client.post(&path, body).await?;
     print_value(&result, &config.output_format);
@@ -404,7 +401,7 @@ async fn get(
     config: &Config,
     vendor_id: &str,
     security_review_id: u64,
-    expand: &[String],
+    expand: &[SecurityReviewExpand],
 ) -> Result<()> {
     debug!(
         vendor_id,
@@ -412,8 +409,12 @@ async fn get(
         expand_len = expand.len(),
         "security_review get"
     );
-    let base = format!("/vendors/{}/security-reviews/{}", vendor_id, security_review_id);
-    let path = append_expand(&base, expand);
+    let mut q = QueryPath::new(path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}",
+        &[&vendor_id, &security_review_id],
+    )?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let path = q.finish();
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     debug!(vendor_id, security_review_id, "security_review get complete");
@@ -426,32 +427,26 @@ async fn update(
     confirm: &ConfirmFn,
     vendor_id: &str,
     security_review_id: u64,
-    title: Option<&str>,
-    soc_form: Option<&str>,
-    updated_at: Option<&str>,
+    flags: Flags,
     data: Option<&str>,
 ) -> Result<()> {
     debug!(
         vendor_id,
         security_review_id,
-        has_title = title.is_some(),
-        has_soc_form = soc_form.is_some(),
-        has_updated_at = updated_at.is_some(),
         has_data = data.is_some(),
         "security_review update"
     );
 
-    let path = format!("/vendors/{}/security-reviews/{}", vendor_id, security_review_id);
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}",
+        &[&vendor_id, &security_review_id],
+    )?;
 
+    client.require_writes("PUT", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
     if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-
-    let body: Value = if let Some(raw) = data {
-        read_data(raw, DataSource::Any)?
-    } else {
-        build_update_body(title, soc_form, updated_at)?
-    };
 
     let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
@@ -461,27 +456,29 @@ async fn update(
 
 async fn actions(client: &DrataClient, config: &Config, vendor_id: &str, security_review_id: u64) -> Result<()> {
     debug!(vendor_id, security_review_id, "security_review actions");
-    let path = format!("/vendors/{}/security-reviews/{}/actions", vendor_id, security_review_id);
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/actions",
+        &[&vendor_id, &security_review_id],
+    )?;
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     debug!(vendor_id, security_review_id, "security_review actions complete");
     Ok(())
 }
 
-/// Build the `UpdateDTO` body: only `title`, `socForm` and `updatedAt`, never
-/// create's fields. `socForm` is a nested object
+/// The update flags as body keys: only `title`, `socForm` and `updatedAt`,
+/// never create's fields. `socForm` is a nested object
 /// (`SocReviewFormSaveRequestPublicV2Dto`), so `--soc-form` is parsed as JSON
 /// rather than sent as a bare string. Pure.
-fn build_update_body(title: Option<&str>, soc_form: Option<&str>, updated_at: Option<&str>) -> Result<Value> {
-    let mut b = json!({});
-    set_opt_str(&mut b, "title", title);
+fn build_update_flags(title: Option<&str>, soc_form: Option<&str>, updated_at: Option<&str>) -> Result<Flags> {
+    let mut flags = Flags::new();
+    flags.set_opt("title", title).set_opt("updatedAt", updated_at);
     if let Some(sf) = soc_form {
         let parsed: Value =
             serde_json::from_str(sf).map_err(|e| eyre::eyre!("--soc-form must be a JSON object: {}", e))?;
-        b["socForm"] = parsed;
+        flags.set("socForm", parsed);
     }
-    set_opt_str(&mut b, "updatedAt", updated_at);
-    Ok(b)
+    Ok(flags)
 }
 
 /// Build the `run-action` body. The spec accepts `decision` and `note` only
@@ -526,8 +523,12 @@ async fn run_action(
 ) -> Result<()> {
     debug!(vendor_id, security_review_id, action = %body["action"], "security_review run-action");
 
-    let path = format!("/vendors/{}/security-reviews/{}/actions", vendor_id, security_review_id);
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/actions",
+        &[&vendor_id, &security_review_id],
+    )?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -538,20 +539,20 @@ async fn run_action(
     Ok(())
 }
 
-async fn questionnaires(client: &DrataClient, config: &Config, vendor_id: &str, security_review_id: u64) -> Result<()> {
+async fn questionnaires(
+    client: &DrataClient,
+    config: &Config,
+    vendor_id: &str,
+    security_review_id: u64,
+    list: &ListArgs,
+) -> Result<()> {
     debug!(vendor_id, security_review_id, "security_review questionnaires");
-    let path = format!(
-        "/vendors/{}/security-reviews/{}/security-questionnaires",
-        vendor_id, security_review_id
-    );
-    let items = client.get_all(&path).await?;
-    let count = items.len();
-    let result = json!({ "data": items });
-    print_value(&result, &config.output_format);
-    debug!(
-        vendor_id,
-        security_review_id, count, "security_review questionnaires complete"
-    );
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires",
+        &[&vendor_id, &security_review_id],
+    )?;
+    print_list(client, config, &path, list).await?;
+    debug!(vendor_id, security_review_id, "security_review questionnaires complete");
     Ok(())
 }
 
@@ -570,49 +571,70 @@ fn build_list_path(
     created_to: Option<&str>,
     updated_from: Option<&str>,
     updated_to: Option<&str>,
-    expand: &[String],
-) -> String {
-    let mut q = QueryPath::new(format!("/vendors/{}/security-reviews", vendor_id));
+    expand: &[SecurityReviewExpand],
+) -> Result<String> {
+    let mut q = QueryPath::new(path::build("/vendors/{vendorId}/security-reviews", &[&vendor_id])?);
     q.push_each("status[]", status.iter().map(status_str))
         .push_each("type[]", review_type.iter().map(type_str))
         .push_each("decision[]", decision.iter().map(decision_str))
         .push_opt("createdAtFrom", created_from)
         .push_opt("createdAtTo", created_to)
         .push_opt("updatedAtFrom", updated_from)
-        .push_opt("updatedAtTo", updated_to);
-    append_expand(&q.finish(), expand)
+        .push_opt("updatedAtTo", updated_to)
+        .push_each("expand[]", expand.iter().map(wire_name));
+    Ok(q.finish())
 }
 
 // ---------------------------------------------------------------------------
 // Multipart handlers (Phase 3)
 // ---------------------------------------------------------------------------
 
-/// Build the multipart body for `create-with-file`: a single `file` part plus
-/// the create scalar fields (translated body keys, sparse optionals). Pure -
-/// no I/O, so the part shape can be unit-tested.
-#[allow(clippy::too_many_arguments)]
-fn build_create_with_file_form(
-    file: &Path,
-    title: &str,
-    review_deadline_at: &str,
-    status: &SecurityReviewStatus,
-    review_type: &SecurityReviewType,
-    document_type: &SecurityReviewDocumentType,
-    note: Option<&str>,
-    requested_at: Option<&str>,
-    requester_user_id: Option<u64>,
-) -> Multipart {
-    // Single `file` part (Q1b: treated as multipart per design; 415 path below).
-    let mut form = Multipart::single("file", file);
-    form.add_field("title", title)
-        .add_field("reviewDeadlineAt", review_deadline_at)
-        .add_field("securityReviewStatus", status_str(status))
-        .add_field("securityReviewType", type_str(review_type))
-        .add_field("documentType", wire_name(document_type))
-        .add_opt_field("note", note)
-        .add_opt_field("requestedAt", requested_at)
-        .add_opt_field("requesterUserId", requester_user_id.map(|id| id.to_string()));
-    form
+/// The keys `create-with-file` requires besides `file`, with the flag each
+/// comes from.
+const WITH_FILE_REQUIRED: [(&str, &str); 5] = [
+    ("title", "--title"),
+    ("reviewDeadlineAt", "--review-deadline-at"),
+    ("securityReviewStatus", "--status"),
+    ("securityReviewType", "--type"),
+    ("documentType", "--document-type"),
+];
+
+/// How `create-with-file` sends its merged body.
+#[derive(Debug)]
+pub(crate) enum WithFile {
+    /// `--file` given: multipart (the file part plus `fields` as text fields),
+    /// and on a 415 the JSON `fallback` (`fields` plus `file` base64-encoded).
+    Upload { form: Multipart, fallback: Value },
+    /// No `--file`: `--data` carries `file` (base64) and the body goes as JSON.
+    Json(Value),
+}
+
+/// Plan the `create-with-file` request from the merged body and the file's
+/// path and bytes: validates the required keys first. A `file` key in the
+/// body yields to `--file`. Pure.
+pub(crate) fn plan_with_file(mut body: Value, file: Option<(&Path, &[u8])>) -> Result<WithFile> {
+    for (key, flag) in WITH_FILE_REQUIRED {
+        data::require(&body, key, flag)?;
+    }
+    let Some((path, bytes)) = file else {
+        data::require(&body, "file", "--file")?;
+        return Ok(WithFile::Json(body));
+    };
+    let Some(fields) = body.as_object_mut() else {
+        bail!("create-with-file needs a JSON object body");
+    };
+    fields.remove("file");
+    let mut form = Multipart::single("file", path);
+    form.add_body_fields(&body)?;
+    let mut fallback = body;
+    fallback["file"] = Value::String(STANDARD.encode(bytes));
+    Ok(WithFile::Upload { form, fallback })
+}
+
+/// True when `err` is the server's `415 Unsupported Media Type`.
+fn is_unsupported_media_type(err: &eyre::Report) -> bool {
+    err.downcast_ref::<ApiError>()
+        .is_some_and(|api| api.status == StatusCode::UNSUPPORTED_MEDIA_TYPE)
 }
 
 /// Build the multipart body for the questionnaire-upload endpoints: a multi-file
@@ -625,80 +647,50 @@ fn build_files_form(files: &[std::path::PathBuf]) -> Multipart {
     form
 }
 
-/// Map a multipart `415 Unsupported Media Type` into an actionable error that
-/// points the user at the JSON `raw` fallback. Q1b: `create-with-file`'s
-/// content-type is the one unverified unknown (read-only key can't probe it);
-/// if the endpoint actually wants JSON, this is how the operator finds out.
-fn map_with_file_415(err: eyre::Report, path: &str) -> eyre::Report {
-    if let Some(api) = err.downcast_ref::<ApiError>()
-        && api.status == StatusCode::UNSUPPORTED_MEDIA_TYPE
-    {
-        return eyre::eyre!(
-            "create-with-file was rejected with 415 Unsupported Media Type.\n\
-             This endpoint was sent as multipart/form-data; it may instead require \
-             application/json with a base64 `file` field.\n\
-             Fall back to the raw passthrough, e.g.:\n  \
-             drata raw POST {} --data '<json body with file field>'\n\
-             Original error: {}",
-            path,
-            api.formatted
-        );
-    }
-    err
-}
-
-#[allow(clippy::too_many_arguments)]
 async fn create_with_file(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
     vendor_id: &str,
-    file: &Path,
-    title: &str,
-    review_deadline_at: &str,
-    status: &SecurityReviewStatus,
-    review_type: &SecurityReviewType,
-    document_type: &SecurityReviewDocumentType,
-    note: Option<&str>,
-    requested_at: Option<&str>,
-    requester_user_id: Option<u64>,
+    file: Option<&Path>,
+    flags: Flags,
+    data: Option<&str>,
 ) -> Result<()> {
     debug!(
         vendor_id,
-        file = %file.display(),
-        title,
-        review_deadline_at,
-        status = status_str(status),
-        review_type = type_str(review_type),
-        document_type = %wire_name(document_type),
-        has_note = note.is_some(),
-        has_requested_at = requested_at.is_some(),
-        has_requester_user_id = requester_user_id.is_some(),
+        file = ?file.map(Path::display),
+        has_data = data.is_some(),
         "security_review create-with-file"
     );
 
-    let path = format!("/vendors/{}/security-reviews/with-file", vendor_id);
+    let path = path::build("/vendors/{vendorId}/security-reviews/with-file", &[&vendor_id])?;
 
+    client.require_writes("POST", &path)?;
+    let body = data::merge(data, DataSource::Any, flags)?;
+    // Read the file before the confirm: an unreadable file fails before any
+    // request, and the bytes are at hand for the JSON fallback.
+    let bytes = file
+        .map(|f| std::fs::read(f).with_context(|| format!("Failed to read upload file `{}`", f.display())))
+        .transpose()?;
+    let plan = plan_with_file(body, file.zip(bytes.as_deref()))?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
 
-    let form = build_create_with_file_form(
-        file,
-        title,
-        review_deadline_at,
-        status,
-        review_type,
-        document_type,
-        note,
-        requested_at,
-        requester_user_id,
-    );
-
-    let result = client
-        .post_multipart(&path, &form)
-        .await
-        .map_err(|e| map_with_file_415(e, &path))?;
+    let result = match plan {
+        WithFile::Json(body) => client.post(&path, body).await?,
+        WithFile::Upload { form, fallback } => match client.post_multipart(&path, &form).await {
+            Err(e) if is_unsupported_media_type(&e) => {
+                // A 415 means the server created nothing, so one resend is safe.
+                debug!(
+                    vendor_id,
+                    "create-with-file: multipart refused with 415, re-sending as JSON"
+                );
+                client.post(&path, fallback).await?
+            }
+            other => other?,
+        },
+    };
     print_value(&result, &config.output_format);
     debug!(vendor_id, "security_review create-with-file complete");
     Ok(())
@@ -717,8 +709,9 @@ async fn upload_questionnaire(
         "security_review upload-questionnaire"
     );
 
-    let path = format!("/vendors/{}/security-questionnaires", vendor_id);
+    let path = path::build("/vendors/{vendorId}/security-questionnaires", &[&vendor_id])?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }
@@ -749,11 +742,12 @@ async fn upload_questionnaire_to_review(
         "security_review upload-questionnaire-to-review"
     );
 
-    let path = format!(
-        "/vendors/{}/security-reviews/{}/security-questionnaires",
-        vendor_id, security_review_id
-    );
+    let path = path::build(
+        "/vendors/{vendorId}/security-reviews/{securityReviewId}/security-questionnaires",
+        &[&vendor_id, &security_review_id],
+    )?;
 
+    client.require_writes("POST", &path)?;
     if !confirm("POST", &path)? {
         bail!("aborted");
     }

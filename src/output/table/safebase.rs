@@ -20,9 +20,24 @@ pub(super) fn render_accounts(rows: &[Value], width: usize) -> String {
     )
 }
 
+/// `GET /accounts/{id}` returns no `numMembers`, `isNdaDone` or `lastSeen`
+/// (only the list does), so the single-account table has no such columns.
+pub(super) fn render_account(rows: &[Value], width: usize) -> String {
+    render_table(
+        &["ID", "NAME", "DOMAINS"],
+        rows,
+        &[
+            |r| scalar_field(r, "id"),
+            |r| str_field(r, "name"),
+            |r| joined_strings(r, "domains"),
+        ],
+        width,
+    )
+}
+
 pub(super) fn render_members(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ACCOUNT", "NAME", "EMAIL", "LAST SEEN"],
+        &["ACCOUNT_ID", "NAME", "EMAIL", "LAST SEEN"],
         rows,
         &[
             |r| scalar_field(r, "accountId"),

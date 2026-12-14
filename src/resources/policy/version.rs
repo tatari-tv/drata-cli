@@ -3,19 +3,20 @@
 //! | Command | Method | Path | Body |
 //! |---------|--------|------|------|
 //! | `create` | POST | `/policies/{policyId}/policy-versions` | multipart (UPLOADED) or JSON (EXTERNAL) |
-//! | `replace-file` | PUT | `/policies/{policyId}/policy-versions/{policyVersionId}/file` | multipart: `file`, optional `language` |
+//! | `replace-file` | PUT | `/policies/{policyId}/policy-versions/{policyVersionId}/file` | multipart: `file`, optional `language`; JSON with `--data` |
 //!
 //! Multipart field names are the spec's property names, verbatim.
 
 use crate::cli::{PolicySourceType, PolicyVersionAction, PolicyVersionCreateArgs};
-use crate::client::{DrataClient, Multipart, encode_path_segment};
+use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
+use crate::path;
 use crate::spec;
 use eyre::{Result, bail, eyre};
-use serde_json::{Map, Value};
+use serde_json::Value;
 use std::path::Path;
 use tracing::{debug, instrument};
 
@@ -27,16 +28,15 @@ pub enum Payload {
 }
 
 /// `POST /policies/{policyId}/policy-versions`. Pure.
-pub fn create_path(policy_id: &str) -> String {
-    format!("/policies/{}/policy-versions", encode_path_segment(policy_id))
+pub fn create_path(policy_id: &str) -> Result<String> {
+    path::build("/policies/{policyId}/policy-versions", &[&policy_id])
 }
 
 /// `PUT /policies/{policyId}/policy-versions/{policyVersionId}/file`. Pure.
-pub fn replace_file_path(policy_id: &str, version_id: &str) -> String {
-    format!(
-        "/policies/{}/policy-versions/{}/file",
-        encode_path_segment(policy_id),
-        encode_path_segment(version_id)
+pub fn replace_file_path(policy_id: &str, version_id: &str) -> Result<String> {
+    path::build(
+        "/policies/{policyId}/policy-versions/{policyVersionId}/file",
+        &[&policy_id, &version_id],
     )
 }
 
@@ -47,81 +47,54 @@ fn source_type_value(source: &PolicySourceType) -> &'static str {
     }
 }
 
-/// The `create` body from flags. An UPLOADED version needs `--file` (multipart);
-/// an EXTERNAL one needs `--external-file-id` and takes no file (JSON). A flag
-/// that belongs to the other source type is rejected before the confirm and the
-/// request. `--data` is the whole body, sent as JSON. Pure up to reading `--data`.
+/// The `create` body: `--data` merged with the given flags. An UPLOADED
+/// version needs `--file` (multipart); an EXTERNAL one needs an external file
+/// id and takes no file (JSON). A flag that belongs to the other source type
+/// is rejected before the confirm and the request. `--file` excludes `--data`
+/// (clap), so a multipart body is the flags alone.
 pub fn build_create(args: &PolicyVersionCreateArgs) -> Result<Payload> {
-    if let Some(raw) = &args.data {
-        return Ok(Payload::Json(read_data(raw, DataSource::Any)?));
+    let mut flags = Flags::new();
+    flags
+        .set_opt("sourceType", args.source_type.as_ref().map(source_type_value))
+        .set_opt("ownerId", args.owner_id)
+        .set_opt("isMaterialChange", args.material_change)
+        .set_opt("renewalDate", args.renewal_date.as_deref())
+        .set_opt("requiresApproval", args.requires_approval)
+        .set_opt("externalFileId", args.external_file_id)
+        .set_opt("fileName", args.file_name.as_deref())
+        .set_opt("description", args.description.as_deref())
+        .set_opt("changeSummary", args.change_summary.as_deref())
+        .set_opt("changesExplanation", args.changes_explanation.as_deref())
+        .set_opt("requiresAcknowledgement", args.requires_acknowledgement);
+    let body = data::merge(args.data.as_deref(), DataSource::Any, flags)?;
+    for (key, flag) in [
+        ("sourceType", "--source-type"),
+        ("ownerId", "--owner-id"),
+        ("isMaterialChange", "--material-change true|false"),
+        ("renewalDate", "--renewal-date"),
+    ] {
+        data::require(&body, key, flag)?;
     }
-    let source = args
-        .source_type
-        .as_ref()
-        .ok_or_else(|| eyre!("`policy version create` requires --source-type (or --data/--example)"))?;
-    let owner_id = args
-        .owner_id
-        .ok_or_else(|| eyre!("`policy version create` requires --owner-id (or --data/--example)"))?;
-    let material = args
-        .material_change
-        .ok_or_else(|| eyre!("`policy version create` requires --material-change true|false (or --data/--example)"))?;
-    let renewal_date = args
-        .renewal_date
-        .as_deref()
-        .ok_or_else(|| eyre!("`policy version create` requires --renewal-date (or --data/--example)"))?;
-    match (source, &args.file, args.external_file_id) {
-        (PolicySourceType::Uploaded, None, _) => bail!("--source-type UPLOADED requires --file"),
-        (PolicySourceType::Uploaded, Some(_), Some(_)) => {
-            bail!("--external-file-id is only valid with --source-type EXTERNAL")
-        }
-        (PolicySourceType::External, Some(_), _) => bail!("--file is only valid with --source-type UPLOADED"),
-        (PolicySourceType::External, None, None) => bail!("--source-type EXTERNAL requires --external-file-id"),
+    let external = body.get("externalFileId").is_some_and(|v| !v.is_null());
+    match (body["sourceType"].as_str(), &args.file, external) {
+        (Some("UPLOADED"), None, _) => bail!("--source-type UPLOADED requires --file"),
+        (Some("UPLOADED"), Some(_), true) => bail!("--external-file-id is only valid with --source-type EXTERNAL"),
+        (Some("EXTERNAL"), Some(_), _) => bail!("--file is only valid with --source-type UPLOADED"),
+        (Some("EXTERNAL"), None, false) => bail!("--source-type EXTERNAL requires --external-file-id"),
         _ => {}
     }
-
-    let mut fields: Vec<(&str, String)> = vec![
-        ("sourceType", source_type_value(source).to_string()),
-        ("ownerId", owner_id.to_string()),
-        ("isMaterialChange", material.to_string()),
-        ("renewalDate", renewal_date.to_string()),
-    ];
-    let optional = [
-        ("requiresApproval", args.requires_approval.map(|b| b.to_string())),
-        ("externalFileId", args.external_file_id.map(|n| n.to_string())),
-        ("fileName", args.file_name.clone()),
-        ("description", args.description.clone()),
-        ("changeSummary", args.change_summary.clone()),
-        ("changesExplanation", args.changes_explanation.clone()),
-        (
-            "requiresAcknowledgement",
-            args.requires_acknowledgement.map(|b| b.to_string()),
-        ),
-    ];
-    fields.extend(optional.into_iter().filter_map(|(k, v)| v.map(|v| (k, v))));
-
-    if let Some(path) = &args.file {
-        let mut form = Multipart::single("file", path);
-        for (name, value) in fields {
-            form.add_field(name, value);
-        }
-        return Ok(Payload::Multipart(form));
+    let Some(path) = &args.file else {
+        return Ok(Payload::Json(body));
+    };
+    let mut form = Multipart::single("file", path);
+    for (name, value) in body.as_object().into_iter().flatten() {
+        let text = match value {
+            Value::String(s) => s.clone(),
+            other => other.to_string(),
+        };
+        form.add_field(name, text);
     }
-    let mut body = Map::new();
-    for (name, value) in fields {
-        body.insert(name.to_string(), typed(name, value));
-    }
-    Ok(Payload::Json(Value::Object(body)))
-}
-
-/// A JSON body keeps numbers and booleans typed; the text form carries them as strings.
-fn typed(name: &str, value: String) -> Value {
-    match name {
-        "ownerId" | "externalFileId" => value.parse::<u64>().map(Value::from).unwrap_or(Value::String(value)),
-        "isMaterialChange" | "requiresApproval" | "requiresAcknowledgement" => {
-            value.parse::<bool>().map(Value::from).unwrap_or(Value::String(value))
-        }
-        _ => Value::String(value),
-    }
+    Ok(Payload::Multipart(form))
 }
 
 /// The `replace-file` multipart body: the spec's `file` part and optional `language`. Pure.
@@ -129,6 +102,16 @@ pub fn build_replace_file(file: &Path, language: Option<&str>) -> Multipart {
     let mut form = Multipart::single("file", file);
     form.add_opt_field("language", language);
     form
+}
+
+/// The `replace-file` JSON body: `--data` merged with `--language`; `file`
+/// is required in the merged body.
+pub fn build_replace_file_json(language: Option<&str>, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("language", language);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "file", "--file")?;
+    Ok(body)
 }
 
 pub fn example_if_requested(action: &PolicyVersionAction) -> Option<Result<String>> {
@@ -158,13 +141,14 @@ pub async fn handle(
                 .policy_id
                 .as_deref()
                 .ok_or_else(|| eyre!("`policy version create` requires <policy_id> (or --example)"))?;
-            let path = create_path(policy_id);
+            let path = create_path(policy_id)?;
             let payload = build_create(args)?;
             debug!(
                 path,
                 multipart = matches!(payload, Payload::Multipart(_)),
                 "policy version create"
             );
+            client.require_writes("POST", &path)?;
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }
@@ -179,14 +163,23 @@ pub async fn handle(
             version_id,
             file,
             language,
+            data,
         } => {
-            let path = replace_file_path(policy_id, version_id);
-            let form = build_replace_file(file, language.as_deref());
+            let path = replace_file_path(policy_id, version_id)?;
             debug!(path, has_language = language.is_some(), "policy version replace-file");
+            client.require_writes("PUT", &path)?;
+            let payload = match file {
+                Some(file) => Payload::Multipart(build_replace_file(file, language.as_deref())),
+                None => Payload::Json(build_replace_file_json(language.as_deref(), data.as_deref())?),
+            };
             if !confirm("PUT", &path)? {
                 bail!("aborted");
             }
-            print_value(&client.put_multipart(&path, &form).await?, &config.output_format);
+            let result = match payload {
+                Payload::Multipart(form) => client.put_multipart(&path, &form).await?,
+                Payload::Json(body) => client.put(&path, body).await?,
+            };
+            print_value(&result, &config.output_format);
         }
     }
     Ok(())

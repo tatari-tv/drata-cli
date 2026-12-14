@@ -72,8 +72,17 @@ pub const FIXTURE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/LICENSE");
 pub const ACCESS_LINK_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/access-link.json");
 
 /// `--data` for the Standard Connections `create` and `update` rows, which take
-/// their body from a file or stdin only. Fake values, never a real credential.
+/// their body from a file or stdin only: one per provider, each holding only
+/// keys of that provider's body schema. Fake values, never a real credential.
+/// `CONNECTION_DATA` is the Azure body.
 pub const CONNECTION_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/connection.json");
+pub const AWS_CONNECTION_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/connection-aws.json");
+pub const GCP_CONNECTION_DATA: &str = concat!("@", env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/connection-gcp.json");
+pub const GITLAB_CONNECTION_DATA: &str = concat!(
+    "@",
+    env!("CARGO_MANIFEST_DIR"),
+    "/tests/fixtures/connection-gitlab.json"
+);
 
 const fn row(method: &'static str, path: &'static str, argv: &'static [&'static str], response: Response) -> Row {
     Row {
@@ -89,14 +98,82 @@ use Response::{Accepted, Empty, Json, Object, Page};
 #[path = "vendor.rs"]
 mod vendor;
 
-/// Every row: the vendor rows (`tests/commands/vendor.rs`) and the rest. Split
-/// across two files only to stay under the 1500-line limit.
+#[path = "task.rs"]
+mod task;
+
+#[path = "ticket.rs"]
+mod ticket;
+
+#[path = "user.rs"]
+mod user;
+
+#[path = "audit.rs"]
+mod audit;
+
+#[path = "risk.rs"]
+mod risk;
+
+#[path = "custom.rs"]
+mod custom;
+
+/// Every row: the vendor rows (`tests/commands/vendor.rs`), the task and
+/// framework-requirement rows (`tests/commands/task.rs`), the ticket rows
+/// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`), the
+/// audit rows (`tests/commands/audit.rs`), the Phase 14 risk rows (`tests/commands/risk.rs`), the Phase 16 custom-connection and vendor-mapping rows (`tests/commands/custom.rs`) and the rest. Split across files only to stay under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
-    vendor::VENDOR_ROWS.iter().chain(NON_VENDOR_ROWS)
+    vendor::VENDOR_ROWS
+        .iter()
+        .chain(task::TASK_ROWS)
+        .chain(ticket::TICKET_ROWS)
+        .chain(user::USER_ROWS)
+        .chain(audit::AUDIT_ROWS)
+        .chain(risk::RISK_ROWS)
+        .chain(custom::CUSTOM_ROWS)
+        .chain(NON_VENDOR_ROWS)
 }
 
-/// Every row whose command is not under `vendor`, `vendor-*` or `vendor security-review`.
+/// Every row not under `vendor`, `vendor-*`, `vendor security-review`, `task`,
+/// `framework requirement`, `ticketing-connection`, `user`, `audit`, the
+/// Phase 14 risk ops or the Phase 16 custom-connection and vendor-mapping ops.
 const NON_VENDOR_ROWS: &[Row] = &[
+    // device documents
+    row(
+        "GET",
+        "/devices/{deviceId}/documents",
+        &["device", "document", "list", "1"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/devices/{deviceId}/documents/{documentId}",
+        &["device", "document", "get", "1", "2"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/devices/{deviceId}/documents/{documentId}",
+        &["device", "document", "remove", "1", "2"],
+        Empty,
+    ),
+    // risk documents
+    row(
+        "GET",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/documents",
+        &["risk", "document", "list", "1", "2"],
+        Page,
+    ),
+    row(
+        "GET",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/documents/{documentId}",
+        &["risk", "document", "get", "1", "2", "3"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/documents/{documentId}",
+        &["risk", "document", "remove", "1", "2", "3"],
+        Empty,
+    ),
     // risks
     row(
         "GET",
@@ -181,6 +258,82 @@ const NON_VENDOR_ROWS: &[Row] = &[
         &["control", "compare", "1", "--control-ids", "2", "3"],
         Object,
     ),
+    // control notes, owners, actions
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes",
+        &["control", "note", "list", "1", "2"],
+        Page,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes",
+        &["control", "note", "create", "1", "2", "--comment", "c"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}",
+        &["control", "note", "get", "1", "2", "n"],
+        Object,
+    ),
+    row(
+        "PUT",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}",
+        &["control", "note", "update", "1", "2", "n", "--comment", "c"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}",
+        &["control", "note", "remove", "1", "2", "n"],
+        Empty,
+    ),
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners",
+        &["control", "owner", "list", "1", "2"],
+        Page,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners",
+        &["control", "owner", "add", "1", "2", "3"],
+        Object,
+    ),
+    row(
+        "PUT",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners",
+        &["control", "owner", "set", "1", "2", "--owner-user-id", "3", "4"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners/{ownerId}",
+        &["control", "owner", "remove", "1", "2", "3"],
+        Object,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/{controlId}/actions",
+        &["control", "run-action", "1", "2", "--action", "markInScope"],
+        Empty,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/action-reset-mappings",
+        &["control", "reset-mappings", "1", "--control-id", "2", "3"],
+        Json(
+            200,
+            r#"{"results":[{"controlId":2,"success":true},{"controlId":3,"success":true}]}"#,
+        ),
+    ),
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/workspace-group",
+        &["control", "workspace-group", "1", "2"],
+        Object,
+    ),
     // devices
     row("GET", "/devices", &["device", "list"], Page),
     row("GET", "/devices/{deviceId}", &["device", "get", "1"], Object),
@@ -207,6 +360,20 @@ const NON_VENDOR_ROWS: &[Row] = &[
     ),
     // personnel
     row("GET", "/personnel", &["personnel", "list"], Page),
+    row(
+        "POST",
+        "/personnel/actions",
+        &[
+            "personnel",
+            "run-action",
+            "--action",
+            "reset-sync",
+            "--personnel-id",
+            "1",
+            "2",
+        ],
+        Object,
+    ),
     row("GET", "/personnel/{personnelId}", &["personnel", "get", "1"], Object),
     row(
         "PUT",
@@ -242,7 +409,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/workspaces/{workspaceId}/scoped-personnel-groups",
-        &["personnel", "group", "replace", "1", "--group-id", "1", "2"],
+        &["personnel", "group", "replace", "1", "--group-id", "3", "4"],
         Empty,
     ),
     row(
@@ -268,7 +435,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "create",
             "1",
             "--target-id",
-            "1",
+            "5",
             "--compliance-check",
             "offboarding",
             "--reason",
@@ -286,7 +453,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "remove",
             "1",
             "--target-id",
-            "1",
+            "5",
             "--compliance-check",
             "offboarding",
         ],
@@ -327,6 +494,8 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "1",
             "--source-type",
             "EXTERNAL",
+            "--external-file-id",
+            "5",
             "--description",
             "d",
             "--renewal-date",
@@ -342,6 +511,69 @@ const NON_VENDOR_ROWS: &[Row] = &[
         Object,
     ),
     row("GET", "/policies/{policyId}/actions", &["policy", "actions", "1"], Page),
+    row(
+        "POST",
+        "/policies/{policyId}/actions",
+        &["policy", "run-action", "1", "--action", "Publish"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/policies/{policyId}/approval-configuration",
+        &["policy", "approval-configuration", "get", "1"],
+        Object,
+    ),
+    row(
+        "POST",
+        "/policies/{policyId}/approval-configuration",
+        &[
+            "policy",
+            "approval-configuration",
+            "add",
+            "1",
+            "--name",
+            "Legal",
+            "--user-id",
+            "12",
+            "--consensus-rule",
+            "ALL",
+            "--timeline",
+            "7",
+        ],
+        Object,
+    ),
+    row(
+        "PUT",
+        "/policies/{policyId}/approval-configuration/{approvalConfigurationTier}",
+        &[
+            "policy",
+            "approval-configuration",
+            "update",
+            "1",
+            "2",
+            "--name",
+            "Legal",
+            "--user-id",
+            "12",
+            "--consensus-rule",
+            "ONE_OF",
+            "--timeline",
+            "7",
+        ],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/policies/{policyId}/approval-configuration/{approvalConfigurationTier}",
+        &["policy", "approval-configuration", "remove", "1", "2"],
+        Empty,
+    ),
+    row(
+        "PUT",
+        "/policies/{policyId}/owner",
+        &["policy", "owner", "set", "1", "5"],
+        Empty,
+    ),
     row(
         "GET",
         "/policies/{policyId}/policy-versions",
@@ -367,7 +599,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "--external-file-id",
             "5",
             "--owner-id",
-            "1",
+            "9",
             "--material-change",
             "false",
             "--renewal-date",
@@ -535,12 +767,6 @@ const NON_VENDOR_ROWS: &[Row] = &[
         &["register", "remove", "1"],
         Empty,
     ),
-    // users and roles
-    row("GET", "/users", &["user", "list"], Page),
-    row("GET", "/users/{userId}", &["user", "get", "1"], Object),
-    row("GET", "/roles", &["user", "roles"], Page),
-    row("GET", "/roles/{roleId}", &["user", "role", "1"], Object),
-    row("GET", "/roles/{roleId}/users", &["user", "role-users", "1"], Page),
     // monitoring tests
     row(
         "GET",
@@ -615,7 +841,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "r",
             "--failure",
             "sg-1",
-            "1",
+            "7",
         ],
         Json(201, ITEM_RESULTS),
     ),
@@ -661,75 +887,37 @@ const NON_VENDOR_ROWS: &[Row] = &[
         ],
         Json(200, ITEM_RESULTS),
     ),
-    // audits
-    row("GET", "/workspaces/{workspaceId}/audits", &["audit", "list", "1"], Page),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/audits/{auditId}",
-        &["audit", "get", "1", "2"],
-        Object,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-generate-dcf-suggestions",
-        &[
-            "audit",
-            "request",
-            "dcf-suggestion",
-            "generate",
-            "1",
-            "2",
-            "--request-id",
-            "1",
-        ],
-        Json(202, DCF_GENERATE_RESULTS),
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-accept-dcf-suggestions",
-        &[
-            "audit",
-            "request",
-            "dcf-suggestion",
-            "accept",
-            "1",
-            "2",
-            "--all-requests",
-        ],
-        Json(200, DCF_ACCEPT_RESULTS),
-    ),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions",
-        &["audit", "request", "dcf-suggestion", "list", "1", "2", "3"],
-        Page,
-    ),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}",
-        &["audit", "request", "dcf-suggestion", "get", "1", "2", "3", "4"],
-        Object,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}/actions",
-        &[
-            "audit",
-            "request",
-            "dcf-suggestion",
-            "run-action",
-            "1",
-            "2",
-            "3",
-            "4",
-            "--action",
-            "accept",
-        ],
-        Object,
-    ),
     // events
     row("GET", "/events", &["event", "list"], Page),
     row("GET", "/events/{eventId}", &["event", "get", "1"], Object),
+    row(
+        "POST",
+        "/events/{eventId}/download-jobs",
+        &["event", "download-job", "create", "1"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/events/{eventId}/download-jobs/{jobId}",
+        &["event", "download-job", "get", "1", "j1"],
+        Object,
+    ),
+    // background checks
+    row(
+        "POST",
+        "/background-checks",
+        &[
+            "background-check",
+            "create",
+            "--user-id",
+            "1",
+            "--url",
+            "https://bg.example/1",
+            "--filed-at",
+            "2026-12-01",
+        ],
+        Object,
+    ),
     // uploads
     row(
         "POST",
@@ -737,113 +925,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
         &["upload-url", "create", "--purpose", "evidence", "--workspace", "1"],
         Object,
     ),
-    // tickets, risk remove and search, framework requirement controls
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/controls/{controlId}/tickets",
-        &["control", "ticket", "list", "1", "2"],
-        Page,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/controls/{controlId}/tickets",
-        &[
-            "control",
-            "ticket",
-            "link",
-            "1",
-            "2",
-            "--ticket-url",
-            "https://x.test/T-1",
-        ],
-        Object,
-    ),
-    row(
-        "DELETE",
-        "/workspaces/{workspaceId}/controls/{controlId}/tickets/{ticketId}",
-        &["control", "ticket", "unlink", "1", "2", "3"],
-        Empty,
-    ),
-    row(
-        "GET",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets",
-        &["risk", "ticket", "list", "1", "2"],
-        Page,
-    ),
-    row(
-        "POST",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets",
-        &["risk", "ticket", "link", "1", "2", "--ticket-url", "https://x.test/T-1"],
-        Object,
-    ),
-    row(
-        "POST",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/action-create",
-        &[
-            "risk",
-            "ticket",
-            "create",
-            "1",
-            "2",
-            "--connection-id",
-            "3",
-            "--field",
-            "summary",
-            "string",
-            "s",
-        ],
-        Object,
-    ),
-    row(
-        "DELETE",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/{ticketId}",
-        &["risk", "ticket", "unlink", "1", "2", "3"],
-        Empty,
-    ),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets",
-        &["monitor", "ticket", "list", "1", "2"],
-        Page,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets",
-        &[
-            "monitor",
-            "ticket",
-            "link",
-            "1",
-            "2",
-            "--ticket-url",
-            "https://x.test/T-1",
-        ],
-        Object,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/action-create",
-        &[
-            "monitor",
-            "ticket",
-            "create",
-            "1",
-            "2",
-            "--connection-id",
-            "3",
-            "--field",
-            "summary",
-            "string",
-            "s",
-        ],
-        Object,
-    ),
-    row(
-        "DELETE",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/{ticketId}",
-        &["monitor", "ticket", "unlink", "1", "2", "3"],
-        Empty,
-    ),
+    // risk remove and search, framework requirement controls
     row(
         "DELETE",
         "/risk-registers/{riskRegisterId}/risks/{riskId}",
@@ -1055,7 +1137,9 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "set",
             "1",
             "--user",
-            "a:jane:jane@acme.com",
+            "a",
+            "jane",
+            "jane@acme.com",
         ],
         Object,
     ),
@@ -1146,7 +1230,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "POST",
         "/aws-connections",
-        &["connection", "aws", "create", "--data", CONNECTION_DATA],
+        &["connection", "aws", "create", "--data", AWS_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1158,7 +1242,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/aws-connections/{connectionId}",
-        &["connection", "aws", "update", "1", "--data", CONNECTION_DATA],
+        &["connection", "aws", "update", "1", "--data", AWS_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1196,7 +1280,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "POST",
         "/gcp-connections",
-        &["connection", "gcp", "create", "--data", CONNECTION_DATA],
+        &["connection", "gcp", "create", "--data", GCP_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1208,7 +1292,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/gcp-connections/{connectionId}",
-        &["connection", "gcp", "update", "1", "--data", CONNECTION_DATA],
+        &["connection", "gcp", "update", "1", "--data", GCP_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1221,7 +1305,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "POST",
         "/gitlab-connections",
-        &["connection", "gitlab", "create", "--data", CONNECTION_DATA],
+        &["connection", "gitlab", "create", "--data", GITLAB_CONNECTION_DATA],
         Object,
     ),
     row(
@@ -1233,7 +1317,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
     row(
         "PUT",
         "/gitlab-connections/{connectionId}",
-        &["connection", "gitlab", "update", "1", "--data", CONNECTION_DATA],
+        &["connection", "gitlab", "update", "1", "--data", GITLAB_CONNECTION_DATA],
         Object,
     ),
     row(

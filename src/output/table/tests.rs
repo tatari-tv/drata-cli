@@ -339,6 +339,44 @@ fn agent_workflow_responses_print_whole_as_json() {
     }
 }
 
+#[test]
+fn grown_workflow_response_prints_whole() {
+    // The live spec grew `GET .../workflow` (Appendix C, Phase 5): beside
+    // `workflow` it now answers `currentStep` and `availableActions`. Fed the
+    // spec's own example, no sniff claims it, so it prints whole as JSON.
+    let body = spec_response_object("get", &format!("{REVIEW}/workflow"), "200", true);
+    for key in ["workflow", "currentStep", "availableActions"] {
+        assert!(body.get(key).is_some(), "`{key}` missing from {body}");
+    }
+    assert_eq!(body["currentStep"], json!("REVIEW_AND_CONFIRM_CRITERIA"));
+    assert!(pick_renderer(&body).is_none(), "a renderer claimed {body}");
+    assert!(render(&body, DEFAULT_WIDTH).is_none());
+}
+
+#[test]
+fn grown_vendor_mapping_responses_print_whole() {
+    // The live spec grew both vendor-mapping responses (Appendix C, Phase
+    // 16). Fed every key of the spec's response, no sniff claims either, so
+    // `connection vendor-mapping get | set` print it whole as JSON.
+    let path = "/connections/{connectionId}/vendor-mapping";
+    for method in ["get", "put"] {
+        let body = spec_response_object(method, path, "200", true);
+        for key in [
+            "aiMappingSuggested",
+            "clientType",
+            "connectionId",
+            "credentialType",
+            "dryRun",
+            "vendorMapping",
+            "vendorTypes",
+        ] {
+            assert!(body.get(key).is_some(), "{method}: `{key}` missing from {body}");
+        }
+        assert!(pick_renderer(&body).is_none(), "{method}: a renderer claimed {body}");
+        assert!(render(&body, DEFAULT_WIDTH).is_none());
+    }
+}
+
 const MONITOR: &str = "/workspaces/{workspaceId}/monitoring-tests/{testId}";
 
 #[test]
@@ -724,4 +762,215 @@ fn monitor_rows_show_the_test_id_the_verbs_take() {
     assert!(out.contains("TEST_ID"), "header missing from\n{out}");
     assert!(out.contains("90000"), "testId missing from\n{out}");
     assert!(!out.contains("264"), "row id leaked into the table\n{out}");
+}
+
+/// Appendix C (Phase 3): the asset create/get/update and user get responses
+/// grew in the live spec. Each, built from the spec's own property examples
+/// (`null` where there is none), still picks its table and shows its name.
+#[test]
+fn grown_asset_and_user_responses_keep_their_tables() {
+    let cases: [(Value, RowRenderer, &str); 4] = [
+        (
+            spec_response_object("post", "/assets", "201", true),
+            render_assets,
+            "MacBook Pro 16-inch",
+        ),
+        (
+            spec_response_object("get", "/assets/{assetId}", "200", true),
+            render_assets,
+            "MacBook Pro 16-inch",
+        ),
+        (
+            spec_response_object("put", "/assets/{assetId}", "200", true),
+            render_assets,
+            "MacBook Pro 16-inch",
+        ),
+        (
+            spec_response_object("get", "/users/{userId}", "200", true),
+            render_users,
+            "@",
+        ),
+    ];
+    for (row, want, cell) in cases {
+        let got = pick_renderer(&row).unwrap_or_else(|| panic!("no renderer for {row}"));
+        assert!(std::ptr::fn_addr_eq(got, want), "wrong renderer for {row}");
+        let out = render(&row, DEFAULT_WIDTH).unwrap();
+        assert!(out.contains(cell), "`{cell}` missing from\n{out}");
+    }
+}
+
+#[test]
+fn a_73_char_kb_id_at_width_80_prints_in_full() {
+    let id = format!("dccaf15d-095a-46b1-bd53-dd5411a7870a~{}", "e".repeat(36));
+    assert_eq!(id.chars().count(), 73);
+    let rows = json!({"data": [{"id": id, "source": "manual", "accessLevel": "public",
+                                "content": "some long answer text", "modifiedAt": "2026-11-06T00:00:00Z"}]});
+    let out = render_as(&rows, 80, Table::SafebaseKbEntries).unwrap();
+    assert!(out.lines().nth(1).unwrap().starts_with(&id), "{out}");
+}
+
+#[test]
+fn id_columns_never_shrink_and_other_columns_shrink_first() {
+    let id = "x".repeat(30);
+    let rows = json!({"data": [{"id": id, "name": "n".repeat(60), "category": "c", "risk": "r",
+                                "status": "s", "renewalDate": "d"}]});
+    let out = render(&rows, 60).unwrap();
+    let row = out.lines().nth(1).unwrap();
+    assert!(row.starts_with(&id), "{out}");
+    assert!(row.contains('…'), "the name shrank: {out}");
+    assert!(row.chars().count() <= 60, "{out}");
+}
+
+#[test]
+fn account_get_table_has_only_the_fields_the_endpoint_returns() {
+    let one = json!({"id": "a-1", "name": "Acme", "domains": ["acme.com"]});
+    let out = render_as(&one, 120, Table::SafebaseAccount).unwrap();
+    assert_eq!(
+        out.lines().next().unwrap().split_whitespace().collect::<Vec<_>>(),
+        ["ID", "NAME", "DOMAINS"]
+    );
+    assert!(out.contains("acme.com"), "{out}");
+}
+
+#[test]
+fn the_member_account_id_column_is_never_truncated() {
+    let account = "a".repeat(40);
+    let rows = json!({"data": [{"accountId": account, "firstName": "Ada", "lastName": "Lovelace",
+                                "email": "ada@example.com", "lastSeen": "2026-11-06T00:00:00Z"}]});
+    let out = render_as(&rows, 60, Table::SafebaseMembers).unwrap();
+    assert!(out.lines().nth(1).unwrap().starts_with(&account), "{out}");
+}
+
+/// Audit round 3, fold 10(a): B3-06's `lastCheck` survives table mode, above
+/// the rows or above `(no results)`.
+#[test]
+fn list_envelope_scalars_print_above_the_rows() {
+    let empty = json!({"data": [], "lastCheck": "2026-12-01T00:00:00.000Z"});
+    let out = render(&empty, 120).unwrap();
+    assert_eq!(out, "lastCheck: 2026-12-01T00:00:00.000Z\n(no results)");
+
+    let rows = json!({"data": [{"id": 1, "name": "Acme", "category": "c", "risk": "r", "status": "s",
+                                "renewalDate": "d"}], "lastCheck": null, "pagination": {"cursor": null}});
+    let out = render(&rows, 120).unwrap();
+    assert!(out.starts_with("lastCheck: null\n"), "{out}");
+    assert!(out.contains("Acme"), "{out}");
+    assert!(!out.contains("cursor"), "pagination is not an envelope line: {out}");
+
+    assert_eq!(render(&json!({"data": []}), 120).unwrap(), "(no results)");
+}
+
+#[test]
+fn id_headers_cover_every_column_that_holds_an_id() {
+    for header in [
+        "ID",
+        "ITEM_ID",
+        "TARGET_ID",
+        "EXCLUSION_IDS",
+        "DCF_CODE",
+        "TEMPLATE_CODE",
+        "CODE",
+        "SERIAL",
+        "ACCOUNT_ID",
+    ] {
+        assert!(is_id_header(header), "{header}");
+    }
+    for header in ["NAME", "TITLE", "REASON", "STATUS", "CONTROL"] {
+        assert!(!is_id_header(header), "{header}");
+    }
+}
+
+/// Audit round 3, fold 10(b): the bulk-result `ITEM_ID` and `EXCLUSION_IDS`,
+/// and the connection `TARGET_ID`, stay whole at a narrow width.
+#[test]
+fn item_target_and_exclusion_id_columns_are_never_truncated() {
+    let item = "sg-".to_string() + &"9".repeat(40);
+    let results = json!({"data": [{"statusCode": 201, "outcome": "EXCLUDED",
+        "data": {"id": item, "exclusionIds": [1234567890, 1234567891, 1234567892]}, "error": null}]});
+    let out = render(&results, 40).unwrap();
+    assert!(out.lines().next().unwrap().contains("ITEM_ID"), "{out}");
+    assert!(out.contains(&item), "ITEM_ID cut: {out}");
+    assert!(
+        out.contains("1234567890,1234567891,1234567892"),
+        "EXCLUSION_IDS cut: {out}"
+    );
+
+    let arn = "arn:aws:iam::123456789012:role/".to_string() + &"r".repeat(40);
+    let connection = json!({"data": [{"id": 1, "clientAlias": "prod", "state": "ACTIVE", "roleArn": arn,
+        "tokenExpiresAt": null, "updatedAt": "2026-12-01"}]});
+    let out = render(&connection, 40).unwrap();
+    assert!(out.lines().next().unwrap().contains("TARGET_ID"), "{out}");
+    assert!(out.contains(&arn), "TARGET_ID cut: {out}");
+}
+
+/// Audit round 3, fold 10(d): the 24 ops whose success response changed only
+/// inside a referenced (nested) schema, which Appendix C's first pass missed.
+/// Each is fed its live-spec example (every property, `null` where the spec
+/// has none): a renderer that claims it prints a header and the row with its
+/// `id`; one that claims nothing leaves it to print whole as JSON.
+#[test]
+fn nested_schema_changes_still_render_their_live_examples() {
+    const OPS: [(&str, &str); 24] = [
+        ("get", "/assets"),
+        ("get", "/company"),
+        ("get", "/custom-field-definitions"),
+        ("post", "/custom-field-definitions"),
+        ("get", "/custom-field-definitions/{customFieldId}"),
+        ("get", "/events/{eventId}"),
+        ("get", "/personnel-search"),
+        ("get", "/roles"),
+        ("get", "/roles/{roleId}"),
+        ("get", "/roles/{roleId}/users"),
+        ("get", "/users"),
+        ("get", "/workspaces/{workspaceId}/audits"),
+        ("get", "/workspaces/{workspaceId}/audits/{auditId}"),
+        ("get", "/workspaces/{workspaceId}/controls"),
+        ("post", "/workspaces/{workspaceId}/controls"),
+        ("get", "/workspaces/{workspaceId}/controls/{controlId}"),
+        ("put", "/workspaces/{workspaceId}/controls/{controlId}"),
+        ("post", "/workspaces/{workspaceId}/controls/{controlId}/actions"),
+        (
+            "get",
+            "/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}",
+        ),
+        (
+            "post",
+            "/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}/actions",
+        ),
+        ("get", "/workspaces/{workspaceId}/monitoring-tests/{testId}/exclusions"),
+        ("get", "/workspaces/{workspaceId}/personnel-search"),
+        (
+            "get",
+            "/workspaces/{workspaceId}/version-control-user-identities/{identityId}",
+        ),
+        (
+            "post",
+            "/workspaces/{workspaceId}/version-control-user-identities/{identityId}/actions",
+        ),
+    ];
+    let spec: Value = serde_json::from_str(include_str!("../../../spec/drata-openapi-v2.json")).unwrap();
+    let mut claimed = 0;
+    for (method, path) in OPS {
+        let responses = spec["paths"][path][method]["responses"].as_object().unwrap();
+        let status = responses.keys().find(|c| c.starts_with('2')).unwrap();
+        let row = spec_response_object(method, path, status, true);
+        let content = &spec["paths"][path][method]["responses"][status]["content"]["application/json"]["schema"];
+        let is_list = content
+            .get("$ref")
+            .and_then(Value::as_str)
+            .map(|r| &spec["components"]["schemas"][r.rsplit('/').next().unwrap()])
+            .unwrap_or(content)["properties"]
+            .get("data")
+            .is_some();
+        let value = if is_list { json!({ "data": [row.clone()] }) } else { row.clone() };
+        let Some(out) = render(&value, DEFAULT_WIDTH) else {
+            continue;
+        };
+        claimed += 1;
+        assert!(out.lines().count() >= 2, "{method} {path}: no header and row\n{out}");
+        if let Some(id) = row.get("id").filter(|id| id.is_number() || id.is_string()) {
+            let id = id.as_str().map_or_else(|| id.to_string(), str::to_string);
+            assert!(out.contains(&id), "{method} {path}: id `{id}` missing\n{out}");
+        }
+    }
+    assert!(claimed > 0, "no renderer claimed any of the ops");
 }

@@ -2,9 +2,10 @@
 
 use super::{Reply, confirmed, items_at, notice_message, reply_from};
 use crate::cli::{EmailNotice, SafebaseMemberAction};
-use crate::client::{DrataClient, encode_path_segment};
+use crate::client::DrataClient;
 use crate::confirm::ConfirmFn;
 use crate::output::Table;
+use crate::path;
 use crate::query::QueryPath;
 use eyre::Result;
 use serde_json::{Value, json};
@@ -16,10 +17,14 @@ pub async fn execute(action: &SafebaseMemberAction, client: &DrataClient, confir
         SafebaseMemberAction::List { email, sfdc_account_id } => {
             let path = list_path(email.as_deref(), sfdc_account_id.as_deref());
             debug!(path, "safebase member list");
-            let resp = client.get(&path).await?;
+            // SafeBase answers 404 for a lookup that matches no account: an empty list.
+            let rows = match client.try_get(&path).await? {
+                Some(resp) => items_at(&resp, "", "member list")?.clone(),
+                None => Vec::new(),
+            };
             Ok(Reply::Rows {
                 table: Table::SafebaseMembers,
-                rows: items_at(&resp, "", "member list")?.clone(),
+                rows,
             })
         }
         SafebaseMemberAction::Add {
@@ -29,8 +34,9 @@ pub async fn execute(action: &SafebaseMemberAction, client: &DrataClient, confir
             last_name,
             notice,
         } => {
-            let path = members_path(account_id);
+            let path = members_path(account_id)?;
             debug!(path, "safebase member add");
+            client.require_writes("POST", &path)?;
             confirmed(confirm, "POST", &path)?;
             let resp = client
                 .post(&path, add_body(email, first_name, last_name, notice))
@@ -38,8 +44,9 @@ pub async fn execute(action: &SafebaseMemberAction, client: &DrataClient, confir
             Ok(reply_from(&resp, Table::SafebaseMembers))
         }
         SafebaseMemberAction::Remove { account_id, email } => {
-            let path = members_path(account_id);
+            let path = members_path(account_id)?;
             debug!(path, count = email.len(), "safebase member remove");
+            client.require_writes("DELETE", &path)?;
             confirmed(confirm, "DELETE", &path)?;
             let resp = client.delete(&path, Some(json!({ "members": email }))).await?;
             Ok(reply_from(&resp, Table::SafebaseMembers))
@@ -48,8 +55,8 @@ pub async fn execute(action: &SafebaseMemberAction, client: &DrataClient, confir
 }
 
 /// `/accounts/{id}/members`, the add (POST) and remove (DELETE) path. Pure.
-fn members_path(account_id: &str) -> String {
-    format!("/accounts/{}/members", encode_path_segment(account_id))
+fn members_path(account_id: &str) -> Result<String> {
+    path::build("/accounts/{id}/members", &[&account_id])
 }
 
 /// `AccountMemberPayloadArray` for one member with names; `message` only on
@@ -73,6 +80,7 @@ fn list_path(email: Option<&str>, sfdc_account_id: Option<&str>) -> String {
 }
 
 #[cfg(test)]
+#[allow(clippy::unwrap_used)]
 mod tests {
     use super::*;
 
@@ -88,8 +96,8 @@ mod tests {
 
     #[test]
     fn members_path_encodes_the_account_id() {
-        assert_eq!(members_path("a-1"), "/accounts/a-1/members");
-        assert_eq!(members_path("a/b"), "/accounts/a%2Fb/members");
+        assert_eq!(members_path("a-1").unwrap(), "/accounts/a-1/members");
+        assert_eq!(members_path("a/b").unwrap(), "/accounts/a%2Fb/members");
     }
 
     #[test]

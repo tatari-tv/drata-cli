@@ -4,10 +4,9 @@
 use crate::cli::GroupAction;
 use crate::client::DrataClient;
 use crate::config::Config;
-use crate::output::print_value;
 use crate::query::QueryPath;
+use crate::resources::list::print_list;
 use eyre::{Result, bail};
-use serde_json::json;
 use tracing::instrument;
 
 /// The spec's `maxLength` on `q`.
@@ -26,11 +25,7 @@ pub fn list_path(name: Option<&str>) -> Result<String> {
 #[instrument(skip_all)]
 pub async fn handle(action: &GroupAction, client: &DrataClient, config: &Config) -> Result<()> {
     match action {
-        GroupAction::List { name } => {
-            let items = client.get_all(&list_path(name.as_deref())?).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
-            Ok(())
-        }
+        GroupAction::List { name, list } => print_list(client, config, &list_path(name.as_deref())?, list).await,
     }
 }
 

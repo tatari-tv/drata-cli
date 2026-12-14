@@ -13,7 +13,8 @@
 //!
 //! Outcomes (`UploadError`): a step 1 or 2 failure, or an HTTP error on step 3,
 //! is definite: no document. A step 3 that never answered (timeout, dropped
-//! connection, unreadable 2xx body) is looked up once by `externalId`; only a
+//! connection, a 2xx body cut short or not JSON) is looked up once by
+//! `externalId`; only a
 //! document whose `size` and `checksum` (SafeBase's md5b64) match the local
 //! file counts as found, because SafeBase does not enforce `externalId`
 //! uniqueness. Anything else is `outcome unknown`.
@@ -22,7 +23,7 @@ use super::{Reply, get_path};
 use crate::backend::Backend;
 use crate::cli::UploadArgs;
 use crate::client::presigned::put_presigned;
-use crate::client::{DrataClient, EnvelopeError};
+use crate::client::{DrataClient, EnvelopeError, UnparsableBodyError};
 use crate::confirm::ConfirmFn;
 use crate::output::Table;
 use crate::resources::safebase::confirmed;
@@ -270,13 +271,16 @@ fn step1_cause(err: &eyre::Report) -> String {
 }
 
 /// True when a step 3 failure leaves the outcome open: the request may have
-/// reached SafeBase but no answer came back (timeout, dropped connection, an
-/// unreadable body). A connect failure never sent the request, and an HTTP
-/// status or envelope error is SafeBase's answer: both are definite.
+/// reached SafeBase but no readable answer came back (timeout, dropped
+/// connection, a 2xx body cut short or not JSON). A connect failure never sent
+/// the request, and an HTTP status or envelope error is SafeBase's answer:
+/// both are definite.
 pub fn outcome_is_open(err: &eyre::Report) -> bool {
-    err.chain()
-        .filter_map(|c| c.downcast_ref::<reqwest::Error>())
-        .any(|e| !e.is_connect() && !e.is_builder())
+    err.chain().any(|c| {
+        c.downcast_ref::<UnparsableBodyError>().is_some()
+            || c.downcast_ref::<reqwest::Error>()
+                .is_some_and(|e| !e.is_connect() && !e.is_builder())
+    })
 }
 
 /// True when the looked-up document is the file this run uploaded: same byte
@@ -292,6 +296,7 @@ pub async fn run(args: &UploadArgs, client: &DrataClient, confirm: &ConfirmFn) -
     let external_id = external_id(args.external_id.as_deref())?;
     let file = load(&args.file)?;
     debug!(%external_id, replace = ?args.replace, "safebase document upload");
+    client.require_writes("POST", UPLOAD_PATH)?;
     confirmed(
         confirm,
         "POST",
@@ -363,7 +368,7 @@ async fn settle(
         }
         .into()
     };
-    let found = match client.try_get_once(&get_path(external_id, true)).await {
+    let found = match client.try_get_once(&get_path(external_id, true)?).await {
         Ok(found) => found,
         Err(e) => return Err(unknown(format!("failed: {e:#}"))),
     };

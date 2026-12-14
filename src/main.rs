@@ -106,9 +106,13 @@ async fn main() -> Result<()> {
     let config = Config::load(&cli, backend).context("Failed to load configuration")?;
 
     let confirm_fn = confirm::default_confirm(cli.yes);
-    drata_cli::run(&cli, &config, confirm_fn)
-        .await
-        .context("Command failed")?;
+    if let Err(err) = drata_cli::run(&cli, &config, confirm_fn).await {
+        // A usage error (a path id the API types as a number got something
+        // else) exits 2 like clap's own argument errors; anything else exits 1.
+        let code = drata_cli::exit_code(&err);
+        eprintln!("Error: {:?}", err.wrap_err("Command failed"));
+        std::process::exit(code);
+    }
 
     Ok(())
 }

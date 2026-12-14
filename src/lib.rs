@@ -11,6 +11,7 @@ pub mod data;
 pub mod expand;
 pub mod filter;
 pub mod output;
+pub mod path;
 pub mod query;
 pub mod raw;
 pub mod resources;
@@ -25,6 +26,27 @@ use confirm::ConfirmFn;
 use eyre::Result;
 use tracing::instrument;
 
+/// The process exit code for a failed command: 2 for a usage error caught
+/// before any request (`path::PathIdError`: a path id the API types as a
+/// number was not a positive integer; `path::PathIdFormError`: a path id in
+/// none of the forms its position accepts; `UsageError`: a flag the merged
+/// body needs is missing), the same code clap uses for a bad argument; 1 for
+/// everything else.
+pub fn exit_code(err: &eyre::Report) -> i32 {
+    if path::is_path_id_error(err) || err.chain().any(|e| e.is::<UsageError>()) {
+        2
+    } else {
+        1
+    }
+}
+
+/// A command line that is well-formed for clap but breaks a rule only the
+/// merged body can show (a flag required by the chosen action, whether it came
+/// from a flag or `--data`). Nothing was sent; exits 2 like clap's own errors.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UsageError(pub String);
+
 /// Returns the skeleton to print if the invoked command is a `--example`
 /// request that should bypass API/auth setup, `None` otherwise.
 ///
@@ -34,7 +56,10 @@ use tracing::instrument;
 pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
     match &cli.command {
         Commands::Vendor { action } => resources::vendor::example_if_requested(action),
+        Commands::VendorType { action } => resources::vendor::types::example_if_requested(action),
+        Commands::VendorCriteria { action } => resources::vendor::reference::criteria_example_if_requested(action),
         Commands::Risk { action } => resources::risk::example_if_requested(action),
+        Commands::RiskCategory { action } => resources::risk::category::example_if_requested(action),
         Commands::Control { action } => resources::control::example_if_requested(action),
         Commands::Policy { action } => resources::policy::example_if_requested(action),
         Commands::Evidence { action } => resources::evidence::example_if_requested(action),
@@ -42,11 +67,16 @@ pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
         Commands::AccessReview { action } => resources::access::example_if_requested(action),
         Commands::Audit { action } => resources::audit::example_if_requested(action),
         Commands::Framework { action } => resources::framework::example_if_requested(action),
+        Commands::Task { action } => resources::task::example_if_requested(action),
         Commands::Asset { action } => resources::asset::example_if_requested(action),
         Commands::Register { action } => resources::register::example_if_requested(action),
+        Commands::User { action } => resources::user::example_if_requested(action),
+        Commands::Personnel { action } => resources::personnel::example_if_requested(action),
+        Commands::BackgroundCheck { action } => resources::personnel::background::example_if_requested(action),
         Commands::Monitor { action } => resources::monitor::example_if_requested(action),
         Commands::ComplianceCheckExclusion { action } => resources::compliance::example_if_requested(action),
         Commands::CustomField { action } => resources::custom::example_if_requested(action),
+        Commands::CustomConnection { action } => resources::custom::connection::example_if_requested(action),
         Commands::InfrastructureIdentity { action } => resources::identity::example_if_requested_infrastructure(action),
         Commands::VersionControlIdentity { action } => {
             resources::identity::example_if_requested_version_control(action)
@@ -209,8 +239,11 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Vendor { action } => {
             resources::vendor::handle(action, client, config, confirm).await?;
         }
+        Commands::VendorType { action } => {
+            resources::vendor::types::handle(action, client, config, confirm).await?;
+        }
         Commands::VendorCriteria { action } => {
-            resources::vendor::reference::criteria(action, client, config).await?;
+            resources::vendor::reference::criteria(action, client, config, confirm).await?;
         }
         Commands::VendorCriteriaCreation { action } => {
             resources::vendor::reference::criteria_creation(action, client, config).await?;
@@ -227,6 +260,12 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Risk { action } => {
             resources::risk::handle(action, client, config, confirm).await?;
         }
+        Commands::RiskCategory { action } => {
+            resources::risk::category::handle(action, client, config, confirm).await?;
+        }
+        Commands::RiskSettings { action } => {
+            resources::risk::category::settings(action, client, config).await?;
+        }
         Commands::Control { action } => {
             resources::control::handle(action, client, config, confirm).await?;
         }
@@ -235,6 +274,9 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         }
         Commands::Personnel { action } => {
             resources::personnel::handle(action, client, config, confirm).await?;
+        }
+        Commands::BackgroundCheck { action } => {
+            resources::personnel::background::handle(action, client, config, confirm).await?;
         }
         Commands::Group { action } => {
             resources::personnel::group::handle(action, client, config).await?;
@@ -255,7 +297,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             resources::connection::handle(action, client, config, confirm).await?;
         }
         Commands::CustomConnection { action } => {
-            resources::custom::handle_connection(action, client, config).await?;
+            resources::custom::handle_connection(action, client, config, confirm).await?;
         }
         Commands::Policy { action } => {
             resources::policy::handle(action, client, config, confirm).await?;
@@ -275,6 +317,9 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Framework { action } => {
             resources::framework::handle(action, client, config, confirm).await?;
         }
+        Commands::Task { action } => {
+            resources::task::handle(action, client, config, confirm).await?;
+        }
         Commands::Asset { action } => {
             resources::asset::handle(action, client, config, confirm).await?;
         }
@@ -288,7 +333,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             resources::register::handle(action, client, config, confirm).await?;
         }
         Commands::User { action } => {
-            resources::user::handle(action, client, config).await?;
+            resources::user::handle(action, client, config, confirm).await?;
         }
         Commands::Monitor { action } => {
             resources::monitor::handle(action, client, config, confirm).await?;
@@ -296,8 +341,11 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Audit { action } => {
             resources::audit::handle(action, client, config, confirm).await?;
         }
+        Commands::TicketingConnection { action } => {
+            resources::ticket::connection::handle(action, client, config).await?;
+        }
         Commands::Event { action } => {
-            resources::event::handle(action, client, config).await?;
+            resources::event::handle(action, client, config, confirm).await?;
         }
         Commands::UploadUrl { action } => {
             resources::upload::handle(action, client, config, confirm).await?;
@@ -309,6 +357,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             // Live create -> verify -> delete cycle against the real tenant.
             // The harness only ever touches a throwaway `zzz-clitest-` vendor,
             // but it does mutate, so confirm once before starting (--yes skips).
+            client.require_writes("POST", "/vendors")?;
             if !confirm("POST", "/vendors (create + delete a throwaway zzz-clitest- vendor)")? {
                 return Err(eyre::eyre!("aborted"));
             }

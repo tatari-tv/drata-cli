@@ -28,7 +28,7 @@ use crate::cli::AccessReviewAction;
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
+use crate::data::{self, DataSource, Flags};
 use crate::spec;
 use eyre::{Result, eyre};
 use serde_json::Value;
@@ -40,12 +40,14 @@ fn example(method: &str, path: &str) -> Result<String> {
         .ok_or_else(|| eyre!("operation `{method} {path}` has no JSON request body"))
 }
 
-/// `--data` when given, otherwise the body the flags build.
-fn body_or_data(data: Option<&str>, build: impl FnOnce() -> Result<Value>) -> Result<Value> {
-    match data {
-        Some(raw) => read_data(raw, DataSource::Any),
-        None => build(),
-    }
+/// `--data` merged with `built`, an object holding only the keys whose flags
+/// were given.
+fn merged(data: Option<&str>, built: Value) -> Result<Value> {
+    let flags = match built {
+        Value::Object(map) => Flags::from(map),
+        _ => Flags::new(),
+    };
+    data::merge(data, DataSource::Any, flags)
 }
 
 /// An id clap leaves optional only for `--example`.

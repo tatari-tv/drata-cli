@@ -1,6 +1,7 @@
 //! clap types for `drata personnel ...` (records, search, scoped groups) and
 //! `drata group ...` (the account's personnel groups).
 
+use super::{ListArgs, PersonnelSort, UncountedListArgs};
 use clap::{Args, Subcommand, ValueEnum};
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -28,6 +29,28 @@ pub enum ComplianceCheckStatus {
     Excluded,
     OutOfScope,
     NotAssessed,
+}
+
+/// A compliance status `personnel list` filters on (spec `ComplianceCheckStatusEnum`;
+/// `personnel search` takes the wider `ComplianceCheckStatusPublicV2Enum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum PersonnelComplianceStatus {
+    Misconfigured,
+    Pass,
+    Fail,
+    Excluded,
+    NotAssessed,
+}
+
+/// Sub-collections a personnel read can expand (spec `PersonnelExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum PersonnelExpand {
+    CustomFields,
+    ComplianceChecks,
+    ReasonProvider,
+    User,
 }
 
 /// Spec `PersonnelSyncStatusPublicV2Enum`.
@@ -158,34 +181,41 @@ pub struct PersonnelSearchArgs {
     pub expand: Vec<PersonnelSearchExpand>,
     /// Count these facets: fetches one page and prints the whole
     /// {data, pagination, facets} envelope as JSON (space-separated)
-    #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+    #[arg(long, num_args = 1.., value_enum, ignore_case = true, conflicts_with_all = ["count", "all"])]
     pub facet: Vec<PersonnelSearchFacet>,
+    #[command(flatten)]
+    pub list: ListArgs<PersonnelSort>,
 }
 
 #[derive(Subcommand, Debug)]
 pub enum PersonnelAction {
     /// List all personnel
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
+        /// Only personnel with these employment statuses (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        employment_status: Vec<EmploymentStatus>,
+        /// Only personnel with these overall compliance statuses (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        compliance_status: Vec<PersonnelComplianceStatus>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<PersonnelExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
-    /// Get a personnel record by ID
+    /// Get a personnel record by ID (or `email:<address>`)
     Get {
-        /// Personnel ID
+        /// Personnel ID, or `email:<address>`
         personnel_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<PersonnelExpand>,
     },
-    /// Update a personnel record
+    /// Update a personnel record (custom fields go in --data `customFields`)
     Update {
-        /// Personnel ID
+        /// Personnel ID, or `email:<address>`
         personnel_id: String,
-        /// Employment status
+        /// Employment status (OUT_OF_SCOPE requires --not-human-reason)
         #[arg(long, value_enum, ignore_case = true)]
         employment_status: Option<EmploymentStatus>,
         /// Start date (ISO 8601)
@@ -194,9 +224,13 @@ pub enum PersonnelAction {
         /// Separation date (ISO 8601)
         #[arg(long)]
         separated_at: Option<String>,
-        /// Reason if not a human (e.g. SERVICE_ACCOUNT)
+        /// Free text explaining why the person is OUT_OF_SCOPE (required with
+        /// --employment-status OUT_OF_SCOPE)
         #[arg(long)]
         not_human_reason: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Search personnel (all pages as rows; --facet counts facets on one page)
     Search(Box<PersonnelSearchArgs>),
@@ -204,6 +238,65 @@ pub enum PersonnelAction {
     Group {
         #[command(subcommand)]
         action: PersonnelGroupAction,
+    },
+    /// Reset personnel IdP/HRIS sync status; reset-sync-all is account-wide and irreversible
+    #[command(after_help = RUN_ACTION_HELP)]
+    RunAction {
+        /// The action (required unless --data carries `action`)
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
+        action: Option<PersonnelActionKind>,
+        /// Personnel IDs to reset (space-separated; required with reset-sync, refused with reset-sync-all)
+        #[arg(long, num_args = 1..)]
+        personnel_id: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print the request-body skeleton and exit
+        #[arg(long)]
+        example: bool,
+    },
+}
+
+/// A personnel action (spec `PersonnelActionEnum`).
+#[derive(ValueEnum, Clone, Debug, PartialEq, Eq)]
+#[clap(rename_all = "kebab-case")]
+pub enum PersonnelActionKind {
+    ResetSync,
+    ResetSyncAll,
+}
+
+const RUN_ACTION_HELP: &str = "reset-sync resets the IdP/HRIS sync status of the personnel given with \
+--personnel-id. reset-sync-all resets it for every personnel record in the account and takes no \
+--personnel-id.\n\n\
+Irreversible: reset-sync-all is account-wide, prints a preamble saying so (also under --yes) before the \
+confirm, and there is no op to restore the previous sync status. The server answers the number of \
+records it reset.";
+
+const BACKGROUND_CHECK_CREATE_HELP: &str = "Irreversible: the record marks the user compliant for the \
+Background Check requirement, and the API has no op to delete or edit it. Every call creates another \
+record, so read the user's personnel record back (`personnel get --expand complianceChecks`) before \
+retrying after a lost response.";
+
+#[derive(Subcommand, Debug)]
+pub enum BackgroundCheckAction {
+    /// Record a manual background check for a user and mark them compliant (irreversible)
+    #[command(after_help = BACKGROUND_CHECK_CREATE_HELP)]
+    Create {
+        /// The user ID the check is for (required unless --data carries `userId`)
+        #[arg(long)]
+        user_id: Option<u64>,
+        /// URL of the background check document or report (max 768 chars)
+        #[arg(long)]
+        url: Option<String>,
+        /// The date the check was completed (YYYY-MM-DD)
+        #[arg(long)]
+        filed_at: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print the request-body skeleton and exit
+        #[arg(long)]
+        example: bool,
     },
 }
 
@@ -213,6 +306,8 @@ pub enum PersonnelGroupAction {
     List {
         /// Workspace ID
         workspace_id: String,
+        #[command(flatten)]
+        list: UncountedListArgs,
     },
     /// Count the personnel the workspace's scoped groups reach, and the tenant total (beta)
     Counts {
@@ -223,19 +318,26 @@ pub enum PersonnelGroupAction {
     Add {
         /// Workspace ID
         workspace_id: String,
-        /// Group ID from `group list`
-        group_id: u64,
+        /// Group ID from `group list` (required unless --data carries `groupId`)
+        #[arg(required_unless_present = "data")]
+        group_id: Option<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Replace a workspace's whole scope with exactly these groups; groups not listed are removed (beta)
     Replace {
         /// Workspace ID
         workspace_id: String,
         /// The groups the scope holds afterwards (space-separated)
-        #[arg(long, num_args = 1.., required_unless_present = "clear", conflicts_with = "clear")]
+        #[arg(long, num_args = 1.., required_unless_present_any = ["clear", "data"], conflicts_with = "clear")]
         group_id: Vec<u64>,
         /// Clear the scope entirely (sends an empty group list)
         #[arg(long)]
         clear: bool,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// Remove one personnel group from a workspace's scope (beta)
     Remove {
@@ -253,5 +355,7 @@ pub enum GroupAction {
         /// Case-insensitive name substring (max 191 chars)
         #[arg(long)]
         name: Option<String>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }

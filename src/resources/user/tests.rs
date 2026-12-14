@@ -1,30 +1,26 @@
-#[cfg(test)]
+#![allow(clippy::unwrap_used)]
 use super::*;
-
-// UserAction has no example_if_requested; tests verify the module compiles
-// and that handle dispatches the right arms (compile-time check).
+use crate::cli::{RoleExpand, UserExpand};
 
 #[test]
-fn user_list_action_is_read_only() {
-    // Verify all list/get variants exist and are constructible (compilation check).
-    let list = UserAction::List { all: false };
-    assert!(matches!(list, UserAction::List { .. }));
-
-    let get = UserAction::Get {
-        user_id: "1".to_string(),
+fn user_filters_use_the_spec_names() {
+    let filters = UserFilters {
+        first_name: Some("An".to_string()),
+        last_name: Some("Le e".to_string()),
+        expand: vec![UserExpand::BackgroundChecks, UserExpand::Roles],
     };
-    assert!(matches!(get, UserAction::Get { .. }));
+    assert_eq!(
+        filtered("/users", &filters),
+        "/users?firstName=An&lastName=Le%20e&expand%5B%5D=backgroundChecks&expand%5B%5D=roles"
+    );
+}
 
-    assert!(matches!(UserAction::Roles, UserAction::Roles));
-
-    let role = UserAction::Role {
-        role_id: "2".to_string(),
-    };
-    assert!(matches!(role, UserAction::Role { .. }));
-
-    let role_users = UserAction::RoleUsers {
-        role_id: "3".to_string(),
-        all: false,
-    };
-    assert!(matches!(role_users, UserAction::RoleUsers { .. }));
+#[test]
+fn no_filters_and_no_expand_leave_the_path_alone() {
+    assert_eq!(filtered("/users", &UserFilters::default()), "/users");
+    assert_eq!(expanded::<RoleExpand>("/roles/1", &[]), "/roles/1");
+    assert_eq!(
+        expanded("/roles/1", &[RoleExpand::Permissions]),
+        "/roles/1?expand%5B%5D=permissions"
+    );
 }

@@ -1,9 +1,12 @@
 //! clap types for `drata evidence-item ...`: the spec's Evidence tag, whose
 //! resource is the "Evidence Item" (`/workspaces/{w}/evidence`). The Evidence
-//! Library (`drata evidence`, `/workspaces/{w}/evidence-library`) keeps its
-//! `EvidenceAction` in `src/cli.rs`; the two nouns address different resources.
+//! Library (`drata evidence`, `/workspaces/{w}/evidence-library`) has its
+//! `EvidenceAction` in `library.rs`; the two nouns address different resources.
 
-use super::RenewalScheduleType;
+mod library;
+pub use library::*;
+
+use super::UncountedListArgs;
 use clap::{Args, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
@@ -108,16 +111,16 @@ pub struct ExampleArtifactRef {
 #[derive(Args, Clone, Debug)]
 pub struct NewArtifactArgs {
     /// URL artifacts (space-separated)
-    #[arg(long = "url", num_args = 1.., conflicts_with = "data", requires = "filed_at")]
+    #[arg(long = "url", num_args = 1.., requires = "filed_at")]
     pub urls: Vec<String>,
     /// Pre-uploaded file keys, from `evidence-item upload` (space-separated)
-    #[arg(long = "file-key", num_args = 1.., conflicts_with = "data", requires = "filed_at")]
+    #[arg(long = "file-key", num_args = 1.., requires = "filed_at")]
     pub file_keys: Vec<String>,
     /// Ticket URL artifacts (space-separated)
-    #[arg(long = "ticket-url", num_args = 1.., conflicts_with = "data", requires = "filed_at")]
+    #[arg(long = "ticket-url", num_args = 1.., requires = "filed_at")]
     pub ticket_urls: Vec<String>,
     /// Date the new artifacts were filed, YYYY-MM-DD (required with --url, --file-key or --ticket-url)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub filed_at: Option<String>,
 }
 
@@ -125,26 +128,41 @@ pub struct NewArtifactArgs {
 #[derive(Args, Clone, Debug)]
 pub struct EvidenceItemFields {
     /// Description (max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long, conflicts_with = "clear_description")]
     pub description: Option<String>,
+    /// Send `description: null`
+    #[arg(long)]
+    pub clear_description: bool,
     /// Guidance for implementing the evidence (max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long, conflicts_with = "clear_implementation_guidance")]
     pub implementation_guidance: Option<String>,
+    /// Send `implementationGuidance: null`
+    #[arg(long)]
+    pub clear_implementation_guidance: bool,
     /// Steps to reproduce or collect the evidence (max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long, conflicts_with = "clear_steps_to_reproduce")]
     pub steps_to_reproduce: Option<String>,
+    /// Send `stepsToReproduce: null`
+    #[arg(long)]
+    pub clear_steps_to_reproduce: bool,
     /// Owner user ID
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub owner_id: Option<u64>,
     /// Control IDs to link (space-separated; update only adds links)
-    #[arg(long = "control-id", num_args = 1.., conflicts_with = "data")]
+    #[arg(long = "control-id", num_args = 1..)]
     pub control_ids: Vec<u64>,
     /// Renewal date, YYYY-MM-DD
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long, conflicts_with = "clear_renewal_date")]
     pub renewal_date: Option<String>,
+    /// Send `renewalDate: null`
+    #[arg(long)]
+    pub clear_renewal_date: bool,
     /// Renewal schedule type
-    #[arg(long, value_enum, ignore_case = true, conflicts_with = "data")]
+    #[arg(long, value_enum, ignore_case = true, conflicts_with = "clear_renewal_schedule_type")]
     pub renewal_schedule_type: Option<RenewalScheduleType>,
+    /// Send `renewalScheduleType: null`
+    #[arg(long)]
+    pub clear_renewal_schedule_type: bool,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -169,6 +187,8 @@ pub struct EvidenceItemListArgs {
     /// Sub-collections to expand (space-separated)
     #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
     pub expand: Vec<EvidenceItemExpand>,
+    #[command(flatten)]
+    pub list: UncountedListArgs,
 }
 
 #[derive(Subcommand, Debug)]
@@ -189,13 +209,13 @@ pub enum EvidenceItemAction {
         #[arg(required_unless_present = "example")]
         workspace_id: Option<String>,
         /// Item name (max 191 chars)
-        #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, required_unless_present_any = ["data", "example"])]
         name: Option<String>,
         #[command(flatten)]
         fields: EvidenceItemFields,
         #[command(flatten)]
         artifacts: NewArtifactArgs,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -207,19 +227,19 @@ pub enum EvidenceItemAction {
         #[command(flatten)]
         target: ExampleEvidenceItemRef,
         /// New name (max 191 chars)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         name: Option<String>,
         #[command(flatten)]
         fields: EvidenceItemFields,
         #[command(flatten)]
         artifacts: NewArtifactArgs,
         /// Artifact IDs to archive, moving them to past artifacts (space-separated)
-        #[arg(long = "archive-artifact", num_args = 1.., conflicts_with = "data")]
+        #[arg(long = "archive-artifact", num_args = 1..)]
         archive_artifacts: Vec<u64>,
         /// Artifact IDs to restore, moving them back to current artifacts (space-separated)
-        #[arg(long = "restore-artifact", num_args = 1.., conflicts_with = "data")]
+        #[arg(long = "restore-artifact", num_args = 1..)]
         restore_artifacts: Vec<u64>,
-        /// Full JSON body: inline, @file or - for stdin (replaceArtifacts goes here)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys (replaceArtifacts goes here)
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -258,24 +278,26 @@ pub enum EvidenceArtifactAction {
         /// Only archived (true) or only current (false) artifacts
         #[arg(long)]
         archived: Option<bool>,
+        #[command(flatten)]
+        list: UncountedListArgs,
     },
     /// Rename an artifact or change its filed date, in place on its current version
     Update {
         #[command(flatten)]
         target: ExampleArtifactRef,
         /// New artifact name (max 191 chars)
-        #[arg(long, conflicts_with_all = ["data", "clear_name"])]
+        #[arg(long, conflicts_with = "clear_name")]
         name: Option<String>,
         /// Clear the artifact name (sends null)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         clear_name: bool,
         /// New filed date, YYYY-MM-DD
-        #[arg(long, conflicts_with_all = ["data", "clear_filed_at"])]
+        #[arg(long, conflicts_with = "clear_filed_at")]
         filed_at: Option<String>,
         /// Clear the filed date (sends null)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         clear_filed_at: bool,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -289,9 +311,9 @@ pub enum EvidenceArtifactAction {
         #[command(flatten)]
         target: ExampleArtifactRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<ArtifactActionKind>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)

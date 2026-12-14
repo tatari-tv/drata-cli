@@ -1,13 +1,14 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use serde_json::json;
 
 const COLLECTION: &str = "/vendors/1/security-reviews/2/notes";
 
 #[test]
 fn collection_path_names_the_kind() {
-    assert_eq!(collection_path("1", 2, Kind::Note), COLLECTION);
+    assert_eq!(collection_path("1", 2, Kind::Note).unwrap(), COLLECTION);
     assert_eq!(
-        collection_path("1", 2, Kind::Observation),
+        collection_path("1", 2, Kind::Observation).unwrap(),
         "/vendors/1/security-reviews/2/observations"
     );
 }
@@ -22,47 +23,53 @@ fn list_path_adds_assessment_filter_and_expand() {
 }
 
 #[test]
-fn item_path_appends_the_id() {
-    assert_eq!(build_item_path(COLLECTION, 7), format!("{COLLECTION}/7"));
+fn item_path_fills_the_kinds_template() {
+    assert_eq!(item_path(Kind::Note, "1", 2, 7).unwrap(), format!("{COLLECTION}/7"));
+    assert_eq!(
+        item_path(Kind::Observation, "1", 2, 7).unwrap(),
+        "/vendors/1/security-reviews/2/observations/7"
+    );
+    // A numeric position: zero is refused before HTTP.
+    assert!(item_path(Kind::Note, "1", 2, 0).is_err());
 }
 
 #[test]
 fn create_body_uses_the_kinds_text_field() {
     assert_eq!(
-        build_create_body(Kind::Note, Some("n"), Some("s"), Some(4)).unwrap(),
+        build_create_body(Kind::Note, Some("n"), Some("s"), Some(4), None).unwrap(),
         json!({"note": "n", "source": "s", "vendorAssessmentId": 4})
     );
     assert_eq!(
-        build_create_body(Kind::Observation, Some("o"), None, None).unwrap(),
+        build_create_body(Kind::Observation, Some("o"), None, None, None).unwrap(),
         json!({"observation": "o"})
     );
 }
 
 #[test]
 fn create_body_requires_the_text() {
-    let err = build_create_body(Kind::Observation, None, Some("s"), None).unwrap_err();
+    let err = build_create_body(Kind::Observation, None, Some("s"), None, None).unwrap_err();
     assert!(err.to_string().contains("--observation"), "{err}");
 }
 
 #[test]
 fn update_body_is_sparse_and_can_clear_source() {
     assert_eq!(
-        build_update_body(Kind::Note, Some("n"), None, false).unwrap(),
+        build_update_body(Kind::Note, Some("n"), None, false, None).unwrap(),
         json!({"note": "n"})
     );
     assert_eq!(
-        build_update_body(Kind::Note, None, None, true).unwrap(),
+        build_update_body(Kind::Note, None, None, true, None).unwrap(),
         json!({"source": null})
     );
     assert_eq!(
-        build_update_body(Kind::Observation, None, Some("s"), false).unwrap(),
+        build_update_body(Kind::Observation, None, Some("s"), false, None).unwrap(),
         json!({"source": "s"})
     );
 }
 
 #[test]
 fn empty_update_is_an_error() {
-    let err = build_update_body(Kind::Note, None, None, false).unwrap_err();
+    let err = build_update_body(Kind::Note, None, None, false, None).unwrap_err();
     assert!(err.to_string().contains("--clear-source"), "{err}");
 }
 
@@ -152,6 +159,7 @@ fn verb_names_the_op_without_its_text() {
     assert_eq!(update.verb(), "update");
     assert_eq!(
         Op::List {
+            list: &crate::cli::ListArgs::default(),
             assessment_id: None,
             expand: vec![]
         }

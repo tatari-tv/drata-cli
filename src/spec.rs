@@ -156,6 +156,37 @@ pub fn example_for_operation(backend: Backend, method: &str, path: &str) -> Resu
     Ok(Some(format!("{}\n", pretty)))
 }
 
+/// Like `example_for_operation`, but the top-level object carries every
+/// property of the request schema, not only the required and exemplified
+/// ones: for a body whose flags already cover the required keys and whose
+/// `--example` exists to show the rest. `None` when the operation has no JSON
+/// request body.
+#[instrument(skip_all, fields(%backend, %method, %path))]
+pub fn full_example_for_operation(backend: Backend, method: &str, path: &str) -> Result<Option<String>> {
+    let spec = backend.spec()?;
+    let Some(mut schema) = request_schema(spec, method, path)? else {
+        debug!("no JSON request schema for operation");
+        return Ok(None);
+    };
+    while let Some(target) = resolve_ref(spec, schema) {
+        schema = target;
+    }
+    let mut skeleton = build_skeleton(spec, schema, 0);
+    if let (Some(out), Some(props)) = (
+        skeleton.as_object_mut(),
+        schema.get("properties").and_then(Value::as_object),
+    ) {
+        for (name, prop) in props {
+            if !out.contains_key(name) {
+                out.insert(name.clone(), build_skeleton(spec, prop, 1));
+            }
+        }
+    }
+    let pretty = serde_json::to_string_pretty(&skeleton).context("Failed to render example skeleton")?;
+    debug!(bytes = pretty.len(), "generated full example skeleton");
+    Ok(Some(format!("{}\n", pretty)))
+}
+
 /// The skeleton of one named component schema (`#/components/schemas/<name>`),
 /// built the same way as an operation's. For bodies nested deeper than
 /// `MAX_DEPTH`, a caller assembles the skeleton from its component parts.

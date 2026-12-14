@@ -3,7 +3,11 @@
 //! structs; only the `--action` enum differs, because the two specs list
 //! different actions.
 
+use super::ListArgs;
+use clap::builder::{PossibleValue, TypedValueParser};
+use clap::error::{ContextKind, ContextValue, ErrorKind};
 use clap::{Args, Subcommand, ValueEnum};
+use std::ffi::OsStr;
 
 /// Sub-collections an identity read can expand (spec `UserIdentityExpandEnum`).
 #[derive(ValueEnum, Clone, Debug)]
@@ -72,7 +76,7 @@ pub struct IdentityListArgs {
     #[arg(long)]
     pub email: Option<String>,
     /// Only identities synced from this client type (the spec's ClientTypeEnum, e.g. GITHUB)
-    #[arg(long, value_parser = client_type)]
+    #[arg(long, value_parser = ClientTypeParser, hide_possible_values = true)]
     pub client_type: Option<String>,
     /// Only identities synced from this connection
     #[arg(long)]
@@ -80,6 +84,8 @@ pub struct IdentityListArgs {
     /// Sub-collections to expand (space-separated)
     #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
     pub expand: Vec<IdentityExpand>,
+    #[command(flatten)]
+    pub list: ListArgs,
 }
 
 #[derive(Args, Clone, Debug)]
@@ -95,12 +101,12 @@ pub struct IdentityGetArgs {
 #[derive(Args, Clone, Debug)]
 pub struct IdentityBodyArgs {
     /// Drata user ID to link (linkUser only)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub user_id: Option<u64>,
     /// Why this identity is a service account (markServiceAccount only, max 30000 chars)
-    #[arg(long, conflicts_with = "data")]
+    #[arg(long)]
     pub reason: Option<String>,
-    /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+    /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
     #[arg(long)]
     pub data: Option<String>,
     /// Print the request body skeleton from the spec and exit
@@ -108,16 +114,55 @@ pub struct IdentityBodyArgs {
     pub example: bool,
 }
 
-/// Parse `--client-type` against the spec's `ClientTypeEnum`, case-insensitively.
-/// The enum runs to hundreds of values and grows with each Drata release, so the
-/// embedded spec is the list rather than a hand-copied clap enum.
+/// `ClientTypeEnum` values from the embedded spec, in spec order. The enum
+/// runs to hundreds of values and grows with each Drata release, so the spec is
+/// the list rather than a hand-copied clap enum. Empty when the spec cannot be
+/// read, which makes every `--client-type` value an error.
+fn client_types() -> Vec<&'static str> {
+    let Ok(spec) = crate::backend::Backend::Drata.spec() else {
+        return Vec::new();
+    };
+    spec.pointer("/components/schemas/ClientTypeEnum/enum")
+        .and_then(serde_json::Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(serde_json::Value::as_str)
+        .collect()
+}
+
+/// Parse `--client-type` against the spec's `ClientTypeEnum`, case-insensitively,
+/// to the spec's spelling.
 pub fn client_type(raw: &str) -> Result<String, String> {
-    let values =
-        crate::spec::enum_values(crate::backend::Backend::Drata, "ClientTypeEnum").map_err(|e| e.to_string())?;
-    values
+    client_types()
         .into_iter()
         .find(|v| v.eq_ignore_ascii_case(raw))
+        .map(str::to_string)
         .ok_or_else(|| format!("`{raw}` is not a ClientTypeEnum value in the spec (e.g. GITHUB, AWS, GITLAB)"))
+}
+
+/// `--client-type`'s value parser: `client_type`, with the spec's values as
+/// its possible values.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientTypeParser;
+
+impl TypedValueParser for ClientTypeParser {
+    type Value = String;
+
+    fn parse_ref(&self, cmd: &clap::Command, arg: Option<&clap::Arg>, value: &OsStr) -> Result<String, clap::Error> {
+        let raw = value.to_string_lossy();
+        client_type(&raw).map_err(|_| {
+            let mut err = clap::Error::new(ErrorKind::InvalidValue).with_cmd(cmd);
+            if let Some(arg) = arg {
+                err.insert(ContextKind::InvalidArg, ContextValue::String(arg.to_string()));
+            }
+            err.insert(ContextKind::InvalidValue, ContextValue::String(raw.into_owned()));
+            err
+        })
+    }
+
+    fn possible_values(&self) -> Option<Box<dyn Iterator<Item = PossibleValue> + '_>> {
+        Some(Box::new(client_types().into_iter().map(PossibleValue::new)))
+    }
 }
 
 #[derive(Subcommand, Debug)]
@@ -133,7 +178,7 @@ pub enum InfrastructureIdentityAction {
         #[command(flatten)]
         target: ExampleIdentityRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<InfrastructureIdentityActionKind>,
         #[command(flatten)]
         body: IdentityBodyArgs,
@@ -153,7 +198,7 @@ pub enum VersionControlIdentityAction {
         #[command(flatten)]
         target: ExampleIdentityRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<VersionControlIdentityActionKind>,
         #[command(flatten)]
         body: IdentityBodyArgs,

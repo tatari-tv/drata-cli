@@ -9,34 +9,54 @@ use clap::{Parser, Subcommand, ValueEnum};
 use std::path::PathBuf;
 
 mod access;
+mod asset;
 mod audit;
 mod connection;
+mod control;
 mod custom;
+mod device;
+mod document;
+mod event;
 mod evidence;
 mod exclusion;
+mod framework;
 mod identity;
+mod list;
 mod monitor;
 mod personnel;
 mod policy;
+mod register;
 mod risk;
 mod safebase;
+mod task;
 mod ticket;
 mod upload;
+mod user;
 mod vendor;
 pub use access::*;
+pub use asset::*;
 pub use audit::*;
 pub use connection::*;
+pub use control::*;
 pub use custom::*;
+pub use device::*;
+pub use document::*;
+pub use event::*;
 pub use evidence::*;
 pub use exclusion::*;
+pub use framework::*;
 pub use identity::*;
+pub use list::*;
 pub use monitor::*;
 pub use personnel::*;
 pub use policy::*;
+pub use register::*;
 pub use risk::*;
 pub use safebase::*;
+pub use task::*;
 pub use ticket::*;
 pub use upload::*;
+pub use user::*;
 pub use vendor::*;
 
 #[derive(Parser, Debug)]
@@ -146,7 +166,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: VendorAction,
     },
-    /// List vendor assessment criteria
+    /// List, create, update and delete vendor types
+    VendorType {
+        #[command(subcommand)]
+        action: VendorTypeAction,
+    },
+    /// List, get, create, update and delete vendor assessment criteria
     VendorCriteria {
         #[command(subcommand)]
         action: VendorCriteriaAction,
@@ -171,17 +196,27 @@ pub enum Commands {
         #[command(subcommand)]
         action: VendorSecurityReviewsAction,
     },
-    /// Manage risks in a risk register
+    /// Manage risks in a risk register, their notes, library, stats and reports
     Risk {
         #[command(subcommand)]
         action: RiskAction,
+    },
+    /// List, create and delete risk categories
+    RiskCategory {
+        #[command(subcommand)]
+        action: RiskCategoryAction,
+    },
+    /// Read the risk scoring settings
+    RiskSettings {
+        #[command(subcommand)]
+        action: RiskSettingsAction,
     },
     /// Manage controls in a workspace
     Control {
         #[command(subcommand)]
         action: ControlAction,
     },
-    /// Query devices (read-only; custom-connection devices via raw)
+    /// List and get devices, and upload a device's compliance documents
     Device {
         #[command(subcommand)]
         action: DeviceAction,
@@ -190,6 +225,11 @@ pub enum Commands {
     Personnel {
         #[command(subcommand)]
         action: PersonnelAction,
+    },
+    /// Record manual background checks (irreversible)
+    BackgroundCheck {
+        #[command(subcommand)]
+        action: BackgroundCheckAction,
     },
     /// List personnel groups (teams and departments)
     Group {
@@ -221,7 +261,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: ConnectionAction,
     },
-    /// Inspect Custom Connections
+    /// Manage Custom Connections, their HRIS identities, devices, data records and sessions
     CustomConnection {
         #[command(subcommand)]
         action: CustomConnectionAction,
@@ -236,7 +276,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: PolicyAction,
     },
-    /// Manage evidence library items in a workspace
+    /// Manage evidence library items in a workspace (superseded by `evidence-item`)
     Evidence {
         #[command(subcommand)]
         action: EvidenceAction,
@@ -255,6 +295,11 @@ pub enum Commands {
     Framework {
         #[command(subcommand)]
         action: FrameworkAction,
+    },
+    /// List, create, update and complete tasks, and list upcoming tasks
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
     },
     /// Manage assets
     Asset {
@@ -276,7 +321,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: RegisterAction,
     },
-    /// List and inspect users and roles (read-only)
+    /// List and inspect users and roles; list and acknowledge their assigned policies
     User {
         #[command(subcommand)]
         action: UserAction,
@@ -286,12 +331,19 @@ pub enum Commands {
         #[command(subcommand)]
         action: MonitorAction,
     },
-    /// List and inspect audits in a workspace, and decide an audit's DCF suggestions
+    /// Audits: create, list, personnel and request owners; audit requests, their
+    /// controls, evidence and evidence analysis; DCF suggestions
     Audit {
         #[command(subcommand)]
         action: AuditAction,
     },
-    /// List and inspect events (read-only)
+    /// List ticketing connections and the projects, issue types, fields, lists
+    /// and teams `ticket create` names (read-only)
+    TicketingConnection {
+        #[command(subcommand)]
+        action: TicketingConnectionAction,
+    },
+    /// List and inspect events, and render one as a PDF through a download job
     Event {
         #[command(subcommand)]
         action: EventAction,
@@ -352,664 +404,6 @@ pub struct RawArgs {
 }
 
 // ---------------------------------------------------------------------------
-// Risks
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RiskTreatmentPlan {
-    Untreated,
-    Accept,
-    Transfer,
-    Avoid,
-    Mitigate,
-}
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RiskStatus {
-    Active,
-    Archived,
-    Closed,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum RiskAction {
-    /// List risks in a risk register
-    List {
-        /// Risk register ID
-        register_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Get a single risk by ID
-    Get {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create a risk in a register
-    Create {
-        /// Risk register ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        register_id: Option<String>,
-        /// Risk title
-        #[arg(long)]
-        title: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Treatment plan
-        #[arg(long, value_enum, ignore_case = true)]
-        treatment_plan: Option<RiskTreatmentPlan>,
-        /// Impact score (numeric)
-        #[arg(long)]
-        impact: Option<f64>,
-        /// Likelihood score (numeric)
-        #[arg(long)]
-        likelihood: Option<f64>,
-        /// Status
-        #[arg(long, value_enum, ignore_case = true)]
-        status: Option<RiskStatus>,
-        /// Vendor this risk relates to (makes it an external risk)
-        #[arg(long)]
-        vendor_id: Option<u64>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a risk
-    Update {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-        #[arg(long)]
-        title: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long, value_enum, ignore_case = true)]
-        treatment_plan: Option<RiskTreatmentPlan>,
-        #[arg(long)]
-        impact: Option<f64>,
-        #[arg(long)]
-        likelihood: Option<f64>,
-        #[arg(long, value_enum, ignore_case = true)]
-        status: Option<RiskStatus>,
-        /// Vendor this risk relates to (makes it an external risk)
-        #[arg(long)]
-        vendor_id: Option<u64>,
-    },
-    /// Get risk insights for a register
-    Insights {
-        /// Risk register ID
-        register_id: String,
-    },
-    /// Upload one or more documents to a risk (multipart)
-    Upload {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-        /// Path(s) to the file(s) to upload (space-separated or repeated; at
-        /// least one required). Sent as the spec's `files` multipart parts.
-        #[arg(long = "file", num_args = 1..)]
-        files: Vec<std::path::PathBuf>,
-    },
-    /// Delete a risk
-    Remove {
-        /// Risk register ID
-        register_id: String,
-        /// Risk ID
-        risk_id: String,
-    },
-    /// Search risks across all registers, or within one with --register-id
-    Search(RiskSearchArgs),
-    /// Tickets linked to a risk
-    Ticket {
-        #[command(subcommand)]
-        action: RiskTicketAction,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Controls
-// ---------------------------------------------------------------------------
-
-/// Approval-state filter for `control list` (spec `FilterRequiredApprovalsEnum`).
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RequiredApprovals {
-    PrepareForApprovers,
-    NeedsApproval,
-    Approved,
-    ChangesRequested,
-    NoReview,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum ControlAction {
-    /// List controls in a workspace
-    List {
-        /// Workspace ID
-        workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-        /// Filter by approval state (spec param `requiredApprovals`)
-        #[arg(long, value_enum, ignore_case = true)]
-        required_approvals: Option<RequiredApprovals>,
-    },
-    /// Get a control by ID
-    Get {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control ID
-        control_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create a control in a workspace (supports multipart --file)
-    Create {
-        /// Workspace ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        workspace_id: Option<String>,
-        /// Control name (required unless --example)
-        #[arg(long)]
-        name: Option<String>,
-        /// Description (required unless --example)
-        #[arg(long)]
-        description: Option<String>,
-        /// Control code (required unless --example)
-        #[arg(long)]
-        code: Option<String>,
-        /// Guiding question
-        #[arg(long)]
-        question: Option<String>,
-        /// Activity description
-        #[arg(long)]
-        activity: Option<String>,
-        /// External evidence metadata: a JSON array, sent as the string field
-        /// `externalEvidenceMetadata` (default `[]`: no evidence)
-        #[arg(long, default_value = "[]")]
-        external_evidence_metadata: String,
-        /// Base64 evidence files: a JSON array, sent as the string field
-        /// `base64Files` (default `[]`: no evidence)
-        #[arg(long, default_value = "[]")]
-        base64_files: String,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a control
-    Update {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control ID
-        control_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long)]
-        question: Option<String>,
-        #[arg(long)]
-        activity: Option<String>,
-    },
-    /// List requirements mapped to a control
-    Requirements {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control ID
-        control_id: String,
-    },
-    /// Compare control-requirement mappings in a workspace
-    Compare {
-        /// Workspace ID
-        workspace_id: String,
-        /// Control IDs to compare (space-separated or repeated; at least one
-        /// required). Sent as the spec's `controlIds[]` query parameter.
-        #[arg(long, num_args = 1..)]
-        control_ids: Vec<u64>,
-    },
-    /// Tickets linked to a control
-    Ticket {
-        #[command(subcommand)]
-        action: ControlTicketAction,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Devices
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum DeviceDocumentType {
-    PasswordManagerEvidence,
-    AutoUpdatesEvidence,
-    HardDriveEncryptionEvidence,
-    AntivirusEvidence,
-    LockScreenEvidence,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum DeviceAction {
-    /// List all devices
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Get a device by ID
-    Get {
-        /// Device ID
-        device_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// List devices for a personnel member
-    ForPersonnel {
-        /// Personnel ID
-        personnel_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// List apps installed on a device
-    Apps {
-        /// Device ID
-        device_id: String,
-    },
-    /// Upload a document for a device (multipart)
-    Upload {
-        /// Device ID
-        device_id: String,
-        /// Path to the file to upload
-        #[arg(long)]
-        file: std::path::PathBuf,
-        /// Document type (required by the spec)
-        #[arg(long = "type", value_enum, ignore_case = true)]
-        doc_type: DeviceDocumentType,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Policies
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum PolicySourceType {
-    Uploaded,
-    External,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum PolicyAction {
-    /// List all policies
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Get a policy by ID
-    Get {
-        /// Policy ID
-        policy_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create a policy (supports multipart --file for uploaded policies)
-    Create {
-        /// Policy name (required unless --example)
-        #[arg(long)]
-        name: Option<String>,
-        /// Owner personnel ID (required unless --example)
-        #[arg(long)]
-        owner_id: Option<u64>,
-        /// Source type (required unless --example)
-        #[arg(long, value_enum, ignore_case = true)]
-        source_type: Option<PolicySourceType>,
-        /// Description (required unless --example)
-        #[arg(long)]
-        description: Option<String>,
-        /// Renewal date, ISO 8601 e.g. 2026-01-01 (required unless --example)
-        #[arg(long)]
-        renewal_date: Option<String>,
-        /// Path to a file to upload (for UPLOADED source type; multipart)
-        #[arg(long)]
-        file: Option<std::path::PathBuf>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a policy
-    Update {
-        /// Policy ID
-        policy_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        owner_id: Option<u64>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long)]
-        renewal_date: Option<String>,
-    },
-    /// List available actions on a policy
-    Actions {
-        /// Policy ID
-        policy_id: String,
-    },
-    /// List policy versions
-    Versions {
-        /// Policy ID
-        policy_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Get a specific policy version, or create one / replace its file
-    #[command(args_conflicts_with_subcommands = true, subcommand_negates_reqs = true)]
-    Version {
-        /// Policy ID
-        #[arg(required = true)]
-        policy_id: Option<String>,
-        /// Version ID
-        #[arg(required = true)]
-        version_id: Option<String>,
-        #[command(subcommand)]
-        action: Option<PolicyVersionAction>,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Evidence Library
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum RenewalScheduleType {
-    OneMonth,
-    TwoMonths,
-    ThreeMonths,
-    SixMonths,
-    OneYear,
-    Custom,
-    None,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum EvidenceAction {
-    /// List evidence library items in a workspace
-    List {
-        /// Workspace ID
-        workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Get an evidence library item by ID
-    Get {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create an evidence library item (supports multipart --file)
-    Create {
-        /// Workspace ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        workspace_id: Option<String>,
-        /// Item name
-        #[arg(long)]
-        name: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Renewal schedule type (required with --file or --file-key)
-        #[arg(long, value_enum, ignore_case = true)]
-        renewal_schedule_type: Option<RenewalScheduleType>,
-        /// Date the artifact was filed, YYYY-MM-DD (required with --file or --file-key)
-        #[arg(long)]
-        filed_at: Option<String>,
-        /// Owner user ID (required with --file or --file-key)
-        #[arg(long)]
-        owner_id: Option<u64>,
-        /// Path to a file to upload as the artifact (multipart)
-        #[arg(
-            long,
-            conflicts_with = "file_key",
-            requires = "filed_at",
-            requires = "owner_id",
-            requires = "renewal_schedule_type"
-        )]
-        file: Option<std::path::PathBuf>,
-        /// Pre-uploaded S3 object key to use as the artifact (from `POST /upload-urls`)
-        #[arg(
-            long,
-            requires = "filed_at",
-            requires = "owner_id",
-            requires = "renewal_schedule_type"
-        )]
-        file_key: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update an evidence library item (supports multipart --file)
-    Update {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long, value_enum, ignore_case = true)]
-        renewal_schedule_type: Option<RenewalScheduleType>,
-        /// Path to a file to upload (multipart)
-        #[arg(long)]
-        file: Option<std::path::PathBuf>,
-    },
-    /// Remove an evidence library item
-    Remove {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-    },
-    /// Get a specific version of an evidence library item
-    GetVersion {
-        /// Workspace ID
-        workspace_id: String,
-        /// Evidence library item ID
-        evidence_id: String,
-        /// Version ID
-        version_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Frameworks
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum FrameworkAction {
-    /// List frameworks in a workspace
-    List {
-        /// Workspace ID
-        workspace_id: String,
-    },
-    /// Create a framework
-    Create {
-        /// Workspace ID (required unless --example)
-        #[arg(required_unless_present = "example")]
-        workspace_id: Option<String>,
-        /// Framework name
-        #[arg(long)]
-        name: Option<String>,
-        /// Short name / acronym
-        #[arg(long)]
-        short_name: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a framework
-    Update {
-        /// Workspace ID
-        workspace_id: String,
-        /// Framework ID
-        framework_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-    },
-    /// List requirements for a framework
-    Requirements {
-        /// Workspace ID
-        workspace_id: String,
-        /// Framework ID
-        framework_id: String,
-    },
-    /// A single framework requirement
-    Requirement {
-        #[command(subcommand)]
-        action: FrameworkRequirementAction,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Assets
-// ---------------------------------------------------------------------------
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum AssetType {
-    Physical,
-    Virtual,
-}
-
-#[derive(ValueEnum, Clone, Debug)]
-#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum AssetClassType {
-    Hardware,
-    Policy,
-    Document,
-    Personnel,
-    Software,
-    Code,
-    Container,
-    Compute,
-    Networking,
-    Database,
-    Storage,
-}
-
-#[derive(Subcommand, Debug)]
-pub enum AssetAction {
-    /// List all assets
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Stop after this many items (pages stop as soon as it is reached)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        limit: Option<u64>,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Get an asset by ID
-    Get {
-        /// Asset ID
-        asset_id: String,
-        /// Sub-collections to expand (space-separated, repeatable)
-        #[arg(long, num_args = 1..)]
-        expand: Vec<String>,
-    },
-    /// Create an asset
-    Create {
-        /// Asset name (required unless --example)
-        #[arg(long)]
-        name: Option<String>,
-        /// Description (required unless --example)
-        #[arg(long)]
-        description: Option<String>,
-        /// Asset type, PHYSICAL or VIRTUAL (required unless --example)
-        #[arg(long, value_enum, ignore_case = true)]
-        asset_type: Option<AssetType>,
-        /// Asset class types (space-separated or repeated; at least one
-        /// required unless --example)
-        #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
-        asset_class_types: Vec<AssetClassType>,
-        /// Owner personnel ID (required unless --example)
-        #[arg(long)]
-        owner_id: Option<u64>,
-        /// Free-form notes
-        #[arg(long)]
-        notes: Option<String>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update an asset
-    Update {
-        /// Asset ID
-        asset_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        #[arg(long, value_enum, ignore_case = true)]
-        asset_type: Option<AssetType>,
-        #[arg(long)]
-        notes: Option<String>,
-    },
-    /// Delete an asset by ID
-    Remove {
-        /// Asset ID
-        asset_id: String,
-    },
-}
-
-// ---------------------------------------------------------------------------
 // Company
 // ---------------------------------------------------------------------------
 
@@ -1023,134 +417,22 @@ pub enum CompanyAction {
 // Workspaces
 // ---------------------------------------------------------------------------
 
+/// Sub-collections `workspace list` can expand (spec `WorkspaceExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum WorkspaceExpand {
+    Frameworks,
+    PersonnelScope,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum WorkspaceAction {
     /// List all workspaces
-    List,
-}
-
-// ---------------------------------------------------------------------------
-// Risk Registers
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum RegisterAction {
-    /// List all risk registers
-    List,
-    /// Get a risk register by ID
-    Get {
-        /// Risk register ID
-        register_id: String,
-    },
-    /// Create a risk register
-    Create {
-        /// Register name
-        #[arg(long)]
-        name: Option<String>,
-        /// Description
-        #[arg(long)]
-        description: Option<String>,
-        /// Owner personnel IDs (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--owner-ids`) to clear.
-        #[arg(long, num_args = 0..)]
-        owner_ids: Option<Vec<u64>>,
-        /// Workspace IDs to associate (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--workspace-ids`) to clear.
-        #[arg(long, num_args = 0..)]
-        workspace_ids: Option<Vec<u64>>,
-        /// Print a JSON skeleton and exit (no API call)
-        #[arg(long)]
-        example: bool,
-    },
-    /// Update a risk register
-    Update {
-        /// Risk register ID
-        register_id: String,
-        #[arg(long)]
-        name: Option<String>,
-        #[arg(long)]
-        description: Option<String>,
-        /// Owner personnel IDs (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--owner-ids`) to clear all.
-        #[arg(long, num_args = 0..)]
-        owner_ids: Option<Vec<u64>>,
-        /// Workspace IDs to associate (space-separated or repeated).
-        /// Omit to leave unset; pass with no values (`--workspace-ids`) to clear all.
-        #[arg(long, num_args = 0..)]
-        workspace_ids: Option<Vec<u64>>,
-    },
-    /// Delete a risk register by ID
-    Remove {
-        /// Risk register ID
-        register_id: String,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Users and Roles
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum UserAction {
-    /// List all users
     List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-    },
-    /// Get a user by ID
-    Get {
-        /// User ID
-        user_id: String,
-    },
-    /// List all roles
-    Roles,
-    /// Get a role by ID
-    Role {
-        /// Role ID
-        role_id: String,
-    },
-    /// List users assigned to a role
-    RoleUsers {
-        /// Role ID
-        role_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-    },
-}
-
-// ---------------------------------------------------------------------------
-// Events
-// ---------------------------------------------------------------------------
-
-#[derive(Subcommand, Debug)]
-pub enum EventAction {
-    /// List all events
-    List {
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
-        /// Stop after this many items (pages stop as soon as it is reached)
-        #[arg(long, value_parser = clap::value_parser!(u64).range(1..))]
-        limit: Option<u64>,
-    },
-    /// Get an event by ID
-    Get {
-        /// Event ID
-        event_id: String,
-    },
-}
-
-#[derive(Subcommand, Debug)]
-pub enum FrameworkRequirementAction {
-    /// List controls mapped to a framework requirement
-    Controls {
-        /// Workspace ID
-        workspace_id: String,
-        /// Framework ID
-        framework_id: String,
-        /// Requirement ID
-        requirement_id: String,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<WorkspaceExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
 }

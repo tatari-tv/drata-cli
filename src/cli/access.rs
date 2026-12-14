@@ -4,6 +4,7 @@
 //! (`/access-review-periods`), which scopes applications in and assigns their
 //! reviewers. Only one review period may be active on the account at a time.
 
+use super::ListArgs;
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Review period statuses a list can filter on (spec `AccessReviewPeriodStatusEnum`).
@@ -23,8 +24,8 @@ pub enum AccessReviewActionKind {
     Complete,
 }
 
-/// One reviewable user for `app users set`, parsed from
-/// `IDENTITY_ID:USERNAME:EMAIL`. Roles come from `--role`.
+/// One reviewable user for `app users set`, taken from `--user IDENTITY_ID
+/// USERNAME EMAIL`. Roles come from `--role`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ReviewUser {
     pub identity_id: String,
@@ -32,7 +33,7 @@ pub struct ReviewUser {
     pub email: String,
 }
 
-/// One role for one `app users set` user, parsed from `IDENTITY_ID:ROLE`.
+/// One role for one `app users set` user, taken from `--role IDENTITY_ID ROLE`.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoleGrant {
     pub identity_id: String,
@@ -47,43 +48,51 @@ pub struct ReviewedApplication {
     pub reviewer_ids: Vec<u64>,
 }
 
-const USER_USAGE: &str = "expected IDENTITY_ID:USERNAME:EMAIL (roles go in --role IDENTITY_ID:ROLE)";
-
-/// Parse `--user IDENTITY_ID:USERNAME:EMAIL`: exactly three non-empty parts.
-/// A fourth part is rejected rather than folded into the email, so a role
-/// typed into `--user` fails loudly instead of corrupting the address.
-pub fn review_user(raw: &str) -> Result<ReviewUser, String> {
-    let parts: Vec<&str> = raw.split(':').map(str::trim).collect();
-    let [identity_id, username, email] = parts.as_slice() else {
-        return Err(format!("`{raw}` has {} `:`-separated parts; {USER_USAGE}", parts.len()));
-    };
-    for (what, part) in [("identity id", identity_id), ("username", username), ("email", email)] {
-        if part.is_empty() {
-            return Err(format!("`{raw}` has no {what}; {USER_USAGE}"));
-        }
-    }
-    Ok(ReviewUser {
-        identity_id: identity_id.to_string(),
-        username: username.to_string(),
-        email: email.to_string(),
-    })
+/// Group the flat values of a repeatable `--user IDENTITY_ID USERNAME EMAIL`
+/// into users. Each value is one argv word, taken whole: a `:` or a `,` in an
+/// identity id (an AWS ARN) is never split. Clap hands over exactly three words
+/// per occurrence; an empty one is refused here.
+pub fn review_users(raw: &[String]) -> Result<Vec<ReviewUser>, String> {
+    raw.chunks(3)
+        .map(|chunk| {
+            let [identity_id, username, email] = chunk else {
+                return Err(format!(
+                    "--user needs IDENTITY_ID USERNAME EMAIL, got {} values",
+                    chunk.len()
+                ));
+            };
+            for (what, part) in [("identity id", identity_id), ("username", username), ("email", email)] {
+                if part.trim().is_empty() {
+                    return Err(format!("--user `{identity_id}` has an empty {what}"));
+                }
+            }
+            Ok(ReviewUser {
+                identity_id: identity_id.trim().to_string(),
+                username: username.clone(),
+                email: email.clone(),
+            })
+        })
+        .collect()
 }
 
-/// Parse `--role IDENTITY_ID:ROLE`. The spec's roles are free-form strings
-/// (no enum), so everything after the first `:` is the role, taken literally:
-/// a role may contain `:` or `,`, and neither is ever split.
-pub fn role_grant(raw: &str) -> Result<RoleGrant, String> {
-    let usage = "expected IDENTITY_ID:ROLE";
-    let (identity_id, role) = raw
-        .split_once(':')
-        .ok_or_else(|| format!("`{raw}` names no role; {usage}"))?;
-    if identity_id.trim().is_empty() || role.is_empty() {
-        return Err(format!("`{raw}` has an empty identity id or role; {usage}"));
-    }
-    Ok(RoleGrant {
-        identity_id: identity_id.trim().to_string(),
-        role: role.to_string(),
-    })
+/// Group the flat values of a repeatable `--role IDENTITY_ID ROLE` into role
+/// grants. The spec's roles are free-form strings (no enum), so each value is
+/// taken literally: a role may contain `:` or `,`, and neither is ever split.
+pub fn role_grants(raw: &[String]) -> Result<Vec<RoleGrant>, String> {
+    raw.chunks(2)
+        .map(|chunk| {
+            let [identity_id, role] = chunk else {
+                return Err(format!("--role needs IDENTITY_ID ROLE, got {} values", chunk.len()));
+            };
+            if identity_id.trim().is_empty() || role.is_empty() {
+                return Err(format!("--role `{identity_id}` has an empty identity id or role"));
+            }
+            Ok(RoleGrant {
+                identity_id: identity_id.trim().to_string(),
+                role: role.clone(),
+            })
+        })
+        .collect()
 }
 
 /// Parse `--application APPLICATION_ID:REVIEWER_ID[:REVIEWER_ID...]`. Every
@@ -131,7 +140,10 @@ pub enum AccessReviewAction {
 #[derive(Subcommand, Debug)]
 pub enum AccessReviewAppAction {
     /// List Access Review Applications
-    List,
+    List {
+        #[command(flatten)]
+        list: ListArgs,
+    },
     /// Get one Access Review Application
     Get {
         /// Application ID
@@ -140,15 +152,15 @@ pub enum AccessReviewAppAction {
     /// Create a manually-managed Access Review Application (load users with `users set`)
     Create {
         /// Application name (max 191 chars)
-        #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, required_unless_present_any = ["data", "example"])]
         name: Option<String>,
         /// Vendor URL (max 191 chars)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         website_url: Option<String>,
         /// Drata user IDs to assign as the default reviewers (space-separated)
-        #[arg(long = "reviewer-id", num_args = 1.., conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long = "reviewer-id", num_args = 1.., required_unless_present_any = ["data", "example"])]
         reviewer_ids: Vec<u64>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -161,18 +173,18 @@ pub enum AccessReviewAppAction {
         #[arg(required_unless_present = "example")]
         application_id: Option<u64>,
         /// New name (manually-managed applications only)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         name: Option<String>,
         /// New vendor URL (manually-managed applications only)
-        #[arg(long, conflicts_with_all = ["data", "clear_website_url"])]
+        #[arg(long, conflicts_with = "clear_website_url")]
         website_url: Option<String>,
         /// Clear the vendor URL (sends null)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         clear_website_url: bool,
         /// Drata user IDs that replace the default reviewers (space-separated)
-        #[arg(long = "reviewer-id", num_args = 1.., conflicts_with = "data")]
+        #[arg(long = "reviewer-id", num_args = 1..)]
         reviewer_ids: Vec<u64>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -197,19 +209,21 @@ pub enum AccessReviewAppUsersAction {
     List {
         /// Application ID
         application_id: u64,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Replace the application's full user list: users omitted from it are removed
     Set {
         /// Application ID (required unless --example)
         #[arg(required_unless_present = "example")]
         application_id: Option<u64>,
-        /// Users as IDENTITY_ID:USERNAME:EMAIL (space-separated); the complete set
-        #[arg(long = "user", value_name = "USER", num_args = 1.., value_parser = review_user, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
-        users: Vec<ReviewUser>,
-        /// Roles as IDENTITY_ID:ROLE, one per value (space-separated); the role is taken literally
-        #[arg(long = "role", value_name = "ROLE", num_args = 1.., value_parser = role_grant, conflicts_with = "data")]
-        roles: Vec<RoleGrant>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// A user as three values: <IDENTITY_ID> <USERNAME> <EMAIL>. Repeatable; the complete set. Values are taken whole, `:` included
+        #[arg(long = "user", num_args = 3, value_names = ["IDENTITY_ID", "USERNAME", "EMAIL"], action = clap::ArgAction::Append, required_unless_present_any = ["data", "example"])]
+        users: Vec<String>,
+        /// A role as two values: <IDENTITY_ID> <ROLE>. Repeatable; the identity must be named by a --user. The role is taken literally
+        #[arg(long = "role", num_args = 2, value_names = ["IDENTITY_ID", "ROLE"], action = clap::ArgAction::Append)]
+        roles: Vec<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -253,6 +267,8 @@ pub enum AccessReviewPeriodAction {
         /// Only active or only completed periods
         #[arg(long, value_enum, ignore_case = true)]
         status: Option<AccessReviewPeriodStatus>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a review period and the applications scoped into it
     Get {
@@ -262,15 +278,15 @@ pub enum AccessReviewPeriodAction {
     /// Start a review period (only one may be active on the account at a time)
     Create {
         /// Starting date-time, e.g. 2026-11-01T00:00:00Z
-        #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, required_unless_present_any = ["data", "example"])]
         starting_date: Option<String>,
         /// Ending date-time, e.g. 2026-12-01T00:00:00Z
-        #[arg(long, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, required_unless_present_any = ["data", "example"])]
         ending_date: Option<String>,
         /// Applications to review, as APPLICATION_ID:REVIEWER_ID[:REVIEWER_ID...] (space-separated)
-        #[arg(long = "application", value_name = "APPLICATION", num_args = 1.., value_parser = reviewed_application, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long = "application", value_name = "APPLICATION", num_args = 1.., value_parser = reviewed_application, required_unless_present_any = ["data", "example"])]
         applications: Vec<ReviewedApplication>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -282,9 +298,9 @@ pub enum AccessReviewPeriodAction {
         #[command(flatten)]
         target: ExamplePeriodRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<AccessReviewActionKind>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -312,9 +328,9 @@ pub enum AccessReviewPeriodAppAction {
         #[command(flatten)]
         target: ExamplePeriodAppRef,
         /// Drata user IDs that replace the reviewers (space-separated)
-        #[arg(long = "reviewer-id", num_args = 1.., conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long = "reviewer-id", num_args = 1.., required_unless_present_any = ["data", "example"])]
         reviewer_ids: Vec<u64>,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -326,12 +342,12 @@ pub enum AccessReviewPeriodAppAction {
         #[command(flatten)]
         target: ExamplePeriodAppRef,
         /// Action to run (required unless --data/--example)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data", required_unless_present_any = ["data", "example"])]
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
         action: Option<AccessReviewActionKind>,
         /// Mark every still NOT_REVIEWED user OUT_OF_SCOPE (without it, the server answers 409 while any remain)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         mark_unreviewed_out_of_scope: bool,
-        /// Full JSON body: inline, @file or - for stdin
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -339,5 +355,10 @@ pub enum AccessReviewPeriodAppAction {
         example: bool,
     },
     /// List the users under review in an application, with each user's decision
-    Users(PeriodAppRef),
+    Users {
+        #[command(flatten)]
+        target: PeriodAppRef,
+        #[command(flatten)]
+        list: ListArgs,
+    },
 }

@@ -1,5 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
+use serde_json::json;
 use std::io::Write;
 
 fn upload(name: &str, content_type: &str) -> UploadFile {
@@ -13,7 +14,7 @@ fn upload(name: &str, content_type: &str) -> UploadFile {
 #[test]
 fn request_body_with_file_carries_name_and_content_type() {
     let f = upload("report.pdf", "application/pdf");
-    let body = build_request_body(UploadPurpose::Evidence, Some(1), Some(&f)).unwrap();
+    let body = build_request_body(Some(UploadPurpose::Evidence), Some(1), Some(&f), Flags::new(), None).unwrap();
     assert_eq!(
         body,
         json!({"purpose": "evidence", "workspaceId": 1, "fileName": "report.pdf", "contentType": "application/pdf"})
@@ -22,13 +23,13 @@ fn request_body_with_file_carries_name_and_content_type() {
 
 #[test]
 fn request_body_without_file_has_no_file_fields() {
-    let body = build_request_body(UploadPurpose::Evidence, Some(3), None).unwrap();
+    let body = build_request_body(Some(UploadPurpose::Evidence), Some(3), None, Flags::new(), None).unwrap();
     assert_eq!(body, json!({"purpose": "evidence", "workspaceId": 3}));
 }
 
 #[test]
 fn evidence_purpose_requires_workspace() {
-    let err = build_request_body(UploadPurpose::Evidence, None, None).unwrap_err();
+    let err = build_request_body(Some(UploadPurpose::Evidence), None, None, Flags::new(), None).unwrap_err();
     assert!(
         err.to_string().contains("--purpose evidence requires --workspace"),
         "{err}"
@@ -64,4 +65,18 @@ fn load_file_missing_errors() {
 fn response_str_missing_field_errors() {
     let err = response_str(&json!({"objectKey": "k"}), "presignedUrl").unwrap_err();
     assert!(err.to_string().contains("presignedUrl"), "{err}");
+}
+
+#[test]
+fn browser_flags_join_the_body() {
+    let mut browser = Flags::new();
+    browser
+        .set("includeWebUploadUrl", true)
+        .set("addToEvidenceId", 9)
+        .set("multiArtifact", true);
+    let body = build_request_body(Some(UploadPurpose::Evidence), Some(1), None, browser, None).unwrap();
+    assert_eq!(
+        body,
+        json!({"includeWebUploadUrl": true, "addToEvidenceId": 9, "multiArtifact": true, "purpose": "evidence", "workspaceId": 1})
+    );
 }

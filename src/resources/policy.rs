@@ -1,91 +1,233 @@
 //! `drata policy ...` - policies.
 //!
 //! Paths: `/policies` (list/create), `/policies/{policyId}` (get/update),
-//! plus sub-resources (actions, versions, approval-configuration).
-//! Confirmed camelCase: `ownerId`, `sourceType`, `renewalDate`, `policyVersionId`.
-//! Enum field promoted to `clap::ValueEnum`: `sourceType` (UPLOADED/EXTERNAL).
+//! plus sub-resources (actions, versions, approval configuration, owner).
 //!
-//! Phase 4 adds: `--all` NDJSON streaming, `--expand`, confirm-on-mutation,
-//! and `--file` multipart upload (for UPLOADED source type on create).
+//! `create` takes one content source: UPLOADED with `--file` (multipart) or
+//! EXTERNAL with `--external-file-id` (JSON). `update` has no owner flag:
+//! `ownerId` is not a field of the modify body, and the owner changes through
+//! `PUT /policies/{policyId}/owner`. Custom fields (`customFields`, an array of
+//! objects) go in `--data` on both.
 
-use crate::cli::{PolicyAction, PolicySourceType};
+use crate::cli::{PolicyAction, PolicyCreateArgs, PolicySourceType, PolicyUpdateArgs};
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::expand::append_expand;
+use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
+use crate::path;
+use crate::query::{QueryPath, wire_name};
+use crate::resources::list::print_list;
 use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
-use std::io;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &PolicyAction) -> Option<Result<String>> {
     match action {
-        PolicyAction::Create { example: true, .. } => Some(example_skeleton("POST", "/policies")),
+        PolicyAction::Create(args) if args.example => Some(create_example()),
         PolicyAction::Version { action: Some(sub), .. } => version::example_if_requested(sub),
+        PolicyAction::RunAction { example, .. } => approval::example_if_requested(Some(*example), None, None),
+        PolicyAction::ApprovalConfiguration { action } => approval::example_if_requested(None, Some(action), None),
+        PolicyAction::Owner { action } => approval::example_if_requested(None, None, Some(action)),
         _ => None,
     }
 }
 
-fn example_skeleton(method: &str, path: &str) -> Result<String> {
-    spec::example_for_operation(crate::backend::Backend::Drata, method, path)?
-        .ok_or_else(|| eyre::eyre!("operation `{} {}` has no JSON request body", method, path))
+/// The `create --example` skeleton: the spec's example with `sourceType`
+/// EXTERNAL. The spec's example pairs UPLOADED with an `externalFileId`, which
+/// no request can send: UPLOADED needs a file part (multipart), and the JSON
+/// body this skeleton feeds through `--data` is the EXTERNAL shape.
+fn create_example() -> Result<String> {
+    let text = spec::example_for_operation(crate::backend::Backend::Drata, "POST", "/policies")?
+        .ok_or_else(|| eyre::eyre!("operation `POST /policies` has no JSON request body"))?;
+    let mut example: Value = serde_json::from_str(&text)?;
+    example["sourceType"] = json!("EXTERNAL");
+    Ok(format!("{}\n", serde_json::to_string_pretty(&example)?))
+}
+
+/// The request body `create` sends: a file part forces multipart, anything else is JSON.
+#[derive(Debug)]
+pub enum Payload {
+    Multipart(Multipart),
+    Json(Value),
+}
+
+/// The `create` body: `--data` merged with the given flags, checked against
+/// the spec's required fields and its per-source rules before any confirm.
+/// `--file` excludes `--data` (clap), so a multipart body is the flags alone.
+pub fn build_create(args: &PolicyCreateArgs) -> Result<Payload> {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", args.name.as_deref())
+        .set_opt("ownerId", args.owner_id)
+        .set_opt("sourceType", args.source_type.as_ref().map(source_type_str))
+        .set_opt("description", args.description.as_deref())
+        .set_opt("renewalDate", args.renewal_date.as_deref())
+        .set_opt("externalFileId", args.external_file_id)
+        .set_opt("fileName", args.file_name.as_deref())
+        .set_opt("disclaimer", args.disclaimer.as_deref())
+        .set_opt("requiresAcknowledgement", args.requires_acknowledgement)
+        .set_opt("assignedTo", args.assigned_to.as_ref().map(wire_name));
+    if !args.group_ids.is_empty() {
+        flags.set("groupIds", args.group_ids.clone());
+    }
+    let body = data::merge(args.data.as_deref(), DataSource::Any, flags)?;
+    for (key, flag) in [
+        ("name", "--name"),
+        ("ownerId", "--owner-id"),
+        ("sourceType", "--source-type"),
+        ("description", "--description"),
+        ("renewalDate", "--renewal-date"),
+    ] {
+        data::require(&body, key, flag)?;
+    }
+    let external = body.get("externalFileId").is_some_and(|v| !v.is_null());
+    match (body["sourceType"].as_str(), &args.file, external) {
+        (Some("UPLOADED"), None, _) => bail!(
+            "--source-type UPLOADED requires --file: the policy file is a multipart upload \
+             (for an existing external file, use --source-type EXTERNAL --external-file-id <ID>)"
+        ),
+        (Some("UPLOADED"), Some(_), true) => bail!("--external-file-id is only valid with --source-type EXTERNAL"),
+        (Some("EXTERNAL"), Some(_), _) => bail!(
+            "--file is only valid with --source-type UPLOADED; an EXTERNAL policy references an \
+             existing file with --external-file-id and takes no upload"
+        ),
+        (Some("EXTERNAL"), None, false) => bail!("--source-type EXTERNAL requires --external-file-id"),
+        _ => {}
+    }
+    check_groups(&body)?;
+    let Some(file) = &args.file else {
+        return Ok(Payload::Json(body));
+    };
+    let mut form = Multipart::single("file", file);
+    form.add_body_fields(&body)?;
+    Ok(Payload::Multipart(form))
+}
+
+/// The `update` body: `--data` merged with the given flags. Pure.
+pub fn build_update(args: &PolicyUpdateArgs) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", args.name.as_deref())
+        .set_opt("description", args.description.as_deref())
+        .set_opt("disclaimer", args.disclaimer.as_deref())
+        .set_if("disclaimer", args.clear_disclaimer, Value::Null)
+        .set_opt("renewalDate", args.renewal_date.as_deref())
+        .set_opt("renewalSchedule", args.renewal_schedule.as_ref().map(wire_name))
+        .set_opt("assignedTo", args.assigned_to.as_ref().map(wire_name))
+        .set_opt("notifyGroups", args.notify_groups);
+    if !args.group_ids.is_empty() {
+        flags.set("groupIds", args.group_ids.clone());
+    }
+    if !args.control_ids.is_empty() {
+        flags.set("controlIds", args.control_ids.clone());
+    }
+    let body = data::merge(args.data.as_deref(), DataSource::Any, flags)?;
+    let given = |k: &str| body.get(k).is_some_and(|v| !v.is_null());
+    if given("renewalDate") && given("renewalSchedule") {
+        bail!(
+            "--renewal-date and --renewal-schedule are mutually exclusive (the server computes the date from the schedule)"
+        );
+    }
+    check_groups(&body)?;
+    Ok(body)
+}
+
+/// `assignedTo: GROUP` needs a non-empty `groupIds`, the spec's rule on both
+/// create and modify. Pure.
+fn check_groups(body: &Value) -> Result<()> {
+    let groups = body
+        .get("groupIds")
+        .and_then(Value::as_array)
+        .is_some_and(|g| !g.is_empty());
+    if body.get("assignedTo").and_then(Value::as_str) == Some("GROUP") && !groups {
+        bail!("--assigned-to GROUP requires --group-id (or `groupIds` in --data)");
+    }
+    Ok(())
 }
 
 pub async fn handle(action: &PolicyAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
-        PolicyAction::List { all, expand } => list(client, config, *all, expand).await,
-        PolicyAction::Get { policy_id, expand } => get(client, config, policy_id, expand).await,
-        PolicyAction::Create {
+        PolicyAction::List {
             name,
-            owner_id,
-            source_type,
-            description,
-            renewal_date,
-            file,
-            example: _,
+            status,
+            reviewer_user_id,
+            reviewer_status,
+            expand,
+            list: list_args,
         } => {
-            create(
-                client,
-                config,
-                confirm,
-                name.as_deref(),
-                *owner_id,
-                source_type.as_ref(),
-                description.as_deref(),
-                renewal_date.as_deref(),
-                file.as_deref(),
-            )
-            .await
+            debug!(expand_len = expand.len(), "policy list");
+            let mut q = QueryPath::new("/policies");
+            q.push_opt("name", name.as_deref())
+                .push_each("statuses[]", status.iter().map(wire_name))
+                .push_opt("reviewerUserId", reviewer_user_id.as_deref())
+                .push_each("reviewerStatus[]", reviewer_status.iter().map(wire_name))
+                .push_each("expand[]", expand.iter().map(wire_name));
+            print_list(client, config, &q.finish(), list_args).await
         }
-        PolicyAction::Update {
-            policy_id,
-            name,
-            owner_id,
-            description,
-            renewal_date,
-        } => {
-            update(
-                client,
-                config,
-                confirm,
-                policy_id,
-                name.as_deref(),
-                *owner_id,
-                description.as_deref(),
-                renewal_date.as_deref(),
-            )
-            .await
+        PolicyAction::Get { policy_id, expand } => {
+            let mut q = QueryPath::new(path::build("/policies/{policyId}", &[&policy_id])?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            get(client, config, &q.finish()).await
         }
+        PolicyAction::Create(args) => create(client, config, confirm, args).await,
+        PolicyAction::Update(args) => update(client, config, confirm, args).await,
         PolicyAction::Actions { policy_id } => actions(client, config, policy_id).await,
-        PolicyAction::Versions { policy_id, expand } => versions(client, config, policy_id, expand).await,
+        PolicyAction::RunAction {
+            policy_id,
+            action,
+            reason,
+            override_reason,
+            data,
+            ..
+        } => {
+            let policy_id = policy_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("`run-action` requires <POLICY_ID>"))?;
+            client.require_writes("POST", &path::build("/policies/{policyId}/actions", &[&policy_id])?)?;
+            let body = approval::build_run_action(
+                action.as_ref(),
+                reason.as_deref(),
+                override_reason.as_deref(),
+                data.as_deref(),
+            )?;
+            approval::run_action(client, config, confirm, policy_id, body).await
+        }
+        PolicyAction::ApprovalConfiguration { action } => {
+            approval::approval_configuration(action, client, config, confirm).await
+        }
+        PolicyAction::Owner { action } => approval::owner(action, client, config, confirm).await,
+        PolicyAction::Versions {
+            policy_id,
+            version,
+            current,
+            status,
+            expand,
+            list,
+        } => {
+            debug!(policy_id, expand_len = expand.len(), "policy versions");
+            let mut q = QueryPath::new(path::build("/policies/{policyId}/policy-versions", &[&policy_id])?);
+            q.push_opt("version", *version)
+                .push_opt("current", *current)
+                .push_each("statuses[]", status.iter().map(wire_name))
+                .push_each("expand[]", expand.iter().map(wire_name));
+            print_list(client, config, &q.finish(), list).await
+        }
         PolicyAction::Version { action: Some(sub), .. } => version::handle(sub, client, config, confirm).await,
         PolicyAction::Version {
             policy_id: Some(policy_id),
             version_id: Some(version_id),
+            expand,
             action: None,
-        } => get_version(client, config, policy_id, version_id).await,
+        } => {
+            let mut q = QueryPath::new(path::build(
+                "/policies/{policyId}/policy-versions/{policyVersionId}",
+                &[&policy_id, &version_id],
+            )?);
+            q.push_each("expand[]", expand.iter().map(wire_name));
+            get(client, config, &q.finish()).await
+        }
         PolicyAction::Version { .. } => bail!("`policy version` requires <policy_id> <version_id> or a subcommand"),
     }
 }
@@ -95,116 +237,39 @@ pub async fn handle(action: &PolicyAction, client: &DrataClient, config: &Config
 // ---------------------------------------------------------------------------
 
 #[instrument(skip(client, config))]
-async fn list(client: &DrataClient, config: &Config, all: bool, expand: &[String]) -> Result<()> {
-    debug!(all, expand_len = expand.len(), "policy list");
-    let base = append_expand("/policies", expand);
-    if all {
-        let mut stdout = io::stdout();
-        client.stream_all(&base, &mut stdout).await?;
-    } else {
-        let items = client.get_all(&base).await?;
-        let result = json!({ "data": items });
-        print_value(&result, &config.output_format);
-    }
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, policy_id: &str, expand: &[String]) -> Result<()> {
-    debug!(policy_id, expand_len = expand.len(), "policy get");
-    let path = append_expand(&format!("/policies/{}", policy_id), expand);
-    let resp = client.get(&path).await?;
+async fn get(client: &DrataClient, config: &Config, path: &str) -> Result<()> {
+    debug!(path, "policy get");
+    let resp = client.get(path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
-async fn create(
-    client: &DrataClient,
-    config: &Config,
-    confirm: &ConfirmFn,
-    name: Option<&str>,
-    owner_id: Option<u64>,
-    source_type: Option<&PolicySourceType>,
-    description: Option<&str>,
-    renewal_date: Option<&str>,
-    file: Option<&std::path::Path>,
-) -> Result<()> {
-    debug!(has_file = file.is_some(), "policy create");
-    // Spec requires name, ownerId, sourceType, renewalDate, and description for
-    // both the JSON and multipart shapes. Validate before confirming.
-    let name = name.ok_or_else(|| eyre::eyre!("`drata policy create` requires --name (or use --example)"))?;
-    let owner_id =
-        owner_id.ok_or_else(|| eyre::eyre!("`drata policy create` requires --owner-id (or use --example)"))?;
-    let source_type =
-        source_type.ok_or_else(|| eyre::eyre!("`drata policy create` requires --source-type (or use --example)"))?;
-    let description =
-        description.ok_or_else(|| eyre::eyre!("`drata policy create` requires --description (or use --example)"))?;
-    let renewal_date =
-        renewal_date.ok_or_else(|| eyre::eyre!("`drata policy create` requires --renewal-date (or use --example)"))?;
-    let source_type_value = source_type_str(source_type);
-
+#[instrument(skip_all)]
+async fn create(client: &DrataClient, config: &Config, confirm: &ConfirmFn, args: &PolicyCreateArgs) -> Result<()> {
+    client.require_writes("POST", "/policies")?;
+    let payload = build_create(args)?;
+    debug!(multipart = matches!(payload, Payload::Multipart(_)), "policy create");
     if !confirm("POST", "/policies")? {
         bail!("aborted");
     }
-    // When a file is provided, use multipart upload. --file is only valid with
-    // sourceType UPLOADED (or when sourceType is omitted, implying UPLOADED).
-    // EXTERNAL policies use an externalFileId, not a file upload.
-    if let Some(path) = file {
-        if let PolicySourceType::External = source_type {
-            bail!(
-                "--file is only valid for UPLOADED policies. \
-                 EXTERNAL policies reference an existing file via --source-type external \
-                 and do not accept a file upload. Remove --file or change --source-type."
-            );
-        }
-        let mut form = Multipart::single("file", path);
-        form.add_field("name", name)
-            .add_field("ownerId", owner_id.to_string())
-            .add_field("sourceType", source_type_value)
-            .add_field("description", description)
-            .add_field("renewalDate", renewal_date);
-        let result = client.post_multipart("/policies", &form).await?;
-        print_value(&result, &config.output_format);
-        return Ok(());
-    }
-    let body = json!({
-        "name": name,
-        "ownerId": owner_id,
-        "sourceType": source_type_value,
-        "description": description,
-        "renewalDate": renewal_date,
-    });
-    let result = client.post("/policies", body).await?;
+    let result = match payload {
+        Payload::Multipart(form) => client.post_multipart("/policies", &form).await?,
+        Payload::Json(body) => client.post("/policies", body).await?,
+    };
     print_value(&result, &config.output_format);
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
-#[instrument(skip(client, config, confirm))]
-async fn update(
-    client: &DrataClient,
-    config: &Config,
-    confirm: &ConfirmFn,
-    policy_id: &str,
-    name: Option<&str>,
-    owner_id: Option<u64>,
-    description: Option<&str>,
-    renewal_date: Option<&str>,
-) -> Result<()> {
-    debug!(policy_id, "policy update");
-    if !confirm("PUT", &format!("/policies/{}", policy_id))? {
+#[instrument(skip_all)]
+async fn update(client: &DrataClient, config: &Config, confirm: &ConfirmFn, args: &PolicyUpdateArgs) -> Result<()> {
+    let path = path::build("/policies/{policyId}", &[&args.policy_id])?;
+    debug!(path, "policy update");
+    client.require_writes("PUT", &path)?;
+    let body = build_update(args)?;
+    if !confirm("PUT", &path)? {
         bail!("aborted");
     }
-    let mut body = json!({});
-    set_opt(&mut body, "name", name);
-    set_opt(&mut body, "description", description);
-    set_opt(&mut body, "renewalDate", renewal_date);
-    if let Some(id) = owner_id {
-        body["ownerId"] = json!(id);
-    }
-    let result = client.put(&format!("/policies/{}", policy_id), body).await?;
+    let result = client.put(&path, body).await?;
     print_value(&result, &config.output_format);
     Ok(())
 }
@@ -213,40 +278,16 @@ async fn update(
 async fn actions(client: &DrataClient, config: &Config, policy_id: &str) -> Result<()> {
     debug!(policy_id, "policy actions");
     // One unpaginated `{data}` envelope: the op takes no query params, `size` included.
-    let result = client.get(&format!("/policies/{}/actions", policy_id)).await?;
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn versions(client: &DrataClient, config: &Config, policy_id: &str, expand: &[String]) -> Result<()> {
-    debug!(policy_id, expand_len = expand.len(), "policy versions");
-    let base = append_expand(&format!("/policies/{}/policy-versions", policy_id), expand);
-    let all = client.get_all(&base).await?;
-    let result = json!({ "data": all });
-    print_value(&result, &config.output_format);
-    Ok(())
-}
-
-#[instrument(skip(client, config))]
-async fn get_version(client: &DrataClient, config: &Config, policy_id: &str, version_id: &str) -> Result<()> {
-    debug!(policy_id, version_id, "policy version get");
-    let resp = client
-        .get(&format!("/policies/{}/policy-versions/{}", policy_id, version_id))
+    let result = client
+        .get(&path::build("/policies/{policyId}/actions", &[&policy_id])?)
         .await?;
-    print_value(&resp, &config.output_format);
+    print_value(&result, &config.output_format);
     Ok(())
 }
 
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-fn set_opt(body: &mut Value, key: &str, value: Option<&str>) {
-    if let Some(v) = value {
-        body[key] = json!(v);
-    }
-}
 
 fn source_type_str(st: &PolicySourceType) -> &'static str {
     match st {
@@ -255,6 +296,7 @@ fn source_type_str(st: &PolicySourceType) -> &'static str {
     }
 }
 
+pub mod approval;
 pub mod language;
 pub mod version;
 

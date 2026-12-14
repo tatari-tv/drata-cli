@@ -1,10 +1,10 @@
 use super::*;
-use crate::cli::VendorStatus;
+use crate::cli::VendorListStatus;
 
 #[test]
 fn wire_name_is_the_spec_value() {
-    assert_eq!(wire_name(&VendorStatus::OnHold), "ON_HOLD");
-    assert_eq!(wire_name(&VendorStatus::None), "NONE");
+    assert_eq!(wire_name(&VendorListStatus::OnHold), "ON_HOLD");
+    assert_eq!(wire_name(&VendorListStatus::None), "NONE");
 }
 
 #[test]

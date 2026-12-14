@@ -37,11 +37,28 @@ pub fn render(value: &Value, width: usize) -> Option<String> {
 pub enum Table {
     IdentityActions,
     SafebaseAccounts,
+    SafebaseAccount,
     SafebaseMembers,
     SafebaseDocuments,
     SafebaseDocumentTypes,
     SafebaseRequests,
     SafebaseKbEntries,
+}
+
+/// The scalar top-level keys of a list envelope other than `data` and
+/// `pagination`, one `key: value` line each (strings unquoted), in key order.
+/// Empty when there are none. Pure.
+fn envelope_lines(value: &Value) -> String {
+    let Some(obj) = value.as_object() else {
+        return String::new();
+    };
+    obj.iter()
+        .filter(|(k, v)| k.as_str() != "data" && k.as_str() != "pagination" && !v.is_object() && !v.is_array())
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}: {s}\n"),
+            other => format!("{k}: {other}\n"),
+        })
+        .collect()
 }
 
 /// Render `value` with the named table: the same envelope handling as
@@ -50,6 +67,7 @@ pub fn render_as(value: &Value, width: usize, table: Table) -> Option<String> {
     let renderer: RowRenderer = match table {
         Table::IdentityActions => render_identity_actions,
         Table::SafebaseAccounts => safebase::render_accounts,
+        Table::SafebaseAccount => safebase::render_account,
         Table::SafebaseMembers => safebase::render_members,
         Table::SafebaseDocuments => safebase::render_documents,
         Table::SafebaseDocumentTypes => safebase::render_document_types,
@@ -60,14 +78,17 @@ pub fn render_as(value: &Value, width: usize, table: Table) -> Option<String> {
 }
 
 fn render_with(value: &Value, width: usize, pick: impl Fn(&Value) -> Option<RowRenderer>) -> Option<String> {
-    // List envelope: `{ "data": [ {...}, ... ] }`.
+    // List envelope: `{ "data": [ {...}, ... ] }`, plus any scalar envelope
+    // keys (`monitor failures`' `lastCheck`) as `key: value` lines above it.
     if let Some(arr) = value.get("data").and_then(|v| v.as_array()) {
-        if arr.is_empty() {
+        let body = if arr.is_empty() {
             // Render an empty table rather than dumping `[]` as JSON.
-            return Some("(no results)".to_string());
-        }
-        let renderer = pick(&arr[0])?;
-        return Some(renderer(arr, width));
+            "(no results)".to_string()
+        } else {
+            let renderer = pick(&arr[0])?;
+            renderer(arr, width)
+        };
+        return Some(envelope_lines(value) + &body);
     }
 
     // Single-object response (e.g. `get`): wrap as a one-row list.
@@ -328,7 +349,7 @@ fn render_questionnaires(rows: &[Value], width: usize) -> String {
 
 fn render_tickets(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "EXTERNAL_ID", "DONE", "CONNECTION", "CREATED", "UPDATED"],
+        &["ID", "EXTERNAL_ID", "DONE", "CONNECTION_ID", "CREATED", "UPDATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -342,11 +363,11 @@ fn render_tickets(rows: &[Value], width: usize) -> String {
     )
 }
 
-/// One row per requested item of a bulk op, in request order. `ITEM` is the
+/// One row per requested item of a bulk op, in request order. `ITEM_ID` is the
 /// requested target: a failure `id`, a `findingId` or an `exclusionId`.
 fn render_item_results(rows: &[Value], width: usize) -> String {
     render_table(
-        &["STATUS", "OUTCOME", "ITEM", "EXCLUSION_IDS", "ERROR"],
+        &["STATUS", "OUTCOME", "ITEM_ID", "EXCLUSION_IDS", "ERROR"],
         rows,
         &[
             |r| scalar_field(r, "statusCode"),
@@ -374,7 +395,7 @@ fn render_item_results(rows: &[Value], width: usize) -> String {
 
 fn render_compliance_exclusions(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "TARGET", "CHECKS", "REASON", "START", "END"],
+        &["ID", "TARGET_ID", "CHECKS", "REASON", "START", "END"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -393,7 +414,7 @@ fn render_compliance_exclusions(rows: &[Value], width: usize) -> String {
 /// subscription, GCP project). GitLab rows have none, only an expiry.
 fn render_connections(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "ALIAS", "STATE", "TARGET", "TOKEN_EXPIRES", "UPDATED"],
+        &["ID", "ALIAS", "STATE", "TARGET_ID", "TOKEN_EXPIRES", "UPDATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -444,7 +465,7 @@ fn render_scoped_groups(rows: &[Value], width: usize) -> String {
 
 fn render_groups(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "NAME", "EXTERNAL_ID", "CONNECTION", "UPDATED"],
+        &["ID", "NAME", "EXTERNAL_ID", "CONNECTION_ID", "UPDATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -621,7 +642,7 @@ fn render_identities(rows: &[Value], width: usize) -> String {
             "USERNAME",
             "EMAIL",
             "USER_ID",
-            "CONNECTION",
+            "CONNECTION_ID",
             "SERVICE_ACCOUNT",
         ],
         rows,
@@ -677,7 +698,7 @@ fn render_retests(rows: &[Value], width: usize) -> String {
 
 fn render_findings(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "TEXT", "SOURCE", "ASSESSMENT", "CREATED"],
+        &["ID", "TEXT", "SOURCE", "ASSESSMENT_ID", "CREATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -787,7 +808,7 @@ fn render_risk_levels(rows: &[Value], width: usize) -> String {
 
 fn render_criteria_creations(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "WORKSPACE", "STATUS", "CREATED"],
+        &["ID", "WORKSPACE_ID", "STATUS", "CREATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -1067,7 +1088,7 @@ fn render_monitors(rows: &[Value], width: usize) -> String {
 
 fn render_dcf_suggestions(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "REQUEST", "DCF", "CONTROL", "CONFIDENCE", "STATUS"],
+        &["ID", "REQUEST_ID", "DCF_CODE", "CONTROL", "CONFIDENCE", "STATUS"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -1134,8 +1155,22 @@ fn render_security_reviews(rows: &[Value], width: usize) -> String {
 
 type FieldFn = fn(&Value) -> String;
 
-/// Render a table, shrinking the widest column one char at a time until it fits
-/// `width`. Two spaces between columns.
+/// Headers that hold an identifier but are not named `*_ID`: a control or
+/// template code (`code:DCF-37` is a path id form) and a device serial number
+/// (what `custom-connection device upsert` matches on).
+const ID_HEADERS: &[&str] = &["ID", "CODE", "SERIAL"];
+
+/// An id column (`ID`, `EXTERNAL_ID`, `EXCLUSION_IDS`, `TEMPLATE_CODE`,
+/// `ID_HEADERS`): its cells are copied into other commands, so a cut one is
+/// useless. Pure.
+fn is_id_header(header: &str) -> bool {
+    ID_HEADERS.contains(&header) || ["_ID", "_IDS", "_CODE"].iter().any(|s| header.ends_with(s))
+}
+
+/// Render a table, shrinking the widest non-id column one char at a time until
+/// it fits `width`. Id columns are never shrunk: when they alone do not fit,
+/// the line runs past `width` and the terminal wraps it, the id whole. Two
+/// spaces between columns.
 fn render_table(headers: &[&str], rows: &[Value], fields: &[FieldFn], width: usize) -> String {
     let mut grid: Vec<Vec<String>> = Vec::with_capacity(rows.len() + 1);
     grid.push(headers.iter().map(|s| s.to_string()).collect());
@@ -1151,6 +1186,7 @@ fn render_table(headers: &[&str], rows: &[Value], fields: &[FieldFn], width: usi
         }
     }
 
+    let protected: Vec<bool> = headers.iter().map(|h| is_id_header(h)).collect();
     let sep = "  ";
     let sep_total = sep.len() * cols.saturating_sub(1);
     loop {
@@ -1161,7 +1197,7 @@ fn render_table(headers: &[&str], rows: &[Value], fields: &[FieldFn], width: usi
         let widest = widths
             .iter()
             .enumerate()
-            .filter(|(_, w)| **w > 1)
+            .filter(|(i, w)| **w > 1 && !protected[*i])
             .max_by_key(|(_, w)| **w)
             .map(|(i, _)| i);
         match widest {

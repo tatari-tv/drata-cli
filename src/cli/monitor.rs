@@ -1,8 +1,85 @@
 //! clap types for `drata monitor ...`: monitoring tests, their custom-test
 //! recipes, retests, exclusions and codebase exclusions.
 
-use super::MonitorTicketAction;
+use super::{ListArgs, MonitorTicketAction, SortArgs};
 use clap::{Args, Subcommand, ValueEnum};
+
+/// A test's result status (spec `CheckResultStatusEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckResultStatus {
+    Ready,
+    Passed,
+    Failed,
+    Error,
+    Preaudit,
+}
+
+/// A test's system status (spec `CheckStatusEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckStatus {
+    Unused,
+    New,
+    Enabled,
+    Disabled,
+    Testing,
+}
+
+/// The check type of a test's monitor instances (spec `CheckTypeEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum CheckType {
+    Policy,
+    InDrata,
+    Agent,
+    Infrastructure,
+    VersionControl,
+    Identity,
+    Ticketing,
+    Hris,
+    Observability,
+    Custom,
+}
+
+/// Where a test comes from (spec `TestSourceEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum TestSource {
+    Drata,
+    Custom,
+    External,
+    Acorn,
+    DrataLibrary,
+}
+
+/// Sub-collections `monitor list` and `monitor get` can expand (spec
+/// `MonitorExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum MonitorExpand {
+    Controls,
+    MonitorInstances,
+    DisablingUser,
+}
+
+/// Sub-collections `monitor failures` and `monitor passes` can expand (spec
+/// `MonitorTestFailureExpandEnum` and `MonitorTestPassExpandEnum`, the same
+/// value).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum MonitorResultExpand {
+    Tags,
+}
+
+/// Sub-collections `monitor exclusions` can expand (spec
+/// `MonitorExclusionExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum MonitorExclusionExpand {
+    Connection,
+    ExclusionDesignator,
+}
 
 /// The two ids every per-test verb addresses.
 #[derive(Args, Clone, Debug)]
@@ -30,15 +107,29 @@ pub enum MonitorAction {
     List {
         /// Workspace ID
         workspace_id: String,
-        /// Stream all pages as NDJSON instead of buffering
-        #[arg(long)]
-        all: bool,
         /// Filter on draft state (true or false)
         #[arg(long)]
         draft: Option<bool>,
-        /// Filter by test name
+        /// Filter by test name (prefix, case-insensitive)
         #[arg(long)]
         name: Option<String>,
+        /// Only tests with this result status
+        #[arg(long, value_enum, ignore_case = true)]
+        check_result_status: Option<CheckResultStatus>,
+        /// Only tests with this system status
+        #[arg(long, value_enum, ignore_case = true)]
+        check_status: Option<CheckStatus>,
+        /// Only tests whose monitor instances are of this check type
+        #[arg(long = "type", value_enum, ignore_case = true)]
+        check_type: Option<CheckType>,
+        /// Only tests from this source (DRATA built-in, CUSTOM user-created, ...)
+        #[arg(long, value_enum, ignore_case = true)]
+        test_source: Option<TestSource>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Get a monitoring test by ID
     Get {
@@ -46,6 +137,11 @@ pub enum MonitorAction {
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorExpand>,
+        #[command(flatten)]
+        order: SortArgs,
     },
     /// Update a monitoring test
     Update {
@@ -60,8 +156,14 @@ pub enum MonitorAction {
         #[arg(long)]
         enabled: Option<bool>,
         /// Description
-        #[arg(long)]
+        #[arg(long, conflicts_with = "clear_description")]
         description: Option<String>,
+        /// Clear the description (sends `description: null`)
+        #[arg(long)]
+        clear_description: bool,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
     /// List exclusions for a monitoring test
     Exclusions {
@@ -69,20 +171,41 @@ pub enum MonitorAction {
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Only exclusions of this target resource ID
+        #[arg(long)]
+        target_id: Option<String>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorExclusionExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
-    /// List recent failures for a monitoring test
+    /// List recent failures for a monitoring test; prints `{data, lastCheck}`
     Failures {
         /// Workspace ID
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Include excluded failures (each item's `status` says OPEN or EXCLUDED)
+        #[arg(long)]
+        include_exclusions: bool,
+        /// Sub-collections to expand (space-separated; `tags` adds cloud resource tags)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorResultExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
-    /// List recent passes for a monitoring test
+    /// List recent passes for a monitoring test; prints `{data, lastCheck}`
     Passes {
         /// Workspace ID
         workspace_id: String,
         /// Test ID
         test_id: String,
+        /// Sub-collections to expand (space-separated; `tags` adds cloud resource tags)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<MonitorResultExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Tickets linked to a monitoring test
     Ticket {
@@ -95,18 +218,18 @@ pub enum MonitorAction {
         #[arg(required_unless_present = "example")]
         workspace_id: Option<String>,
         /// Test name (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         name: Option<String>,
         /// What the test checks, saved as the description of the evidence it collects
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         description: Option<String>,
         /// Custom Connection IDs the test runs against when the recipe's allConnections is false (space-separated)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         connection_id: Vec<u64>,
         /// The recipe (test logic) as a JSON object: inline, @file, or - for stdin (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         recipe: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -119,9 +242,9 @@ pub enum MonitorAction {
         #[arg(required_unless_present = "example")]
         workspace_id: Option<String>,
         /// The recipe as a JSON object: inline, @file, or - for stdin (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         recipe: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides --recipe)
+        /// Request body: inline JSON, @file, or - for stdin; --recipe, when given, overwrites its `recipe`
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -133,12 +256,12 @@ pub enum MonitorAction {
         #[command(flatten)]
         ids: ExampleMonitorTestIds,
         /// Custom Connection IDs the test runs against when the recipe's allConnections is false (space-separated)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         connection_id: Vec<u64>,
         /// The replacement recipe as a JSON object: inline, @file, or - for stdin (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         recipe: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -166,7 +289,7 @@ pub enum MonitorExclusionAction {
         #[command(flatten)]
         ids: ExampleMonitorTestIds,
         /// Why the failures are excluded, applied to every one (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         reason: Option<String>,
         /// A failure as two values: <id> <connection-id> from `monitor failures`; `null` when its
         /// connectionId is null. Repeatable, 300 at most
@@ -174,11 +297,10 @@ pub enum MonitorExclusionAction {
             long = "failure",
             num_args = 2,
             value_names = ["ID", "CONNECTION_ID"],
-            action = clap::ArgAction::Append,
-            conflicts_with = "data"
+            action = clap::ArgAction::Append
         )]
         failures: Vec<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -189,9 +311,12 @@ pub enum MonitorExclusionAction {
     Remove {
         #[command(flatten)]
         ids: MonitorTestIds,
-        /// Exclusion IDs from `monitor exclusions` (space-separated, 300 at most)
-        #[arg(long, num_args = 1.., required = true)]
+        /// Exclusion IDs from `monitor exclusions` (space-separated, 300 at most; required unless --data)
+        #[arg(long, num_args = 1.., required_unless_present = "data")]
         exclusion_id: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
 }
 
@@ -215,18 +340,20 @@ pub enum MonitorCodebaseExclusionAction {
         /// Sub-collections to expand (space-separated)
         #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
         expand: Vec<CodebaseExclusionExpand>,
+        #[command(flatten)]
+        list: ListArgs,
     },
     /// Exclude findings of a codebase monitoring test, with a reason; prints every item, exits 1 if any failed
     Create {
         #[command(flatten)]
         ids: ExampleMonitorTestIds,
         /// Why the findings are excluded, applied to every one (required unless --data/--example)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         reason: Option<String>,
         /// findingId values from `monitor failures` (space-separated, 300 at most)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         finding_id: Vec<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -237,8 +364,11 @@ pub enum MonitorCodebaseExclusionAction {
     Remove {
         #[command(flatten)]
         ids: MonitorTestIds,
-        /// Codebase exclusion IDs from `monitor codebase-exclusion list` (space-separated, 300 at most)
-        #[arg(long, num_args = 1.., required = true)]
+        /// Codebase exclusion IDs from `monitor codebase-exclusion list` (space-separated, 300 at most; required unless --data)
+        #[arg(long, num_args = 1.., required_unless_present = "data")]
         exclusion_id: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
     },
 }

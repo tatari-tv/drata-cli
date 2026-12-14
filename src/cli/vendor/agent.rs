@@ -7,7 +7,7 @@
 //! `availableActions` of a 422 name the verb to run next. The rest take the
 //! path's resource name (`workflow`, `residual-risk`, `follow-up-questionnaire`).
 
-use super::{SecurityReviewDecision, SecurityReviewDocumentType};
+use super::{ObservationSuggestionAction, ResidualRiskArgs, SecurityReviewDecision, VendorDocumentType};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
@@ -18,6 +18,17 @@ pub struct ReviewIds {
     pub vendor_id: String,
     /// Security review ID
     pub security_review_id: u64,
+}
+
+/// The two ids and an optional body, for the action ops whose body is `{}`
+/// unless `--data` gives one.
+#[derive(Args, Clone, Debug)]
+pub struct ReviewActionArgs {
+    #[command(flatten)]
+    pub ids: ReviewIds,
+    /// Request body: inline JSON, @file, or - for stdin (default `{}`)
+    #[arg(long)]
+    pub data: Option<String>,
 }
 
 /// The same ids, optional in clap only so `--example` runs without them.
@@ -34,15 +45,15 @@ pub struct ExampleReviewIds {
 #[derive(Subcommand, Clone, Debug)]
 pub enum SecurityReviewAgentAction {
     /// Start the AI agent on a security review, or get the running agent's workflow ID (beta)
-    StartAgent(ReviewIds),
+    StartAgent(ReviewActionArgs),
     /// Save the vendor criteria the agent assesses; without --criterion-id, the default set (beta)
     ConfirmCriteria {
         #[command(flatten)]
         ids: ExampleReviewIds,
         /// Published vendor criterion IDs (space-separated)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         criterion_id: Vec<u64>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -50,11 +61,11 @@ pub enum SecurityReviewAgentAction {
         example: bool,
     },
     /// Start the assessment, or re-run it after one finished (beta)
-    StartAssessment(ReviewIds),
+    StartAssessment(ReviewActionArgs),
     /// Stop the assessment that is running or preparing (beta)
-    StopAssessment(ReviewIds),
+    StopAssessment(ReviewActionArgs),
     /// Collect the documents the vendor publishes on its Trust Center (beta)
-    CollectPublicDocuments(ReviewIds),
+    CollectPublicDocuments(ReviewActionArgs),
     /// Read the form the vendor's Trust Center asks for before granting access (beta)
     AccessRequestRequirements(ReviewIds),
     /// Ask the vendor for access to its private Trust Center documents (beta)
@@ -62,9 +73,9 @@ pub enum SecurityReviewAgentAction {
         #[command(flatten)]
         ids: ExampleReviewIds,
         /// The access request form as a JSON object, by field name: inline, @file, or - for stdin
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         fields: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
@@ -84,7 +95,7 @@ pub enum SecurityReviewAgentAction {
         example: bool,
     },
     /// Stop waiting on a pending Trust Center access request (beta)
-    SkipTrustCenterAccessRequest(ReviewIds),
+    SkipTrustCenterAccessRequest(ReviewActionArgs),
     /// Upload 1 to 10 documents to the review and notify its agent (multipart) (beta)
     AddDocuments {
         #[command(flatten)]
@@ -94,10 +105,10 @@ pub enum SecurityReviewAgentAction {
         file: Vec<PathBuf>,
         /// Vendor document type applied to every file (the server defaults to COMPLIANCE_REPORT)
         #[arg(long = "type", value_enum, ignore_case = true)]
-        doc_type: Option<SecurityReviewDocumentType>,
+        doc_type: Option<VendorDocumentType>,
     },
     /// Generate the follow-up questionnaire for the criteria the assessment did not meet (beta)
-    GenerateFollowUpQuestionnaire(ReviewIds),
+    GenerateFollowUpQuestionnaire(ReviewActionArgs),
     /// Read the follow-up questionnaire the agent generated (beta)
     FollowUpQuestionnaire(ReviewIds),
     /// Email the vendor a link to the follow-up questionnaire (beta)
@@ -105,40 +116,45 @@ pub enum SecurityReviewAgentAction {
         #[command(flatten)]
         ids: ExampleReviewIds,
         /// Recipient addresses, 1 to 5 (space-separated; required unless --data/--example)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         email: Vec<String>,
         /// Addresses copied, 5 at most (space-separated)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         cc: Vec<String>,
         /// Addresses blind copied, 5 at most (space-separated)
-        #[arg(long, num_args = 1.., conflicts_with = "data")]
+        #[arg(long, num_args = 1..)]
         bcc: Vec<String>,
         /// Email subject (default: the vendor email subject setting)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         email_subject: Option<String>,
         /// Email message (default: the email template's message)
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         email_content: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)
         #[arg(long)]
         example: bool,
     },
-    /// Get the review's recommended residual risk evaluation (beta)
-    ResidualRisk(ReviewIds),
+    /// Read and request the agent's drafted observations for a review (beta)
+    ObservationSuggestion {
+        #[command(subcommand)]
+        action: ObservationSuggestionAction,
+    },
+    /// Get the review's recommended residual risk evaluation; `set` writes the level (beta)
+    ResidualRisk(ResidualRiskArgs),
     /// Complete an agent review with a decision; base-tier reviews use run-action (beta)
     Finalize {
         #[command(flatten)]
         ids: ExampleReviewIds,
         /// Decision recorded on the review (required unless --data/--example; no default)
-        #[arg(long, value_enum, ignore_case = true, conflicts_with = "data")]
+        #[arg(long, value_enum, ignore_case = true)]
         decision: Option<SecurityReviewDecision>,
         /// Reviewer note captured with the finalization
-        #[arg(long, conflicts_with = "data")]
+        #[arg(long)]
         note: Option<String>,
-        /// Full request body: inline JSON, @file, or - for stdin (overrides individual flags)
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
         #[arg(long)]
         data: Option<String>,
         /// Print a JSON skeleton and exit (no API call)

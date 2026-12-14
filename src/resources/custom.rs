@@ -5,7 +5,7 @@
 //! | `custom-field list` | GET | `/custom-field-definitions` |
 //! | `custom-field get` | GET | `/custom-field-definitions/{customFieldId}` (id or `name:<name>`) |
 //! | `custom-field create` | POST | `/custom-field-definitions` |
-//! | `custom-connection resource-attribute` | GET | `/workspaces/{w}/custom-connections/{c}/resources/{r}/attributes` |
+//! | `custom-connection ...` | | `connection.rs` |
 
 pub mod connection;
 pub mod field;
@@ -14,11 +14,10 @@ use crate::cli::{CustomConnectionAction, CustomFieldAction};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
-use crate::data::{DataSource, read_data};
 use crate::output::print_value;
+use crate::resources::list::print_uncounted_list;
 use crate::spec;
 use eyre::{Result, bail};
-use serde_json::json;
 use tracing::{debug, instrument};
 
 pub fn example_if_requested(action: &CustomFieldAction) -> Option<Result<String>> {
@@ -40,20 +39,24 @@ pub async fn handle_field(
     confirm: &ConfirmFn,
 ) -> Result<()> {
     match action {
-        CustomFieldAction::List { entity_type, hidden } => {
+        CustomFieldAction::List {
+            entity_type,
+            hidden,
+            list,
+        } => {
             let path = field::list_path(entity_type.as_ref(), *hidden);
             debug!(path, "custom-field list");
-            let items = client.get_all(&path).await?;
-            print_value(&json!({ "data": items }), &config.output_format);
+            print_uncounted_list(client, config, &path, list).await?;
         }
         CustomFieldAction::Get { custom_field_id } => {
-            let path = field::get_path(custom_field_id);
+            let path = field::get_path(custom_field_id)?;
             debug!(path, "custom-field get");
             print_value(&client.get(&path).await?, &config.output_format);
         }
         CustomFieldAction::Create {
             name,
             description,
+            clear_description,
             field_type,
             hidden,
             required,
@@ -61,17 +64,17 @@ pub async fn handle_field(
             data,
             example: _,
         } => {
-            let body = match data {
-                Some(raw) => read_data(raw, DataSource::Any)?,
-                None => field::build_create_body(
-                    name.as_deref(),
-                    description.as_deref(),
-                    field_type.as_ref(),
-                    *hidden,
-                    *required,
-                    option,
-                )?,
+            client.require_writes("POST", field::COLLECTION)?;
+            let flags = field::CreateFlags {
+                name: name.as_deref(),
+                description: description.as_deref(),
+                clear_description: *clear_description,
+                field_type: field_type.as_ref(),
+                hidden: *hidden,
+                required: *required,
+                options: option,
             };
+            let body = field::build_create_body(&flags, data.as_deref())?;
             debug!("custom-field create");
             if !confirm("POST", field::COLLECTION)? {
                 bail!("aborted");
@@ -82,18 +85,12 @@ pub async fn handle_field(
     Ok(())
 }
 
-#[instrument(skip_all)]
-pub async fn handle_connection(action: &CustomConnectionAction, client: &DrataClient, config: &Config) -> Result<()> {
-    match action {
-        CustomConnectionAction::ResourceAttribute {
-            workspace_id,
-            connection_id,
-            resource_id,
-        } => {
-            let path = connection::attributes_path(workspace_id, connection_id, resource_id);
-            debug!(path, "custom-connection resource-attribute");
-            print_value(&client.get(&path).await?, &config.output_format);
-            Ok(())
-        }
-    }
+/// `drata custom-connection ...`: every verb is in `connection.rs`.
+pub async fn handle_connection(
+    action: &CustomConnectionAction,
+    client: &DrataClient,
+    config: &Config,
+    confirm: &ConfirmFn,
+) -> Result<()> {
+    connection::handle(action, client, config, confirm).await
 }

@@ -107,11 +107,11 @@ async fn account_get_reads_one_account() {
 
     let (reply, _) = run(&server, &["account", "get", "a-1"]).await.expect("get ok");
     let text = table_of(&reply);
-    assert!(
-        text.contains("a-1") && text.contains("Acme") && text.contains("false"),
-        "{text}"
-    );
+    assert!(text.contains("a-1") && text.contains("Acme"), "{text}");
     assert_eq!(only_request(&server).await.url.query(), None);
+    for blank in ["MEMBERS", "NDA", "LAST SEEN"] {
+        assert!(!text.contains(blank), "`GET /accounts/{{id}}` has no {blank}:\n{text}");
+    }
 }
 
 #[tokio::test]
@@ -448,4 +448,36 @@ async fn api_error_surfaces_as_a_failure() {
 
     let err = run(&server, &["account", "get", "a-1"]).await.expect_err("404");
     assert!(err.to_string().contains("Not found"), "{err}");
+}
+
+#[tokio::test]
+async fn member_list_answered_404_is_an_empty_list() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/accounts/members"))
+        .and(query_param("email", "nobody@example.com"))
+        .respond_with(ResponseTemplate::new(404).set_body_json(
+            json!({"statusCode": 404, "cause": "not_found", "name": "ApiError", "message": "Not found", "error": "not_found"}),
+        ))
+        .expect(1)
+        .mount(&server)
+        .await;
+
+    let (reply, _) = run(&server, &["member", "list", "--email", "nobody@example.com"])
+        .await
+        .expect("a 404 lookup is exit 0");
+    assert_eq!(reply.value().to_string(), r#"{"data":[]}"#);
+}
+
+#[tokio::test]
+async fn member_list_other_errors_still_fail() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/accounts/members"))
+        .respond_with(ResponseTemplate::new(500).set_body_json(json!({"message": "boom"})))
+        .mount(&server)
+        .await;
+
+    let result = run(&server, &["member", "list", "--email", "a@b.co"]).await;
+    assert!(result.is_err(), "a 500 is not an empty list");
 }

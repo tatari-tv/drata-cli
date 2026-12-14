@@ -1,7 +1,8 @@
-//! Custom field definition bodies and paths. Pure.
+//! Custom field definition bodies and paths. Pure but for reading `--data`.
 
 use crate::cli::{CustomFieldEntityType, CustomFieldType};
-use crate::client::encode_path_segment;
+use crate::data::{self, DataSource, Flags};
+use crate::path;
 use crate::query::{QueryPath, wire_name};
 use eyre::{Result, bail};
 use serde_json::{Value, json};
@@ -25,65 +26,91 @@ pub fn list_path(entity_type: Option<&CustomFieldEntityType>, hidden: Option<boo
 
 /// `GET /custom-field-definitions/{customFieldId}`, the id one encoded
 /// segment (`name:Regulatory Owner` holds a space).
-pub fn get_path(custom_field_id: &str) -> String {
-    format!("{COLLECTION}/{}", encode_path_segment(custom_field_id))
+pub fn get_path(custom_field_id: &str) -> Result<String> {
+    path::build("/custom-field-definitions/{customFieldId}", &[&custom_field_id])
 }
 
-/// `POST /custom-field-definitions` body from flags. `isHidden` and
-/// `isRequired` are required by the spec, so they are always sent. `--option`
-/// builds the OPTIONS list in the order given (positions from 1, none hidden);
-/// the spec requires 2 to 100 options for an OPTIONS field and defines none for
-/// any other type.
-pub fn build_create_body(
-    name: Option<&str>,
-    description: Option<&str>,
-    field_type: Option<&CustomFieldType>,
-    hidden: bool,
-    required: bool,
-    options: &[String],
-) -> Result<Value> {
-    let name = name.ok_or_else(|| eyre::eyre!("requires --name (or use --data/--example)"))?;
-    let field_type = field_type.ok_or_else(|| eyre::eyre!("requires --field-type (or use --data/--example)"))?;
-    if name.chars().count() > MAX_NAME {
+/// The create flags the user gave.
+#[derive(Debug, Default)]
+pub struct CreateFlags<'a> {
+    pub name: Option<&'a str>,
+    pub description: Option<&'a str>,
+    pub clear_description: bool,
+    pub field_type: Option<&'a CustomFieldType>,
+    pub hidden: bool,
+    pub required: bool,
+    pub options: &'a [String],
+}
+
+/// `POST /custom-field-definitions` body: `--data` merged with the given
+/// flags. `name`, `fieldType`, `isHidden` and `isRequired` are required by
+/// the spec; the two booleans default to `false` when neither a switch nor
+/// `--data` sets them. `--option` builds the OPTIONS list in the order given
+/// (positions from 1, none hidden); the spec requires 2 to 100 options for an
+/// OPTIONS field and defines none for any other type.
+pub fn build_create_body(flags: &CreateFlags<'_>, data: Option<&str>) -> Result<Value> {
+    let mut given = Flags::new();
+    given
+        .set_opt("name", flags.name)
+        .set_opt("description", flags.description)
+        .set_if("description", flags.clear_description, Value::Null)
+        .set_opt("fieldType", flags.field_type.map(wire_name))
+        .set_if("isHidden", flags.hidden, true)
+        .set_if("isRequired", flags.required, true);
+    if !flags.options.is_empty() {
+        if !OPTIONS.contains(&flags.options.len()) {
+            bail!(
+                "--option takes {} to {} values for an OPTIONS field, got {}",
+                OPTIONS.start(),
+                OPTIONS.end(),
+                flags.options.len()
+            );
+        }
+        let options: Vec<Value> = flags
+            .options
+            .iter()
+            .enumerate()
+            .map(|(i, value)| json!({ "value": value, "position": i + 1, "isHidden": false }))
+            .collect();
+        given.set("options", options);
+    }
+    let mut body = data::merge(data, DataSource::Any, given)?;
+    data::require(&body, "name", "--name")?;
+    data::require(&body, "fieldType", "--field-type")?;
+    if body["name"].as_str().is_some_and(|n| n.chars().count() > MAX_NAME) {
         bail!("--name takes at most {MAX_NAME} characters");
     }
-    if description.is_some_and(|d| d.chars().count() > MAX_DESCRIPTION) {
+    if body["description"]
+        .as_str()
+        .is_some_and(|d| d.chars().count() > MAX_DESCRIPTION)
+    {
         bail!("--description takes at most {MAX_DESCRIPTION} characters");
     }
-    let mut body = json!({
-        "name": name,
-        "fieldType": wire_name(field_type),
-        "isHidden": hidden,
-        "isRequired": required,
-    });
-    if let Some(d) = description {
-        body["description"] = json!(d);
+    let is_options = body["fieldType"] == wire_name(&CustomFieldType::Options).as_str();
+    let has_options = body.get("options").is_some_and(|o| !o.is_null());
+    match (is_options, has_options) {
+        (true, false) => bail!(
+            "an OPTIONS field requires --option with {} to {} values",
+            OPTIONS.start(),
+            OPTIONS.end()
+        ),
+        (false, true) if !flags.options.is_empty() => {
+            bail!("--option is only for an OPTIONS field (numeric options and currency go through --data)")
+        }
+        _ => {}
     }
-    match (field_type, options.is_empty()) {
-        (CustomFieldType::Options, false) => {
-            if !OPTIONS.contains(&options.len()) {
-                bail!(
-                    "--option takes {} to {} values for an OPTIONS field, got {}",
-                    OPTIONS.start(),
-                    OPTIONS.end(),
-                    options.len()
-                );
-            }
-            body["options"] = options
-                .iter()
-                .enumerate()
-                .map(|(i, value)| json!({ "value": value, "position": i + 1, "isHidden": false }))
-                .collect();
+    for (field_type, key) in [
+        (CustomFieldType::Currency, "currency"),
+        (CustomFieldType::OptionsNumeric, "numericOptions"),
+    ] {
+        let name = wire_name(&field_type);
+        if body["fieldType"] == name.as_str() && body.get(key).is_none_or(Value::is_null) {
+            bail!("a {name} field requires `{key}` in --data (the spec requires it when fieldType is {name})");
         }
-        (CustomFieldType::Options, true) => {
-            bail!(
-                "an OPTIONS field requires --option with {} to {} values",
-                OPTIONS.start(),
-                OPTIONS.end()
-            )
-        }
-        (_, false) => bail!("--option is only for an OPTIONS field (numeric options and currency go through --data)"),
-        (_, true) => {}
+    }
+    if let Some(object) = body.as_object_mut() {
+        object.entry("isHidden").or_insert(Value::Bool(false));
+        object.entry("isRequired").or_insert(Value::Bool(false));
     }
     Ok(body)
 }

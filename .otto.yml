@@ -189,6 +189,27 @@ tasks:
     bash: |
       echo "✅ All CI checks passed!"
 
+  # Re-fetch the embedded Drata spec from Drata's docs site. Not part of `ci`:
+  # CI must not depend on the docs site being up
+  spec-refresh:
+    help: "Re-fetch spec/drata-openapi-v2.json from Drata's docs site (--check compares only; --index-only is offline)"
+    params:
+      --check:
+        default: "false"
+        help: "Compare only: exit 1 and list ops added/removed/changed when the live spec differs"
+      --index-only:
+        default: "false"
+        help: "Offline: regenerate docs/drata/endpoint-index.md from the embedded spec"
+    bash: |
+      args=()
+      if [ "${check}" = "true" ]; then
+        args+=(--check)
+      fi
+      if [ "${index_only}" = "true" ]; then
+        args+=(--index-only)
+      fi
+      bin/refresh-spec "${args[@]}"
+
   # Build release binary
   build:
     help: "Build release binary"

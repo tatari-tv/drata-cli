@@ -3,6 +3,7 @@ use super::*;
 use crate::cli::{
     SecurityReviewAction, SecurityReviewDecision, SecurityReviewStatus, SecurityReviewType, VendorSecurityReviewAction,
 };
+use serde_json::json;
 
 // ---------------------------------------------------------------------------
 // Enum -> spec string pinning
@@ -47,14 +48,14 @@ fn decision_str_matches_spec() {
 
 #[test]
 fn list_path_no_filters_is_bare() {
-    let path = build_list_path("v1", &[], &[], &[], None, None, None, None, &[]);
-    assert_eq!(path, "/vendors/v1/security-reviews");
+    let path = build_list_path("1", &[], &[], &[], None, None, None, None, &[]).unwrap();
+    assert_eq!(path, "/vendors/1/security-reviews");
 }
 
 #[test]
 fn list_path_encodes_bracketed_array_filters() {
     let path = build_list_path(
-        "v1",
+        "1",
         &[SecurityReviewStatus::InProgress],
         &[SecurityReviewType::SocReport],
         &[SecurityReviewDecision::Approved],
@@ -63,18 +64,19 @@ fn list_path_encodes_bracketed_array_filters() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     // Brackets must be percent-encoded in the key (status%5B%5D=...), matching expand[].
     assert_eq!(
         path,
-        "/vendors/v1/security-reviews?status%5B%5D=IN_PROGRESS&type%5B%5D=SOC_REPORT&decision%5B%5D=APPROVED"
+        "/vendors/1/security-reviews?status%5B%5D=IN_PROGRESS&type%5B%5D=SOC_REPORT&decision%5B%5D=APPROVED"
     );
 }
 
 #[test]
 fn list_path_repeats_multi_value_filters() {
     let path = build_list_path(
-        "v1",
+        "1",
         &[SecurityReviewStatus::NotYetStarted, SecurityReviewStatus::Completed],
         &[],
         &[],
@@ -83,10 +85,11 @@ fn list_path_repeats_multi_value_filters() {
         None,
         None,
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(
         path,
-        "/vendors/v1/security-reviews?status%5B%5D=NOT_YET_STARTED&status%5B%5D=COMPLETED"
+        "/vendors/1/security-reviews?status%5B%5D=NOT_YET_STARTED&status%5B%5D=COMPLETED"
     );
 }
 
@@ -97,14 +100,17 @@ fn list_path_repeats_multi_value_filters() {
 #[test]
 fn example_only_for_create_with_flag() {
     let create_example = VendorSecurityReviewAction::Create {
-        vendor_id: "v1".to_string(),
+        vendor_id: Some("1".to_string()),
         review_deadline_at: Some("2026-12-31".to_string()),
         status: Some(SecurityReviewStatus::NotYetStarted),
         review_type: Some(SecurityReviewType::Security),
         title: None,
+        clear_title: false,
         note: None,
+        clear_note: false,
         requested_at: None,
         requester_user_id: None,
+        clear_requester_user_id: false,
         data: None,
         example: true,
     };
@@ -114,14 +120,17 @@ fn example_only_for_create_with_flag() {
 #[test]
 fn example_none_when_create_flag_false() {
     let create_no_example = VendorSecurityReviewAction::Create {
-        vendor_id: "v1".to_string(),
+        vendor_id: Some("1".to_string()),
         review_deadline_at: Some("2026-12-31".to_string()),
         status: Some(SecurityReviewStatus::NotYetStarted),
         review_type: Some(SecurityReviewType::Security),
         title: None,
+        clear_title: false,
         note: None,
+        clear_note: false,
         requested_at: None,
         requester_user_id: None,
+        clear_requester_user_id: false,
         data: None,
         example: false,
     };
@@ -131,10 +140,11 @@ fn example_none_when_create_flag_false() {
 #[test]
 fn example_only_for_update_with_flag() {
     let update_example = VendorSecurityReviewAction::Update {
-        vendor_id: "v1".to_string(),
-        security_review_id: 42,
+        vendor_id: Some("1".to_string()),
+        security_review_id: Some(42),
         title: None,
         soc_form: None,
+        clear_soc_form: false,
         updated_at: None,
         data: None,
         example: true,
@@ -145,10 +155,11 @@ fn example_only_for_update_with_flag() {
 #[test]
 fn example_none_when_update_flag_false() {
     let update_no_example = VendorSecurityReviewAction::Update {
-        vendor_id: "v1".to_string(),
-        security_review_id: 42,
+        vendor_id: Some("1".to_string()),
+        security_review_id: Some(42),
         title: None,
         soc_form: None,
+        clear_soc_form: false,
         updated_at: None,
         data: None,
         example: false,
@@ -159,6 +170,7 @@ fn example_none_when_update_flag_false() {
 #[test]
 fn example_none_for_non_create_non_update_actions() {
     let list = VendorSecurityReviewAction::List {
+        list: Default::default(),
         vendor_id: "v1".to_string(),
         status: vec![],
         review_type: vec![],
@@ -168,7 +180,6 @@ fn example_none_for_non_create_non_update_actions() {
         updated_from: None,
         updated_to: None,
         expand: vec![],
-        all: false,
     };
     assert!(example_if_requested(&list).is_none());
 
@@ -186,9 +197,10 @@ fn example_none_for_non_create_non_update_actions() {
     assert!(example_if_requested(&actions).is_none());
 
     let run_action = VendorSecurityReviewAction::RunAction {
+        data: None,
         vendor_id: "v1".to_string(),
         security_review_id: 42,
-        action: SecurityReviewAction::Finalize,
+        action: Some(SecurityReviewAction::Finalize),
         decision: None,
         note: None,
         reset_decision: false,
@@ -196,6 +208,7 @@ fn example_none_for_non_create_non_update_actions() {
     assert!(example_if_requested(&run_action).is_none());
 
     let questionnaires = VendorSecurityReviewAction::Questionnaires {
+        list: Default::default(),
         vendor_id: "v1".to_string(),
         security_review_id: 42,
     };
@@ -272,10 +285,14 @@ fn create_body_uses_translated_keys() {
 
 #[test]
 fn update_body_has_only_update_fields() {
-    let body = build_update_body(
-        Some("Updated title"),
-        Some(r#"{"reportOpinion": {}}"#),
-        Some("2025-07-01T16:45:55.246Z"),
+    let body = data::merge_value(
+        None,
+        build_update_flags(
+            Some("Updated title"),
+            Some(r#"{"reportOpinion": {}}"#),
+            Some("2025-07-01T16:45:55.246Z"),
+        )
+        .unwrap(),
     )
     .unwrap();
     assert_eq!(body["title"], serde_json::json!("Updated title"));
@@ -289,13 +306,13 @@ fn update_body_has_only_update_fields() {
 
 #[test]
 fn update_body_rejects_non_json_soc_form() {
-    let err = build_update_body(None, Some("SOC2_TYPE_II"), None).unwrap_err();
+    let err = build_update_flags(None, Some("SOC2_TYPE_II"), None).unwrap_err();
     assert!(err.to_string().contains("--soc-form"), "{err}");
 }
 
 #[test]
 fn update_body_omits_unset_updated_at() {
-    let body = build_update_body(Some("t"), None, None).unwrap();
+    let body = data::merge_value(None, build_update_flags(Some("t"), None, None).unwrap()).unwrap();
     assert!(body.get("updatedAt").is_none());
 }
 
@@ -352,7 +369,7 @@ fn run_action_rejects_reset_decision_on_finalize() {
 #[test]
 fn list_path_encodes_created_and_updated_bounds() {
     let path = build_list_path(
-        "v1",
+        "1",
         &[],
         &[],
         &[],
@@ -361,48 +378,34 @@ fn list_path_encodes_created_and_updated_bounds() {
         Some("2026-03-01"),
         Some("2026-04-01"),
         &[],
-    );
+    )
+    .unwrap();
     assert_eq!(
         path,
-        "/vendors/v1/security-reviews?createdAtFrom=2026-01-01&createdAtTo=2026-02-01\
+        "/vendors/1/security-reviews?createdAtFrom=2026-01-01&createdAtTo=2026-02-01\
          &updatedAtFrom=2026-03-01&updatedAtTo=2026-04-01"
     );
 }
 
 #[test]
-fn create_with_file_requires_document_type() {
-    use crate::cli::Cli;
-    use clap::Parser;
-    let base = [
-        "drata",
-        "vendor",
-        "security-review",
-        "create-with-file",
-        "1",
-        "--file",
-        "/dev/null",
-        "--title",
-        "t",
-        "--review-deadline-at",
-        "2026-12-31",
-        "--status",
-        "NOT_YET_STARTED",
-        "--type",
-        "SECURITY",
-    ];
-    let err = Cli::try_parse_from(base).unwrap_err();
-    assert_eq!(err.kind(), clap::error::ErrorKind::MissingRequiredArgument);
+fn create_with_file_requires_document_type_on_the_merged_body() {
+    // The flag is optional in clap now (`--data` may carry it); the merged
+    // body without it is refused before any request.
+    let body = json!({
+        "title": "t",
+        "reviewDeadlineAt": "2026-12-31T00:00:00.000Z",
+        "securityReviewStatus": "NOT_YET_STARTED",
+        "securityReviewType": "SECURITY",
+    });
+    let err = plan_with_file(body.clone(), Some((Path::new("/tmp/r.pdf"), b"x"))).unwrap_err();
     assert!(err.to_string().contains("--document-type"), "{err}");
-
-    let with_type = base.iter().copied().chain(["--document-type", "bridge_letter"]);
-    assert!(Cli::try_parse_from(with_type).is_ok(), "enum is case-insensitive");
+    let mut with_type = body;
+    with_type["documentType"] = json!("BRIDGE_LETTER");
+    assert!(plan_with_file(with_type, Some((Path::new("/tmp/r.pdf"), b"x"))).is_ok());
 }
 
 // ---------------------------------------------------------------------------
-// Multipart part shapes (Phase 3)
-// Pure assertions on the constructed `Multipart`: file part name and count,
-// scalar field names/values, required-set vs optional behavior. Wire format
-// (boundary, headers) is covered by src/client/tests.rs.
+// create-with-file request plan
 // ---------------------------------------------------------------------------
 
 use std::path::PathBuf;
@@ -412,88 +415,69 @@ fn field<'a>(form: &'a Multipart, name: &str) -> Option<&'a str> {
     form.fields.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
 }
 
+/// A complete merged create-with-file body (no `file`).
+fn with_file_body() -> Value {
+    json!({
+        "title": "Annual review",
+        "reviewDeadlineAt": "2026-12-31T00:00:00.000Z",
+        "securityReviewStatus": "IN_PROGRESS",
+        "securityReviewType": "SOC_REPORT",
+        "documentType": "COMPLIANCE_REPORT",
+        "requesterUserId": 42,
+    })
+}
+
 #[test]
-fn create_with_file_uses_single_file_part_named_file() {
-    let form = build_create_with_file_form(
-        &PathBuf::from("/tmp/report.pdf"),
-        "Annual review",
-        "2026-12-31",
-        &SecurityReviewStatus::InProgress,
-        &SecurityReviewType::SocReport,
-        &SecurityReviewDocumentType::ComplianceReport,
-        None,
-        None,
-        None,
-    );
+fn with_file_upload_is_one_file_part_plus_the_body_fields() {
+    let plan = plan_with_file(with_file_body(), Some((Path::new("/tmp/report.pdf"), b"hello"))).unwrap();
+    let WithFile::Upload { form, fallback } = plan else {
+        panic!("--file plans a multipart upload");
+    };
     assert_eq!(form.files.len(), 1, "create-with-file sends exactly one file part");
-    assert_eq!(
-        form.files[0].field, "file",
-        "the file part field is `file`, not `files`"
-    );
+    assert_eq!(form.files[0].field, "file");
     assert_eq!(form.files[0].path, PathBuf::from("/tmp/report.pdf"));
-}
-
-#[test]
-fn create_with_file_required_fields_use_translated_keys() {
-    let form = build_create_with_file_form(
-        &PathBuf::from("/tmp/report.pdf"),
-        "Annual review",
-        "2026-12-31",
-        &SecurityReviewStatus::InProgress,
-        &SecurityReviewType::SocReport,
-        &SecurityReviewDocumentType::ComplianceReport,
-        None,
-        None,
-        None,
-    );
     assert_eq!(field(&form, "title"), Some("Annual review"));
-    assert_eq!(field(&form, "reviewDeadlineAt"), Some("2026-12-31"));
-    // --status / --type translate to the long body keys, same as JSON create.
     assert_eq!(field(&form, "securityReviewStatus"), Some("IN_PROGRESS"));
-    assert_eq!(field(&form, "securityReviewType"), Some("SOC_REPORT"));
-    // Flag names must NOT leak through as field names.
-    assert!(field(&form, "status").is_none());
-    assert!(field(&form, "type").is_none());
-}
-
-#[test]
-fn create_with_file_always_sends_document_type_and_omits_unset_optionals() {
-    let form = build_create_with_file_form(
-        &PathBuf::from("/tmp/report.pdf"),
-        "Annual review",
-        "2026-12-31",
-        &SecurityReviewStatus::NotYetStarted,
-        &SecurityReviewType::Security,
-        &SecurityReviewDocumentType::SocDocument,
-        None,
-        None,
-        None,
-    );
-    // documentType is required by the spec, so it is always sent.
-    assert_eq!(field(&form, "documentType"), Some("SOC_DOCUMENT"));
-    assert!(field(&form, "note").is_none());
-    assert!(field(&form, "requestedAt").is_none());
-    assert!(field(&form, "requesterUserId").is_none());
-}
-
-#[test]
-fn create_with_file_includes_set_optionals() {
-    let form = build_create_with_file_form(
-        &PathBuf::from("/tmp/report.pdf"),
-        "Annual review",
-        "2026-12-31",
-        &SecurityReviewStatus::Completed,
-        &SecurityReviewType::UploadReport,
-        &SecurityReviewDocumentType::ComplianceReport,
-        Some("a note"),
-        Some("2026-06-28T00:00:00.000Z"),
-        Some(42),
-    );
     assert_eq!(field(&form, "documentType"), Some("COMPLIANCE_REPORT"));
-    assert_eq!(field(&form, "note"), Some("a note"));
-    assert_eq!(field(&form, "requestedAt"), Some("2026-06-28T00:00:00.000Z"));
-    // u64 requester id is stringified for the multipart text field.
+    // A number is its JSON text in a form field.
     assert_eq!(field(&form, "requesterUserId"), Some("42"));
+    assert!(field(&form, "file").is_none(), "the file goes as a part, not a field");
+    // The 415 fallback is the same body with `file` base64-encoded.
+    let mut want = with_file_body();
+    want["file"] = json!("aGVsbG8=");
+    assert_eq!(fallback, want);
+}
+
+#[test]
+fn with_file_flag_wins_over_a_data_file() {
+    let mut body = with_file_body();
+    body["file"] = json!("c3RhbGU=");
+    let WithFile::Upload { form, fallback } = plan_with_file(body, Some((Path::new("/tmp/r.pdf"), b"new"))).unwrap()
+    else {
+        panic!("--file plans a multipart upload");
+    };
+    assert!(field(&form, "file").is_none());
+    assert_eq!(fallback["file"], json!("bmV3"));
+}
+
+#[test]
+fn without_a_file_flag_the_data_file_goes_as_json() {
+    let mut body = with_file_body();
+    body["file"] = json!("aGVsbG8=");
+    let WithFile::Json(sent) = plan_with_file(body.clone(), None).unwrap() else {
+        panic!("no --file plans JSON");
+    };
+    assert_eq!(sent, body);
+    let err = plan_with_file(with_file_body(), None).unwrap_err();
+    assert!(err.to_string().contains("--file"), "{err}");
+}
+
+#[test]
+fn with_file_refuses_a_null_field_in_the_upload() {
+    let mut body = with_file_body();
+    body["note"] = Value::Null;
+    let err = plan_with_file(body, Some((Path::new("/tmp/r.pdf"), b"x"))).unwrap_err();
+    assert!(err.to_string().contains("`note` is null"), "{err}");
 }
 
 #[test]
@@ -523,52 +507,47 @@ fn files_form_single_file() {
 }
 
 #[test]
-fn map_with_file_415_rewrites_415_into_actionable_error() {
+fn a_415_is_retried_as_json_not_mapped_to_a_raw_hint() {
+    // Was `map_with_file_415_rewrites_415_into_actionable_error`: a 415 now
+    // triggers the one JSON resend instead of a `drata raw` hint.
     let api = ApiError {
         status: StatusCode::UNSUPPORTED_MEDIA_TYPE,
         body: "unsupported".to_string(),
         formatted: "415 from server".to_string(),
     };
-    let mapped = map_with_file_415(eyre::Report::new(api), "/vendors/v1/security-reviews/with-file");
-    let msg = format!("{}", mapped);
-    assert!(msg.contains("415"), "message mentions the 415 status");
-    assert!(
-        msg.contains("drata raw POST"),
-        "message points at the raw JSON fallback"
-    );
-    assert!(msg.contains("/vendors/v1/security-reviews/with-file"));
+    assert!(is_unsupported_media_type(&eyre::Report::new(api)));
 }
 
 #[test]
-fn map_with_file_415_passes_through_non_415_errors() {
+fn a_non_415_error_is_not_retried() {
+    // Was `map_with_file_415_passes_through_non_415_errors`.
     let api = ApiError {
         status: StatusCode::BAD_REQUEST,
         body: "bad".to_string(),
         formatted: "400 bad request".to_string(),
     };
-    let mapped = map_with_file_415(eyre::Report::new(api), "/vendors/v1/security-reviews/with-file");
-    let msg = format!("{}", mapped);
-    // A 400 is unchanged - no spurious 415 guidance.
-    assert!(!msg.contains("drata raw POST"));
-    assert!(msg.contains("400 bad request"));
+    assert!(!is_unsupported_media_type(&eyre::Report::new(api)));
+    assert!(!is_unsupported_media_type(&eyre::eyre!("connection reset")));
 }
 
 #[test]
-fn create_with_file_action_constructs() {
-    // The clap variant carries its own required set distinct from JSON create.
-    let action = VendorSecurityReviewAction::CreateWithFile {
-        vendor_id: "v1".to_string(),
-        file: PathBuf::from("/tmp/report.pdf"),
-        title: "t".to_string(),
-        review_deadline_at: "2026-12-31".to_string(),
-        status: SecurityReviewStatus::NotYetStarted,
-        review_type: SecurityReviewType::Security,
-        document_type: SecurityReviewDocumentType::BridgeLetter,
-        note: None,
-        requested_at: None,
-        requester_user_id: None,
+fn create_with_file_has_no_example() {
+    let cli = <crate::cli::Cli as clap::Parser>::try_parse_from([
+        "drata",
+        "vendor",
+        "security-review",
+        "create-with-file",
+        "1",
+        "--file",
+        "/tmp/report.pdf",
+    ])
+    .unwrap();
+    let crate::cli::Commands::Vendor {
+        action: crate::cli::VendorAction::SecurityReview { action },
+    } = cli.command
+    else {
+        panic!("expected vendor security-review");
     };
-    // create-with-file never prints an example skeleton.
     assert!(example_if_requested(&action).is_none());
 }
 
