@@ -368,3 +368,47 @@ fn example_without_ids_plans_nothing_but_prints_a_skeleton() {
     }
     assert!(example_if_requested(&action(&["workflow", "1", "2"])).is_none());
 }
+
+#[test]
+fn residual_risk_set_is_a_put_with_the_level() {
+    let call = planned(&["residual-risk", "set", "1", "2", "--residual-risk-level-id", "3"]);
+    assert_eq!(call.method(), "PUT");
+    assert_eq!(call.path(), "/vendors/1/security-reviews/2/residual-risk");
+    let Call::Put { body, .. } = call else {
+        panic!("not a PUT");
+    };
+    assert_eq!(body, json!({"residualRiskLevelId": 3}));
+}
+
+#[test]
+fn residual_risk_set_without_a_level_names_the_flag() {
+    let a = action(&["residual-risk", "set", "1", "2", "--data", "{}"]);
+    assert!(plan(&a).unwrap_err().to_string().contains("--residual-risk-level-id"));
+}
+
+#[test]
+fn residual_risk_without_set_still_reads() {
+    let call = planned(&["residual-risk", "1", "2"]);
+    assert_eq!(call.method(), "GET");
+    assert_eq!(call.path(), "/vendors/1/security-reviews/2/residual-risk");
+}
+
+#[test]
+fn observation_suggestions_list_reads_and_create_posts_an_empty_object() {
+    let list = planned(&["observation-suggestion", "list", "1", "2"]);
+    assert_eq!(list.method(), "GET");
+    assert_eq!(list.path(), "/vendors/1/security-reviews/2/observation-suggestions");
+    let create = planned(&["observation-suggestion", "create", "1", "2"]);
+    assert_eq!(create.method(), "POST");
+    assert_eq!(create.path(), "/vendors/1/security-reviews/2/observation-suggestions");
+    let Call::Post { body, .. } = create else {
+        panic!("not a POST");
+    };
+    assert_eq!(body, json!({}));
+}
+
+#[test]
+fn residual_risk_set_example_is_requested_by_the_flag_only() {
+    assert!(example_if_requested(&action(&["residual-risk", "set", "--example"])).is_some());
+    assert!(example_if_requested(&action(&["residual-risk", "1", "2"])).is_none());
+}

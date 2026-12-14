@@ -145,6 +145,9 @@ drata vendor security-review generate-follow-up-questionnaire 123 <review_id>
 drata vendor security-review follow-up-questionnaire 123 <review_id>
 drata vendor security-review send-follow-up-questionnaire 123 <review_id> --example
 drata vendor security-review residual-risk 123 <review_id>
+drata vendor security-review residual-risk set 123 <review_id> --residual-risk-level-id 4
+drata vendor security-review observation-suggestion list 123 <review_id>
+drata vendor security-review observation-suggestion create 123 <review_id>
 drata vendor security-review finalize 123 <review_id> --example
 drata vendor security-review summary 123 <review_id>
 drata vendor security-review workflow 123 <review_id>
@@ -154,6 +157,18 @@ drata vendor security-review workflow 123 <review_id>
 
 ```
 drata vendor-criteria list
+drata vendor-criteria create --name "Data Security" --description "..." --vendor-risk-level-id 1 2 --severity high
+drata vendor-criteria get <id>
+drata vendor-criteria update <id> --clear-severity
+drata vendor-criteria remove <id>
+drata vendor-type list
+drata vendor-type create --name SaaS
+drata vendor-type update <id> --name "Cloud SaaS"
+drata vendor-type remove <id>
+drata vendor stats --expand status risk --include-archived
+drata vendor inherent-risk set 123 --inherent-risk-level-id 2
+drata vendor inherent-risk classify 123 --apply-to-vendor true
+drata vendor inherent-risk classification 123
 drata vendor-criteria-creation list <workspace_id>
 drata vendor-questionnaire-template list
 drata vendor-questionnaire-template questions <questionnaire_id>

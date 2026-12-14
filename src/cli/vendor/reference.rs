@@ -114,6 +114,76 @@ pub enum VendorCriteriaAction {
         #[command(flatten)]
         list: ListArgs,
     },
+    /// Create a custom vendor criterion
+    Create {
+        /// Criterion name (3 to 191 chars; required unless --data or --example)
+        #[arg(long, required_unless_present_any = ["data", "example"])]
+        name: Option<String>,
+        /// Criterion description (3 to 30000 chars; required unless --data or --example)
+        #[arg(long, required_unless_present_any = ["data", "example"])]
+        description: Option<String>,
+        /// Severity of a gap on the criterion
+        #[arg(long, value_enum, ignore_case = true, conflicts_with = "clear_severity")]
+        severity: Option<Severity>,
+        /// Send `severity: null`, leaving the severity unset
+        #[arg(long)]
+        clear_severity: bool,
+        /// Create it as a draft instead of publishing it (true or false)
+        #[arg(long)]
+        draft: Option<bool>,
+        /// Inherent risk level IDs it is assessed at (space-separated; required unless --data or --example)
+        #[arg(long, num_args = 1.., required_unless_present_any = ["data", "example"])]
+        vendor_risk_level_id: Vec<u64>,
+        /// Vendor type IDs it applies to (space-separated)
+        #[arg(long, num_args = 1..)]
+        vendor_type_id: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton of every body field and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Get one vendor criterion
+    Get {
+        /// Criterion ID
+        id: String,
+    },
+    /// Update the given fields of a vendor criterion; omitted fields keep their value
+    Update {
+        /// Criterion ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        id: Option<String>,
+        /// New name (3 to 191 chars)
+        #[arg(long)]
+        name: Option<String>,
+        /// New description (3 to 30000 chars)
+        #[arg(long)]
+        description: Option<String>,
+        /// New severity of a gap on the criterion
+        #[arg(long, value_enum, ignore_case = true, conflicts_with = "clear_severity")]
+        severity: Option<Severity>,
+        /// Send `severity: null`, clearing the severity
+        #[arg(long)]
+        clear_severity: bool,
+        /// Inherent risk level IDs it is assessed at, replacing the current ones (space-separated)
+        #[arg(long, num_args = 1..)]
+        vendor_risk_level_id: Vec<u64>,
+        /// Vendor type IDs it applies to, replacing the current ones (space-separated)
+        #[arg(long, num_args = 1..)]
+        vendor_type_id: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton of every body field and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Delete a vendor criterion (a soft delete: the server keeps the record)
+    Remove {
+        /// Criterion ID
+        id: String,
+    },
 }
 
 #[derive(Subcommand, Debug)]

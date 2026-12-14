@@ -50,6 +50,7 @@ fn create_example() -> Result<String> {
 pub fn example_if_requested(action: &VendorAction) -> Option<Result<String>> {
     match action {
         VendorAction::Create { example: true, .. } => Some(create_example()),
+        VendorAction::InherentRisk { action: sub } => inherent::example_if_requested(sub),
         VendorAction::SecurityReview { action: sub } => security::example_if_requested(sub),
         _ => None,
     }
@@ -125,6 +126,11 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             print_value(&resp, &config.output_format);
             Ok(())
         }
+        VendorAction::Stats {
+            expand,
+            include_archived,
+        } => types::stats(client, config, expand, *include_archived).await,
+        VendorAction::InherentRisk { action } => inherent::handle(action, client, config, confirm).await,
         VendorAction::Document { action } => document::vendor(action, client, config).await,
         VendorAction::Questionnaire { action } => questionnaire(client, config, confirm, action).await,
         VendorAction::SecurityReview { action } => security::handle(action, client, config, confirm).await,
@@ -428,5 +434,8 @@ fn vendor_name(value: &Value) -> &str {
 mod tests;
 
 pub mod body;
+pub mod inherent;
 pub mod reference;
 pub mod security;
+pub mod types;
+pub mod write;

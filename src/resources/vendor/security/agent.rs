@@ -18,6 +18,9 @@
 //! | `follow-up-questionnaire` | GET | `follow-up-questionnaire` | 200 |
 //! | `send-follow-up-questionnaire` | POST | `follow-up-questionnaire-sends` | 202 |
 //! | `residual-risk` | GET | `residual-risk` | 200 |
+//! | `residual-risk set` | PUT | `residual-risk` | 200 |
+//! | `observation-suggestion list` | GET | `observation-suggestions` | 200 |
+//! | `observation-suggestion create` | POST | `observation-suggestions` | 202 |
 //! | `finalize` | POST | `finalizations` | 200 |
 //! | `summary` | GET | `summary/status` | 200 |
 //! | `workflow` | GET | `workflow` | 200 |
@@ -28,8 +31,8 @@
 //! `availableActions` print through the client's API error formatting.
 
 use crate::cli::{
-    ExampleReviewIds, ReviewActionArgs, ReviewIds, SecurityReviewAgentAction, SecurityReviewDecision,
-    VendorDocumentType,
+    ExampleReviewIds, ObservationSuggestionAction, ResidualRiskAction, ReviewActionArgs, ReviewIds,
+    SecurityReviewAgentAction, SecurityReviewDecision, VendorDocumentType,
 };
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
@@ -65,6 +68,11 @@ pub enum Call {
         path: String,
         body: Value,
     },
+    /// A JSON PUT.
+    Put {
+        path: String,
+        body: Value,
+    },
     /// A multipart/form-data POST.
     PostForm {
         path: String,
@@ -82,15 +90,18 @@ impl Call {
         match self {
             Call::Get { .. } => "GET",
             Call::Post { .. } | Call::PostForm { .. } => "POST",
+            Call::Put { .. } => "PUT",
             Call::Delete { .. } => "DELETE",
         }
     }
 
     pub fn path(&self) -> &str {
         match self {
-            Call::Get { path } | Call::Post { path, .. } | Call::PostForm { path, .. } | Call::Delete { path, .. } => {
-                path
-            }
+            Call::Get { path }
+            | Call::Post { path, .. }
+            | Call::Put { path, .. }
+            | Call::PostForm { path, .. }
+            | Call::Delete { path, .. } => path,
         }
     }
 }
@@ -141,6 +152,16 @@ pub fn build_confirm_criteria_body(criterion_ids: &[u64], data: Option<&str>) ->
         flags.set("criterionIds", criterion_ids.to_vec());
     }
     data::merge(data, DataSource::Any, flags)
+}
+
+/// `residual-risk set` body: `--data` merged with `--residual-risk-level-id`,
+/// which is required. Pure.
+pub fn build_residual_risk_body(level_id: Option<u64>, data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    flags.set_opt("residualRiskLevelId", level_id);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "residualRiskLevelId", "--residual-risk-level-id")?;
+    Ok(body)
 }
 
 /// `request-trust-center-access` body: `--data` merged with the `--fields`
@@ -337,7 +358,32 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
                 )?,
             }
         }
-        A::ResidualRisk(ids) => get(ids_path(ids, "residual-risk")?),
+        A::ObservationSuggestion { action } => match action {
+            ObservationSuggestionAction::List(ids) => get(ids_path(ids, "observation-suggestions")?),
+            ObservationSuggestionAction::Create(args) => action_post(args, "observation-suggestions")?,
+        },
+        A::ResidualRisk(args) => match &args.action {
+            None => match (&args.vendor_id, args.security_review_id) {
+                (Some(vendor_id), Some(security_review_id)) => {
+                    get(review_path(vendor_id, security_review_id, "residual-risk")?)
+                }
+                _ => {
+                    bail!("`vendor security-review residual-risk` requires <vendor_id> <security_review_id>, or `set`")
+                }
+            },
+            Some(ResidualRiskAction::Set {
+                ids,
+                residual_risk_level_id,
+                data,
+                example: _,
+            }) => {
+                let (v, r) = required_ids(ids, "residual-risk set")?;
+                Call::Put {
+                    path: review_path(&v, r, "residual-risk")?,
+                    body: build_residual_risk_body(*residual_risk_level_id, data.as_deref())?,
+                }
+            }
+        },
         A::Finalize {
             ids,
             decision,
@@ -359,18 +405,22 @@ pub fn plan(action: &SecurityReviewAgentAction) -> Result<Call> {
 /// The `--example` skeleton when the action is a body verb's `--example`.
 pub fn example_if_requested(action: &SecurityReviewAgentAction) -> Option<Result<String>> {
     use SecurityReviewAgentAction as A;
-    let segment = match action {
-        A::ConfirmCriteria { example: true, .. } => "criteria-confirmations",
-        A::RequestTrustCenterAccess { example: true, .. } => "access-requests",
-        A::ProvideTrustCenterAccessLink { example: true, .. } => "access-links",
-        A::SendFollowUpQuestionnaire { example: true, .. } => "follow-up-questionnaire-sends",
-        A::Finalize { example: true, .. } => "finalizations",
+    let (method, segment) = match action {
+        A::ConfirmCriteria { example: true, .. } => ("POST", "criteria-confirmations"),
+        A::RequestTrustCenterAccess { example: true, .. } => ("POST", "access-requests"),
+        A::ProvideTrustCenterAccessLink { example: true, .. } => ("POST", "access-links"),
+        A::SendFollowUpQuestionnaire { example: true, .. } => ("POST", "follow-up-questionnaire-sends"),
+        A::Finalize { example: true, .. } => ("POST", "finalizations"),
+        A::ResidualRisk(args) => match &args.action {
+            Some(ResidualRiskAction::Set { example: true, .. }) => ("PUT", "residual-risk"),
+            _ => return None,
+        },
         _ => return None,
     };
     let path = format!("{REVIEW_TEMPLATE}/{segment}");
     Some(
-        spec::example_for_operation(crate::backend::Backend::Drata, "POST", &path)
-            .and_then(|s| s.ok_or_else(|| eyre::eyre!("operation `POST {}` has no JSON request body", path))),
+        spec::example_for_operation(crate::backend::Backend::Drata, method, &path)
+            .and_then(|s| s.ok_or_else(|| eyre::eyre!("operation `{method} {}` has no JSON request body", path))),
     )
 }
 
@@ -394,6 +444,7 @@ pub async fn handle(
     let result = match call {
         Call::Get { path } => client.get(&path).await?,
         Call::Post { path, body } => client.post(&path, body).await?,
+        Call::Put { path, body } => client.put(&path, body).await?,
         Call::PostForm { path, form } => client.post_multipart(&path, &form).await?,
         Call::Delete { path, body } => client.delete(&path, Some(body)).await?,
     };

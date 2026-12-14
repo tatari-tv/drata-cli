@@ -56,6 +56,8 @@ pub struct UsageError(pub String);
 pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
     match &cli.command {
         Commands::Vendor { action } => resources::vendor::example_if_requested(action),
+        Commands::VendorType { action } => resources::vendor::types::example_if_requested(action),
+        Commands::VendorCriteria { action } => resources::vendor::reference::criteria_example_if_requested(action),
         Commands::Risk { action } => resources::risk::example_if_requested(action),
         Commands::RiskCategory { action } => resources::risk::category::example_if_requested(action),
         Commands::Control { action } => resources::control::example_if_requested(action),
@@ -234,8 +236,11 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Vendor { action } => {
             resources::vendor::handle(action, client, config, confirm).await?;
         }
+        Commands::VendorType { action } => {
+            resources::vendor::types::handle(action, client, config, confirm).await?;
+        }
         Commands::VendorCriteria { action } => {
-            resources::vendor::reference::criteria(action, client, config).await?;
+            resources::vendor::reference::criteria(action, client, config, confirm).await?;
         }
         Commands::VendorCriteriaCreation { action } => {
             resources::vendor::reference::criteria_creation(action, client, config).await?;

@@ -551,3 +551,31 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None. The criterion argv `risk remove-many 1 --risk-id 2 3 --yes` has no `--allow-writes`; the test passes it, since the key in the test environment is read-only and `require_writes` refuses without it.
+
+## Phase 15: Vendor types, stats, criteria, inherent risk, review suggestions
+
+### Design decisions
+- New clap types in `src/cli/vendor/types.rs` (`VendorTypeAction`, `VendorStatsExpand`, the 10 values of spec `VendorStatsExpandEnum`) and `src/cli/vendor/inherent.rs` (`VendorInherentRiskAction, `ObservationSuggestionAction`, `ResidualRiskArgs`, `ResidualRiskAction`). `vendor-criteria` is the existing noun: `VendorCriteriaAction` in `src/cli/vendor/reference.rs` gained `Create | Get | Update | Remove` beside `List`, and `reference::criteria` now takes the `ConfirmFn` (`src/lib.rs` dispatch and a new `criteria_example_if_requested` arm). New top-level `Commands::VendorType`; `vendor stats` and `vendor inherent-risk` are `VendorAction` variants
+- Resources: `src/resources/vendor/types.rs` (`build_body`, `stats_path`, `stats`, `handle`), `src/resources/vendor/inherent.rs` (`build_set`, `build_classify`, `handle`), criteria builders in `reference.rs` (`build_criterion_create`, `build_criterion_update`, shared `criterion_flags`), and `src/resources/vendor/write.rs` (`send`: `require_writes` -> `confirm` -> request -> print; empty 2xx prints `null`; plus `example_skeleton`), the same shape as the risk `write`
+- The three review verbs go through the agent `plan`/`Call` machinery in `src/resources/vendor/security/agent.rs`: `observation-suggestion list` is `Call::Get`, `create` is `action_post` (body `{}` unless `--data`), `residual-risk set` is a new `Call::Put` (`handle` sends it with `client.put`). `build_residual_risk_body` requires `residualRiskLevelId` before the confirm
+- `residual-risk` keeps its read form (`residual-risk <vendor> <review>`) and gains `set` as a subcommand. `ResidualRiskArgs` carries `subcommand_negates_reqs` and `subcommand_precedence_over_arg`, with the two ids as `Option` positionals marked `required = true`: a flattened `ReviewIds` (or an `Option` of it) fails clap's derive extraction when `set` is used, since the parent then holds no ids. `plan` bails when neither ids nor `set` was given
+- Criteria `create` requires `name`, `description` and `vendorRiskLevelIds` (the spec's required set) before the confirm; `update` requires at least one field (`data::require_any`). `--clear-severity` sends `severity: null` and conflicts with `--severity` (`nullable_fields_can_be_cleared` passes). `--draft` is `isDraft` (the existing `every("isDraft", "draft")` rename). Renames added in `tests/conformance/renames.rs`: `vendorRiskLevelIds -> --vendor-risk-level-id` and `vendorTypeIds -> --vendor-type-id` on create and update
+- `vendor stats --expand` is required (clap `required = true`; the spec marks `expand[]` required), `--include-archived` is a switch sent only when set (`includeArchived=true`)
+- `vendor-type list` takes `ListArgs` (`includeTotalCount` is declared) and `--all`, page size the default 500 (spec maximum). The six beta ops (`inherent-risk set | classify | classification`, `observation-suggestion list | create`, `residual-risk set`) end `(beta)`; `help_labels_match_spec` passes
+- Rows: the 15 new rows are appended to `VENDOR_ROWS` in `tests/commands/vendor.rs` (474 -> 560 lines). `CURATED_FLOOR` is 320; observed `curated coverage: 320/345 operations (92.8%); raw covers all 345`
+- Tests: `tests/vendor_risk.rs` runs the built binary through `DRATA_TEST_BASE_URL` (type create body, type remove 204, an id with `/` exits 2 with nothing sent, a read-only key sends nothing, stats query with two scopes and `includeArchived`, stats without `--expand` exits 2, `--clear-severity` body, empty criterion update sends nothing, exact criterion create body, inherent-risk set 204, classify prints the 202 body, residual-risk set body and the old read form). Unit tests in `src/resources/vendor/types/tests.rs`, `inherent/tests.rs`, `reference/tests.rs` and `security/agent/tests.rs`
+- README: vendor criteria, vendor-type, stats, inherent-risk, residual-risk set and observation-suggestion examples
+
+### Deviations
+- `--data` and `--example` on every body verb here are not in the doc's synopsis: the Architecture rule puts `--data` on every JSON-body command; `--example` follows Phases 8-14. `classify` and `observation-suggestion create` have `--data`; the suggestion create has no `--example` (its body schema has no properties), like the other agent action verbs
+- `observation-suggestion list` is a single GET object, not a cursor list: the op has no `cursor`, `size` or sort params, so it prints the object whole and takes no `--all` or `--count`
+- `vendor-criteria update` with no field is a usage error before any request, although the spec says an empty body returns 204 and changes nothing: it is always a mistake
+- `tests/appendix_b.rs` counts: none changed. `vendor-type list` is a `Vendor Types`-tag list, and no `b1_07`/`b3_*` test enumerates that tag
+
+### Tradeoffs
+- `residual-risk` as one verb with an optional `set` subcommand vs renaming the read to `residual-risk get`: the rename would break the existing `residual-risk <vendor> <review>` form (README, the command table row, `tatari-skills` callers); the optional subcommand keeps it
+- A shared `vendor/write.rs` vs a seventh private copy of `write`: the vendor noun now has four modules sending writes, so one copy serves them. The older private copies in `risk`, `task` and `policy` stay untouched
+- Putting the three review verbs through `Call` vs ad hoc handlers: `Call` already owns `require_writes`, the confirm and the 202 body print for the sibling agent verbs
+
+### Open questions
+- None.

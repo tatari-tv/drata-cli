@@ -82,3 +82,57 @@ fn security_reviews_path_is_cross_vendor() {
          &vendorIds%5B%5D=8&vendorIds%5B%5D=9&expand%5B%5D=vendor"
     );
 }
+
+#[test]
+fn criterion_create_body_from_flags() {
+    let body = build_criterion_create(
+        Some("Data Security"),
+        Some("Evaluate it"),
+        Some(&Severity::High),
+        false,
+        Some(true),
+        &[1, 2],
+        &[4],
+        None,
+    )
+    .unwrap();
+    assert_eq!(
+        body,
+        serde_json::json!({
+            "name": "Data Security",
+            "description": "Evaluate it",
+            "severity": "HIGH",
+            "isDraft": true,
+            "vendorRiskLevelIds": [1, 2],
+            "vendorTypeIds": [4],
+        })
+    );
+}
+
+#[test]
+fn criterion_create_requires_name_description_and_levels() {
+    for (name, description, levels, flag) in [
+        (None, Some("d"), &[1u64][..], "--name"),
+        (Some("n"), None, &[1][..], "--description"),
+        (Some("n"), Some("d"), &[][..], "--vendor-risk-level-id"),
+    ] {
+        let err = build_criterion_create(name, description, None, false, None, levels, &[], None)
+            .unwrap_err()
+            .to_string();
+        assert!(err.contains(flag), "{err}");
+    }
+}
+
+#[test]
+fn criterion_clear_severity_sends_null() {
+    let body = build_criterion_update(None, None, None, true, &[], &[], None).unwrap();
+    assert_eq!(body, serde_json::json!({"severity": null}));
+}
+
+#[test]
+fn criterion_update_with_nothing_to_change_is_an_error() {
+    let err = build_criterion_update(None, None, None, false, &[], &[], None)
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("nothing to send"), "{err}");
+}

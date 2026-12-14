@@ -4,6 +4,10 @@
 //! | Command | Method | Path |
 //! |---------|--------|------|
 //! | `vendor-criteria list` | GET | `/vendor-criteria` |
+//! | `vendor-criteria create` | POST | `/vendor-criteria` |
+//! | `vendor-criteria get` | GET | `/vendor-criteria/{criterionId}` |
+//! | `vendor-criteria update` | PUT | `/vendor-criteria/{criterionId}` |
+//! | `vendor-criteria remove` | DELETE | `/vendor-criteria/{criterionId}` |
 //! | `vendor-criteria-creation list` | GET | `/workspaces/{ws}/vendor-criteria-creations` |
 //! | `vendor-questionnaire-template list` | GET | `/vendor-questionnaire-templates` |
 //! | `vendor-questionnaire-template questions` | GET | `/vendor-questionnaire-templates/{id}/questions` |
@@ -11,6 +15,9 @@
 //! | `vendor-security-review list` | GET | `/vendor-security-reviews` |
 //!
 //! Every list has a `cursor` param, so each goes through `get_all`.
+
+const CRITERIA: &str = "/vendor-criteria";
+const CRITERION: &str = "/vendor-criteria/{criterionId}";
 
 use crate::cli::{
     CriteriaCreationStatus, CriteriaExpand, CriterionType, ImpactLevel, ReviewListExpand, SecurityReviewDecision,
@@ -20,11 +27,16 @@ use crate::cli::{
 };
 use crate::client::DrataClient;
 use crate::config::Config;
+use crate::confirm::ConfirmFn;
+use crate::data::{self, DataSource, Flags};
+use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::list::print_list;
 use crate::resources::vendor::security::{decision_str, status_str, type_str};
-use eyre::Result;
+use crate::resources::vendor::write::{example_skeleton, send};
+use eyre::{Result, eyre};
+use serde_json::Value;
 use tracing::instrument;
 
 /// `GET /vendor-criteria` path. Pure.
@@ -112,32 +124,187 @@ pub fn build_security_reviews_path(
     q.finish()
 }
 
-#[instrument(skip_all)]
-pub async fn criteria(action: &VendorCriteriaAction, client: &DrataClient, config: &Config) -> Result<()> {
-    let VendorCriteriaAction::List {
+/// The `--example` skeleton of `create` or `update`, `None` otherwise.
+pub fn criteria_example_if_requested(action: &VendorCriteriaAction) -> Option<Result<String>> {
+    match action {
+        VendorCriteriaAction::Create { example: true, .. } => Some(example_skeleton("POST", CRITERIA)),
+        VendorCriteriaAction::Update { example: true, .. } => Some(example_skeleton("PUT", CRITERION)),
+        _ => None,
+    }
+}
+
+/// The body fields `create` and `update` share: the flags given, `severity`
+/// as `null` under `--clear-severity`. Pure.
+fn criterion_flags(
+    name: Option<&str>,
+    description: Option<&str>,
+    severity: Option<&Severity>,
+    clear_severity: bool,
+    vendor_risk_level_id: &[u64],
+    vendor_type_id: &[u64],
+) -> Flags {
+    let mut flags = Flags::new();
+    flags
+        .set_opt("name", name)
+        .set_opt("description", description)
+        .set_opt("severity", severity.map(wire_name))
+        .set_if("severity", clear_severity, Value::Null);
+    if !vendor_risk_level_id.is_empty() {
+        flags.set("vendorRiskLevelIds", vendor_risk_level_id.to_vec());
+    }
+    if !vendor_type_id.is_empty() {
+        flags.set("vendorTypeIds", vendor_type_id.to_vec());
+    }
+    flags
+}
+
+/// The `create` body: the flags merged over `--data`; `name`, `description`
+/// and `vendorRiskLevelIds` required. Pure.
+#[allow(clippy::too_many_arguments)]
+pub fn build_criterion_create(
+    name: Option<&str>,
+    description: Option<&str>,
+    severity: Option<&Severity>,
+    clear_severity: bool,
+    draft: Option<bool>,
+    vendor_risk_level_id: &[u64],
+    vendor_type_id: &[u64],
+    data: Option<&str>,
+) -> Result<Value> {
+    let mut flags = criterion_flags(
         name,
-        impact_level,
+        description,
+        severity,
+        clear_severity,
         vendor_risk_level_id,
         vendor_type_id,
-        draft,
-        security_review_id,
-        criterion_type,
-        severity,
-        expand,
-        list,
-    } = action;
-    let path = build_criteria_path(
-        name.as_deref(),
-        impact_level,
-        vendor_risk_level_id,
-        vendor_type_id,
-        *draft,
-        *security_review_id,
-        criterion_type,
-        severity,
-        expand,
     );
-    print_list(client, config, &path, list).await
+    flags.set_opt("isDraft", draft);
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require(&body, "name", "--name")?;
+    data::require(&body, "description", "--description")?;
+    data::require(&body, "vendorRiskLevelIds", "--vendor-risk-level-id")?;
+    Ok(body)
+}
+
+/// The `update` body: the flags merged over `--data`; at least one field. Pure.
+pub fn build_criterion_update(
+    name: Option<&str>,
+    description: Option<&str>,
+    severity: Option<&Severity>,
+    clear_severity: bool,
+    vendor_risk_level_id: &[u64],
+    vendor_type_id: &[u64],
+    data: Option<&str>,
+) -> Result<Value> {
+    let flags = criterion_flags(
+        name,
+        description,
+        severity,
+        clear_severity,
+        vendor_risk_level_id,
+        vendor_type_id,
+    );
+    let body = data::merge(data, DataSource::Any, flags)?;
+    data::require_any(
+        &body,
+        "--name, --description, --severity, --clear-severity, --vendor-risk-level-id or --vendor-type-id",
+    )?;
+    Ok(body)
+}
+
+#[instrument(skip_all)]
+pub async fn criteria(
+    action: &VendorCriteriaAction,
+    client: &DrataClient,
+    config: &Config,
+    confirm: &ConfirmFn,
+) -> Result<()> {
+    match action {
+        VendorCriteriaAction::List {
+            name,
+            impact_level,
+            vendor_risk_level_id,
+            vendor_type_id,
+            draft,
+            security_review_id,
+            criterion_type,
+            severity,
+            expand,
+            list,
+        } => {
+            let path = build_criteria_path(
+                name.as_deref(),
+                impact_level,
+                vendor_risk_level_id,
+                vendor_type_id,
+                *draft,
+                *security_review_id,
+                criterion_type,
+                severity,
+                expand,
+            );
+            print_list(client, config, &path, list).await
+        }
+        VendorCriteriaAction::Create {
+            name,
+            description,
+            severity,
+            clear_severity,
+            draft,
+            vendor_risk_level_id,
+            vendor_type_id,
+            data,
+            example: _,
+        } => {
+            let body = build_criterion_create(
+                name.as_deref(),
+                description.as_deref(),
+                severity.as_ref(),
+                *clear_severity,
+                *draft,
+                vendor_risk_level_id,
+                vendor_type_id,
+                data.as_deref(),
+            )?;
+            send(client, config, confirm, "POST", CRITERIA, Some(body)).await
+        }
+        VendorCriteriaAction::Get { id } => {
+            let resp = client.get(&path::build(CRITERION, &[id])?).await?;
+            print_value(&resp, &config.output_format);
+            Ok(())
+        }
+        VendorCriteriaAction::Update {
+            id,
+            name,
+            description,
+            severity,
+            clear_severity,
+            vendor_risk_level_id,
+            vendor_type_id,
+            data,
+            example: _,
+        } => {
+            let id = id
+                .as_deref()
+                .ok_or_else(|| eyre!("`drata vendor-criteria update` requires <ID> (or use --example)"))?;
+            let path = path::build(CRITERION, &[&id])?;
+            let body = build_criterion_update(
+                name.as_deref(),
+                description.as_deref(),
+                severity.as_ref(),
+                *clear_severity,
+                vendor_risk_level_id,
+                vendor_type_id,
+                data.as_deref(),
+            )?;
+            send(client, config, confirm, "PUT", &path, Some(body)).await
+        }
+        VendorCriteriaAction::Remove { id } => {
+            let path = path::build(CRITERION, &[id])?;
+            send(client, config, confirm, "DELETE", &path, None).await
+        }
+    }
 }
 
 #[instrument(skip_all)]

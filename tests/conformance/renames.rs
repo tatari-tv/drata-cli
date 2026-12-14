@@ -240,4 +240,19 @@ pub const RENAMES: &[Rename] = &[
     on("POST", "/risk-library/action-copy", "riskGroups", "risk-group"),
     on("POST", "/risk-categories/action-delete", "ids", "id"),
     every("classifications[]", "classification"),
+    // Criterion id lists take one singular flag, repeated or space-separated.
+    on("POST", "/vendor-criteria", "vendorRiskLevelIds", "vendor-risk-level-id"),
+    on("POST", "/vendor-criteria", "vendorTypeIds", "vendor-type-id"),
+    on(
+        "PUT",
+        "/vendor-criteria/{criterionId}",
+        "vendorRiskLevelIds",
+        "vendor-risk-level-id",
+    ),
+    on(
+        "PUT",
+        "/vendor-criteria/{criterionId}",
+        "vendorTypeIds",
+        "vendor-type-id",
+    ),
 ];

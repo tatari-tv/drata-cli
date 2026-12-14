@@ -166,7 +166,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: VendorAction,
     },
-    /// List vendor assessment criteria
+    /// List, create, update and delete vendor types
+    VendorType {
+        #[command(subcommand)]
+        action: VendorTypeAction,
+    },
+    /// List, get, create, update and delete vendor assessment criteria
     VendorCriteria {
         #[command(subcommand)]
         action: VendorCriteriaAction,

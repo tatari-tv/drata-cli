@@ -7,7 +7,7 @@
 //! `availableActions` of a 422 name the verb to run next. The rest take the
 //! path's resource name (`workflow`, `residual-risk`, `follow-up-questionnaire`).
 
-use super::{SecurityReviewDecision, VendorDocumentType};
+use super::{ObservationSuggestionAction, ResidualRiskArgs, SecurityReviewDecision, VendorDocumentType};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
@@ -137,8 +137,13 @@ pub enum SecurityReviewAgentAction {
         #[arg(long)]
         example: bool,
     },
-    /// Get the review's recommended residual risk evaluation (beta)
-    ResidualRisk(ReviewIds),
+    /// Read and request the agent's drafted observations for a review (beta)
+    ObservationSuggestion {
+        #[command(subcommand)]
+        action: ObservationSuggestionAction,
+    },
+    /// Get the review's recommended residual risk evaluation; `set` writes the level (beta)
+    ResidualRisk(ResidualRiskArgs),
     /// Complete an agent review with a decision; base-tier reviews use run-action (beta)
     Finalize {
         #[command(flatten)]

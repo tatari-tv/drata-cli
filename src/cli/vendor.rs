@@ -8,14 +8,18 @@ mod agent;
 mod body;
 mod deadline;
 mod finding;
+mod inherent;
 mod reference;
 mod search;
+mod types;
 pub use agent::*;
 pub use body::*;
 pub use deadline::review_deadline;
 pub use finding::*;
+pub use inherent::*;
 pub use reference::*;
 pub use search::*;
+pub use types::*;
 
 // ---------------------------------------------------------------------------
 // Vendors
@@ -94,6 +98,20 @@ pub enum VendorAction {
     TrustOverview {
         /// Vendor ID
         vendor_id: String,
+    },
+    /// Count vendors by the given scopes, such as status, risk or type
+    Stats {
+        /// Scopes to count (space-separated; at least one)
+        #[arg(long, value_enum, num_args = 1.., required = true)]
+        expand: Vec<VendorStatsExpand>,
+        /// Count archived vendors too (default: excluded)
+        #[arg(long)]
+        include_archived: bool,
+    },
+    /// Set, classify and read a vendor's inherent risk (beta)
+    InherentRisk {
+        #[command(subcommand)]
+        action: VendorInherentRiskAction,
     },
     /// Manage a vendor's questionnaires
     Questionnaire {
