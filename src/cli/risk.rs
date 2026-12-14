@@ -49,6 +49,88 @@ pub enum RiskExpand {
     CustomFields,
 }
 
+/// Sub-collections a risk library list or get can expand (spec
+/// `RiskLibraryExpandEnum`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum RiskLibraryExpand {
+    Controls,
+    Categories,
+}
+
+/// How `risk library copy` picks items (spec `bulkActionType`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RiskLibraryCopyType {
+    CopyByIds,
+    CopyByGroups,
+}
+
+/// The risk groups `risk library copy` can copy (spec `riskGroups` items).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RiskLibraryGroup {
+    WizardCore,
+    AiDevelopment,
+    AiUse,
+    PhysicalSite,
+    CloudEnvironment,
+    UnsecureDevices,
+    DeviceDelivery,
+    SoftwareDevelopment,
+    RegulatoryRequirements,
+}
+
+/// Sub-objects a risk note can expand (spec `owner`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "camelCase")]
+pub enum RiskNoteExpand {
+    Owner,
+}
+
+/// Classifications `risk stats` can count (spec `classifications[]`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RiskClassification {
+    GeneralRisk,
+    Findings,
+    Exceptions,
+    Issues,
+    Contracts,
+    Regulations,
+}
+
+/// The score `risk posture` counts bands for (spec `scoreType`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RiskScoreType {
+    Inherent,
+    Residual,
+}
+
+/// How many months `risk posture` looks back (spec `months`: 2, 3, 6, 9 or 12).
+#[derive(ValueEnum, Clone, Debug)]
+pub enum RiskPostureMonths {
+    #[value(name = "2")]
+    Two,
+    #[value(name = "3")]
+    Three,
+    #[value(name = "6")]
+    Six,
+    #[value(name = "9")]
+    Nine,
+    #[value(name = "12")]
+    Twelve,
+}
+
+/// Who owns a risk category (spec `source`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum RiskCategorySource {
+    Drata,
+    Custom,
+}
+
 /// Facets `risk search` can count (spec `RiskSearchFacetEnum`). `RiskRegisterId`
 /// is valid only across all registers (`RiskSearchInRegisterFacetEnum` omits it).
 #[derive(ValueEnum, Clone, Debug, PartialEq, Eq)]
@@ -311,6 +393,68 @@ pub enum RiskAction {
         /// Risk ID
         risk_id: String,
     },
+    /// Delete several risks from a register in one call: all or none, irreversible
+    #[command(after_help = REMOVE_MANY_HELP)]
+    RemoveMany {
+        /// Risk register ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        register_id: Option<String>,
+        /// Risks to delete, 1 to 300 (space-separated or repeated; a number or a code such as RISK-001)
+        #[arg(long = "risk-id", num_args = 1.., required_unless_present_any = ["data", "example"])]
+        risk_ids: Vec<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Count a register's risks and how many are assessed and scored
+    Stats {
+        /// Risk register ID
+        register_id: String,
+        /// Only these classifications (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        classification: Vec<RiskClassification>,
+        /// Only risks linked to a vendor
+        #[arg(long)]
+        vendor_linked: bool,
+    },
+    /// Count a register's risks in each threshold band at the end of each month
+    Posture {
+        /// Risk register ID
+        register_id: String,
+        /// Only risks owned by these user IDs (space-separated or repeated)
+        #[arg(long, num_args = 1..)]
+        owner_id: Vec<u64>,
+        /// Only risks with these statuses (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        status: Vec<RiskStatus>,
+        /// Which score to band
+        #[arg(long, value_enum, ignore_case = true)]
+        score_type: Option<RiskScoreType>,
+        /// Months to look back
+        #[arg(long, value_enum)]
+        months: Option<RiskPostureMonths>,
+    },
+    /// Get a short-lived signed URL for a CSV report of a register's risks
+    Report {
+        /// Risk register ID
+        register_id: String,
+        /// Only risks linked to a vendor
+        #[arg(long)]
+        vendor_linked: bool,
+    },
+    /// Notes on a risk
+    Note {
+        #[command(subcommand)]
+        action: RiskNoteAction,
+    },
+    /// The risk library: browse items and copy them into a register
+    Library {
+        #[command(subcommand)]
+        action: RiskLibraryAction,
+    },
     /// Search risks across all registers, or within one with --register-id
     Search(RiskSearchArgs),
     /// Tickets linked to a risk
@@ -323,4 +467,198 @@ pub enum RiskAction {
         #[command(subcommand)]
         action: RiskDocumentAction,
     },
+}
+
+const REMOVE_MANY_HELP: &str = "Irreversible: nothing is deleted unless every risk is in the register, and \
+there is no undo. The server answers 204 with no body, and the call is atomic, not per item.";
+
+const LIBRARY_COPY_HELP: &str = "Irreversible: copies library items into a register as new risks, and there is \
+no op to undo it (delete each copy with `risk remove`). Every call copies again, so a retry after a lost \
+response makes duplicates; read the register back with `risk list` first.\n\n\
+COPY_BY_IDS needs --risk-id (library item IDs, see `risk library list`); COPY_BY_GROUPS needs --risk-group.";
+
+const CATEGORY_REMOVE_MANY_HELP: &str = "Irreversible: nothing is deleted unless every category exists, and there \
+is no undo. The server answers 204 with no body, and the call is atomic, not per item.";
+
+#[derive(Subcommand, Debug)]
+pub enum RiskNoteAction {
+    /// List a risk's notes
+    List {
+        /// Risk register ID
+        register_id: String,
+        /// Risk ID (a number or a risk code such as RISK-001)
+        risk_id: String,
+        /// Stream all pages as NDJSON instead of buffering
+        #[arg(long, conflicts_with = "count")]
+        all: bool,
+        /// Sub-objects to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<RiskNoteExpand>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Add a note to a risk
+    Create {
+        /// Risk register ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        register_id: Option<String>,
+        /// Risk ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        risk_id: Option<String>,
+        /// The note text (max 768 chars; required unless --data or --example)
+        #[arg(long, required_unless_present_any = ["data", "example"])]
+        comment: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Get one risk note
+    Get {
+        /// Risk register ID
+        register_id: String,
+        /// Risk ID (a number or a risk code such as RISK-001)
+        risk_id: String,
+        /// Note ID
+        note_id: String,
+        /// Sub-objects to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<RiskNoteExpand>,
+    },
+    /// Replace a risk note's text
+    Update {
+        /// Risk register ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        register_id: Option<String>,
+        /// Risk ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        risk_id: Option<String>,
+        /// Note ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        note_id: Option<String>,
+        /// The note text (max 768 chars; required unless --data or --example)
+        #[arg(long, required_unless_present_any = ["data", "example"])]
+        comment: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Delete a risk note
+    Remove {
+        /// Risk register ID
+        register_id: String,
+        /// Risk ID (a number or a risk code such as RISK-001)
+        risk_id: String,
+        /// Note ID
+        note_id: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RiskLibraryAction {
+    /// List the risk library items a register can copy
+    List {
+        /// Risk register ID
+        register_id: String,
+        /// Stream all pages as NDJSON instead of buffering
+        #[arg(long, conflicts_with = "count")]
+        all: bool,
+        /// Only the library item with this risk ID
+        #[arg(long)]
+        risk_id: Option<String>,
+        /// Only items whose title contains this text
+        #[arg(long)]
+        title: Option<String>,
+        /// Only items whose description contains this text
+        #[arg(long)]
+        description: Option<String>,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<RiskLibraryExpand>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Get one risk library item
+    Get {
+        /// Risk register ID
+        register_id: String,
+        /// Risk library item ID (a number or a library risk ID)
+        library_id: String,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<RiskLibraryExpand>,
+    },
+    /// Copy risk library items into a register (irreversible)
+    #[command(after_help = LIBRARY_COPY_HELP)]
+    Copy {
+        /// How to pick the items
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
+        bulk_action_type: Option<RiskLibraryCopyType>,
+        /// Register to copy into
+        #[arg(long, required_unless_present_any = ["data", "example"])]
+        register_id: Option<u64>,
+        /// Library item IDs to copy, for COPY_BY_IDS (space-separated or repeated)
+        #[arg(long = "risk-id", num_args = 1..)]
+        risk_ids: Vec<String>,
+        /// Groups to copy, for COPY_BY_GROUPS (space-separated)
+        #[arg(long = "risk-group", num_args = 1.., value_enum, ignore_case = true)]
+        risk_groups: Vec<RiskLibraryGroup>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RiskCategoryAction {
+    /// List risk categories
+    List {
+        /// Stream all pages as NDJSON instead of buffering
+        #[arg(long, conflicts_with = "count")]
+        all: bool,
+        /// Only categories from this source
+        #[arg(long, value_enum, ignore_case = true)]
+        source: Option<RiskCategorySource>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Create a custom risk category
+    Create {
+        /// Category name (max 191 chars; required unless --data or --example)
+        #[arg(long, required_unless_present_any = ["data", "example"])]
+        name: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Delete several risk categories in one call: all or none, irreversible
+    #[command(after_help = CATEGORY_REMOVE_MANY_HELP)]
+    RemoveMany {
+        /// Categories to delete, 1 to 300 (space-separated or repeated)
+        #[arg(long = "id", num_args = 1.., required_unless_present_any = ["data", "example"])]
+        ids: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum RiskSettingsAction {
+    /// Get the risk scoring settings: impact and likelihood levels, definitions and thresholds
+    Get,
 }

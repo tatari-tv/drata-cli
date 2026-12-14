@@ -523,3 +523,31 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 14: Risk notes, library, categories, reports, settings
+
+### Design decisions
+- `risk` children are modules of `src/resources/risk.rs`: `note.rs` (`build_body`, `list_path`, `get_path`, `handle`), `library.rs` (`build_copy`, `list_path`, `handle`) and `category.rs` (`build_create`, `build_remove_many`, `list_path`, `handle`, `settings`). `risk.rs` keeps the register-level ops (`stats`, `posture`, `report`, `remove-many`, `build_remove_many`) and a shared `write` (`require_writes` -> confirm -> send; empty 2xx prints `null`), the control-note pattern
+- clap types in `src/cli/risk.rs`: `RiskNoteAction`, `RiskLibraryAction`, `RiskCategoryAction`, `RiskSettingsAction`, `RiskLibraryExpand`, `RiskLibraryCopyType`, `RiskLibraryGroup`, `RiskNoteExpand`, `RiskClassification`, `RiskScoreType`, `RiskPostureMonths`, `RiskCategorySource`. New top-level `Commands::RiskCategory` and `Commands::RiskSettings`, with the `--example` arm for `risk-category` in `src/lib.rs`
+- `risk library copy`: `build_copy` checks the merged body before the confirm, every miss a `UsageError` (exit 2, nothing sent): `bulkActionType` (COPY_BY_IDS or COPY_BY_GROUPS), `registerId`, and the list the type selects (`riskIds` for IDS, `riskGroups` for GROUPS) non-empty. Missing `--register-id` exits 2 and the message names `--register-id` (clap names it when no `--data` is given, `build_copy` when `--data` lacks it)
+- `risk remove-many` and `risk-category remove-many` are one atomic POST (204, empty body prints `null`, exit 0), 1 to 300 ids, over that is exit 2 before any request. `riskIds` digits are sent as numbers and anything else (`RISK-003`) as a string, since the spec's item type is `oneOf integer | string`. Both helps and the library copy help carry an "Irreversible" paragraph
+- `risk posture --months` is a `ValueEnum` whose possible values are `2 3 6 9 12` (`#[value(name = "2")]` and so on), so conformance test 6 compares it with the spec's numeric enum
+- `risk report` is a plain GET printed whole: the response is `application/json` (`signedUrl`, `fileBuffer`, `fileName`), so there is nothing to download
+- Renames in `tests/conformance/renames.rs`: `riskIds -> --risk-id` (remove-many and copy), `riskGroups -> --risk-group`, `ids -> --id` (category remove-many), `classifications[] -> --classification`
+- Rows: the 16 new rows are in `tests/commands/risk.rs` (`RISK_ROWS`, chained in `table.rs`); the older risk rows stay in `table.rs`, which is 1285 lines. `CURATED_FLOOR` is 305; observed `curated coverage: 305/345 operations (88.4%); raw covers all 345`
+- Tests: `tests/risk.rs` runs the built binary through `DRATA_TEST_BASE_URL` (copy without `--register-id`, with and without `--data`, exits 2, names it, zero requests; copy by ids without ids; exact copy body for COPY_BY_GROUPS; remove-many 204 exit 0 with the exact body, over 300 exit 2, read-only key sends nothing; category remove-many; note create and update bodies; a `a/b` risk id encoded as one segment; posture query; report printed whole; stats and settings). Unit tests in `src/resources/risk/tests.rs`
+- README Risks block lists the new commands
+
+### Deviations
+- `--data` and `--example` on `risk remove-many`, `risk library copy`, `risk note create | update`, `risk-category create | remove-many` are not in the API Design table: the Architecture rule puts `--data` on every JSON-body command, and `--example` follows Phases 8-13
+- `risk library copy` defaults the list the type does not select to `[]`: the spec lists all four fields as required, and sending `riskGroups: []` with COPY_BY_IDS keeps the body spec-valid without making the user type an empty flag. A `--data` body that gives the other list keeps it
+- `tests/appendix_b.rs` `b3_02` expects 26 list rows in its tags, was 25: `risk-category list` is a `Risks`-tag list. It passes the sort and `--count` checks; only the count moved
+- The Risk Notes `list` takes no `riskId`-filter flags, and `risk library list --risk-id` is the spec's `riskId` string filter, not a path id (the path has only the register)
+
+### Tradeoffs
+- New rows in `tests/commands/risk.rs` only vs moving every risk row: `table.rs` is under the cap, so the old rows stay and the diff stays small
+- `--risk-id` as `Vec<String>` on `remove-many` vs `Vec<u64>`: the spec accepts a risk code, and the existing `risk get | remove` take codes too
+- `risk-category` and `risk-settings` as top-level commands (the doc's synopsis) vs `risk category`: follows the doc
+
+### Open questions
+- None. The criterion argv `risk remove-many 1 --risk-id 2 3 --yes` has no `--allow-writes`; the test passes it, since the key in the test environment is read-only and `require_writes` refuses without it.

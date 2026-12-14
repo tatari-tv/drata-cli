@@ -57,6 +57,7 @@ pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
     match &cli.command {
         Commands::Vendor { action } => resources::vendor::example_if_requested(action),
         Commands::Risk { action } => resources::risk::example_if_requested(action),
+        Commands::RiskCategory { action } => resources::risk::category::example_if_requested(action),
         Commands::Control { action } => resources::control::example_if_requested(action),
         Commands::Policy { action } => resources::policy::example_if_requested(action),
         Commands::Evidence { action } => resources::evidence::example_if_requested(action),
@@ -250,6 +251,12 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         }
         Commands::Risk { action } => {
             resources::risk::handle(action, client, config, confirm).await?;
+        }
+        Commands::RiskCategory { action } => {
+            resources::risk::category::handle(action, client, config, confirm).await?;
+        }
+        Commands::RiskSettings { action } => {
+            resources::risk::category::settings(action, client, config).await?;
         }
         Commands::Control { action } => {
             resources::control::handle(action, client, config, confirm).await?;

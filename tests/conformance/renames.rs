@@ -228,4 +228,16 @@ pub const RENAMES: &[Rename] = &[
         "requestIds",
         "request-id",
     ),
+    // Risk id lists and category ids take one singular flag repeated or
+    // space-separated; `classifications[]` is a filter of the same shape.
+    on(
+        "POST",
+        "/risk-registers/{riskRegisterId}/risks/action-delete",
+        "riskIds",
+        "risk-id",
+    ),
+    on("POST", "/risk-library/action-copy", "riskIds", "risk-id"),
+    on("POST", "/risk-library/action-copy", "riskGroups", "risk-group"),
+    on("POST", "/risk-categories/action-delete", "ids", "id"),
+    every("classifications[]", "classification"),
 ];

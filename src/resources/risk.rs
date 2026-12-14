@@ -6,7 +6,11 @@
 //! `controls`) take ids and send `[{"id": N}]`; `customFields` rides `--data`.
 //! `update --clear-vendor` sends `vendorId: null`, which makes the risk
 //! internal again.
+//!
+//! The register-level reads (`stats`, `posture`, `report`) and the atomic
+//! `remove-many` live here; notes, the library and categories are children.
 
+use crate::UsageError;
 use crate::cli::{RiskAction, RiskBodyArgs, RiskExpand, RiskSearchArgs, RiskSearchFacet, RiskTicketAction};
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
@@ -24,6 +28,13 @@ use eyre::{Result, bail};
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
 
+pub mod category;
+pub mod library;
+pub mod note;
+
+const REMOVE_MANY: &str = "/risk-registers/{riskRegisterId}/risks/action-delete";
+const MAX_REMOVE_MANY: usize = 300;
+
 pub fn example_if_requested(action: &RiskAction) -> Option<Result<String>> {
     match action {
         RiskAction::Create { example: true, .. } => {
@@ -32,6 +43,9 @@ pub fn example_if_requested(action: &RiskAction) -> Option<Result<String>> {
         RiskAction::Ticket {
             action: RiskTicketAction::Create { args, .. },
         } => ticket::create_example(args, ticket::RISK_CREATE_SPEC_PATH),
+        RiskAction::RemoveMany { example: true, .. } => Some(example_skeleton("POST", REMOVE_MANY)),
+        RiskAction::Note { action } => note::example_if_requested(action),
+        RiskAction::Library { action } => library::example_if_requested(action),
         _ => None,
     }
 }
@@ -100,6 +114,62 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             files,
         } => upload(client, config, confirm, register_id, risk_id, files).await,
         RiskAction::Remove { register_id, risk_id } => remove(client, config, confirm, register_id, risk_id).await,
+        RiskAction::RemoveMany {
+            register_id,
+            risk_ids,
+            data,
+            example: _,
+        } => {
+            let register_id = register_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("`drata risk remove-many` requires <register_id> (or use --example)"))?;
+            let path = path::build(REMOVE_MANY, &[&register_id])?;
+            let body = build_remove_many(risk_ids, data.as_deref())?;
+            write(client, config, confirm, "POST", &path, Some(body)).await
+        }
+        RiskAction::Stats {
+            register_id,
+            classification,
+            vendor_linked,
+        } => {
+            let mut q = QueryPath::new(path::build(
+                "/risk-registers/{riskRegisterId}/risks-stats",
+                &[&register_id],
+            )?);
+            q.push_each("classifications[]", classification.iter().map(wire_name))
+                .push_opt("vendorLinked", vendor_linked.then_some(true));
+            insights(client, config, &q.finish()).await
+        }
+        RiskAction::Posture {
+            register_id,
+            owner_id,
+            status,
+            score_type,
+            months,
+        } => {
+            let mut q = QueryPath::new(path::build(
+                "/risk-registers/{riskRegisterId}/risks-posture-over-time",
+                &[&register_id],
+            )?);
+            q.push_each("ownerIds[]", owner_id)
+                .push_each("status[]", status.iter().map(wire_name))
+                .push_opt("scoreType", score_type.as_ref().map(wire_name))
+                .push_opt("months", months.as_ref().map(wire_name));
+            insights(client, config, &q.finish()).await
+        }
+        RiskAction::Report {
+            register_id,
+            vendor_linked,
+        } => {
+            let mut q = QueryPath::new(path::build(
+                "/risk-registers/{riskRegisterId}/risks-report",
+                &[&register_id],
+            )?);
+            q.push_opt("vendorLinked", vendor_linked.then_some(true));
+            insights(client, config, &q.finish()).await
+        }
+        RiskAction::Note { action } => note::handle(action, client, config, confirm).await,
+        RiskAction::Library { action } => library::handle(action, client, config, confirm).await,
         RiskAction::Search(args) => {
             let (query, facets) = build_search(args)?;
             search::run(client, config, query, &facets, args.list.count).await
@@ -301,6 +371,67 @@ async fn remove(
     let result = client.delete(&path, None).await?;
     print_value(&result, &config.output_format);
     Ok(())
+}
+
+/// The shared write: `require_writes`, then the confirm, then the send. The
+/// caller builds and checks the body first, so a bad body sends and asks
+/// nothing. An empty 2xx body prints `null`.
+#[instrument(skip(client, config, confirm, body))]
+async fn write(
+    client: &DrataClient,
+    config: &Config,
+    confirm: &ConfirmFn,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<()> {
+    debug!(method, path, "risk write");
+    client.require_writes(method, path)?;
+    if !confirm(method, path)? {
+        bail!("aborted");
+    }
+    let result = match (method, body) {
+        ("POST", Some(b)) => client.post(path, b).await?,
+        ("PUT", Some(b)) => client.put(path, b).await?,
+        ("DELETE", None) => client.delete(path, None).await?,
+        (m, _) => bail!("internal: unsupported write {m}"),
+    };
+    print_value(&result, &config.output_format);
+    Ok(())
+}
+
+/// The `remove-many` body: `--data` merged with `--risk-id`; 1 to 300 risks,
+/// each a number or a code such as `RISK-001`. A digits-only value is sent as
+/// a number. Anything else is a `UsageError`, exit 2, nothing sent. Pure.
+pub fn build_remove_many(risk_ids: &[String], data: Option<&str>) -> Result<Value> {
+    let mut flags = Flags::new();
+    if !risk_ids.is_empty() {
+        let items: Vec<Value> = risk_ids
+            .iter()
+            .map(|id| id.parse::<u64>().map_or_else(|_| json!(id), |n| json!(n)))
+            .collect();
+        flags.set("riskIds", items);
+    }
+    let body = data::merge(data, DataSource::Any, flags)?;
+    let usage = |msg: String| eyre::Report::new(UsageError(msg));
+    let ids = body
+        .get("riskIds")
+        .filter(|v| !v.is_null())
+        .ok_or_else(|| usage("requires --risk-id (or `riskIds` in --data)".to_string()))?
+        .as_array()
+        .ok_or_else(|| usage("`riskIds` must be an array".to_string()))?;
+    if ids.is_empty() || ids.len() > MAX_REMOVE_MANY {
+        return Err(usage(format!(
+            "--risk-id takes 1 to {MAX_REMOVE_MANY} risks per call, got {}; send them in batches",
+            ids.len()
+        )));
+    }
+    if let Some(bad) = ids.iter().find(|v| !(v.is_u64() || v.is_string())) {
+        return Err(usage(format!(
+            "`riskIds` holds a value that is not a number or a code: {bad}"
+        )));
+    }
+    Ok(body)
 }
 
 // ---------------------------------------------------------------------------

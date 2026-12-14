@@ -200,3 +200,110 @@ fn ticket_create_example_resolves_without_ids() {
     };
     assert!(example_if_requested(&action).is_some());
 }
+
+#[test]
+fn remove_many_sends_numbers_for_digits_and_strings_for_codes() {
+    let body = build_remove_many(&["2".into(), "RISK-003".into()], None).unwrap();
+    assert_eq!(body, json!({"riskIds": [2, "RISK-003"]}));
+}
+
+#[test]
+fn remove_many_refuses_none_and_too_many() {
+    assert!(build_remove_many(&[], None).is_err());
+    let many: Vec<String> = (1..=301).map(|n| n.to_string()).collect();
+    let err = build_remove_many(&many, None).unwrap_err();
+    assert!(err.chain().any(|e| e.is::<crate::UsageError>()));
+    assert!(build_remove_many(&many[..300], None).is_ok());
+}
+
+#[test]
+fn remove_many_takes_data_whole() {
+    let body = build_remove_many(&[], Some(r#"{"riskIds":[5]}"#)).unwrap();
+    assert_eq!(body, json!({"riskIds": [5]}));
+    assert!(build_remove_many(&[], Some(r#"{"riskIds":[true]}"#)).is_err());
+}
+
+#[test]
+fn note_body_requires_comment() {
+    assert_eq!(note::build_body(Some("c"), None).unwrap(), json!({"comment": "c"}));
+    assert!(note::build_body(None, None).is_err());
+}
+
+#[test]
+fn note_paths_encode_each_id() {
+    assert_eq!(
+        note::get_path("1", "a/b", "3", &[]).unwrap(),
+        "/risk-registers/1/risks/a%2Fb/notes/3"
+    );
+    assert!(note::get_path("0", "2", "3", &[]).is_err());
+    assert!(
+        note::list_path("1", "2", &[crate::cli::RiskNoteExpand::Owner])
+            .unwrap()
+            .contains("owner")
+    );
+}
+
+#[test]
+fn library_copy_by_ids_defaults_groups_to_empty() {
+    use crate::cli::RiskLibraryCopyType::CopyByIds;
+    let body = library::build_copy(Some(&CopyByIds), Some(3), &["LIB-1".into()], &[], None).unwrap();
+    assert_eq!(
+        body,
+        json!({"bulkActionType": "COPY_BY_IDS", "registerId": 3, "riskIds": ["LIB-1"], "riskGroups": []})
+    );
+}
+
+#[test]
+fn library_copy_requires_the_selected_list_and_the_register() {
+    use crate::cli::RiskLibraryCopyType::{CopyByGroups, CopyByIds};
+    let missing_register = library::build_copy(Some(&CopyByIds), None, &["x".into()], &[], None).unwrap_err();
+    assert!(missing_register.to_string().contains("--register-id"));
+    let missing_type = library::build_copy(None, Some(1), &["x".into()], &[], None).unwrap_err();
+    assert!(missing_type.to_string().contains("--bulk-action-type"));
+    let no_ids = library::build_copy(Some(&CopyByIds), Some(1), &[], &[], None).unwrap_err();
+    assert!(no_ids.to_string().contains("--risk-id"));
+    let no_groups = library::build_copy(Some(&CopyByGroups), Some(1), &["x".into()], &[], None).unwrap_err();
+    assert!(no_groups.to_string().contains("--risk-group"));
+}
+
+#[test]
+fn library_copy_refuses_an_unknown_type_from_data() {
+    let err = library::build_copy(
+        None,
+        None,
+        &[],
+        &[],
+        Some(r#"{"bulkActionType":"COPY_ALL","registerId":1,"riskIds":["a"],"riskGroups":[]}"#),
+    )
+    .unwrap_err();
+    assert!(err.to_string().contains("COPY_BY_IDS"));
+}
+
+#[test]
+fn library_list_path_carries_filters() {
+    let path = library::list_path("1", Some("LIB-1"), Some("t"), None, &[]).unwrap();
+    assert!(path.starts_with("/risk-registers/1/risk-library?"));
+    assert!(path.contains("riskId=LIB-1") && path.contains("title=t"));
+}
+
+#[test]
+fn category_bodies_are_checked() {
+    assert_eq!(category::build_create(Some("n"), None).unwrap(), json!({"name": "n"}));
+    assert!(category::build_create(None, None).is_err());
+    assert_eq!(
+        category::build_remove_many(&[1, 2], None).unwrap(),
+        json!({"ids": [1, 2]})
+    );
+    assert!(category::build_remove_many(&[], None).is_err());
+    let many: Vec<u64> = (1..=301).collect();
+    assert!(category::build_remove_many(&many, None).is_err());
+}
+
+#[test]
+fn category_list_path_carries_source() {
+    assert_eq!(category::list_path(None), "/risk-categories");
+    assert_eq!(
+        category::list_path(Some(&crate::cli::RiskCategorySource::Custom)),
+        "/risk-categories?source=CUSTOM"
+    );
+}

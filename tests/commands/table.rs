@@ -110,10 +110,13 @@ mod user;
 #[path = "audit.rs"]
 mod audit;
 
+#[path = "risk.rs"]
+mod risk;
+
 /// Every row: the vendor rows (`tests/commands/vendor.rs`), the task and
 /// framework-requirement rows (`tests/commands/task.rs`), the ticket rows
 /// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`), the
-/// audit rows (`tests/commands/audit.rs`) and the rest. Split across files only to stay under the 1500-line limit.
+/// audit rows (`tests/commands/audit.rs`), the Phase 14 risk rows (`tests/commands/risk.rs`) and the rest. Split across files only to stay under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
     vendor::VENDOR_ROWS
         .iter()
@@ -121,6 +124,7 @@ pub fn rows() -> impl Iterator<Item = &'static Row> {
         .chain(ticket::TICKET_ROWS)
         .chain(user::USER_ROWS)
         .chain(audit::AUDIT_ROWS)
+        .chain(risk::RISK_ROWS)
         .chain(NON_VENDOR_ROWS)
 }
 

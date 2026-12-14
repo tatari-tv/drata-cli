@@ -191,10 +191,20 @@ pub enum Commands {
         #[command(subcommand)]
         action: VendorSecurityReviewsAction,
     },
-    /// Manage risks in a risk register
+    /// Manage risks in a risk register, their notes, library, stats and reports
     Risk {
         #[command(subcommand)]
         action: RiskAction,
+    },
+    /// List, create and delete risk categories
+    RiskCategory {
+        #[command(subcommand)]
+        action: RiskCategoryAction,
+    },
+    /// Read the risk scoring settings
+    RiskSettings {
+        #[command(subcommand)]
+        action: RiskSettingsAction,
     },
     /// Manage controls in a workspace
     Control {

@@ -190,6 +190,18 @@ drata risk upload <register_id> <risk_id> --file ./a.pdf ./b.pdf
 drata risk remove <register_id> <risk_id>
 drata risk search                                  # all pages as rows; --facet <name> for facet counts
 drata risk search --risk-register-id 3 9           # only these registers (--register-id <id> searches one)
+drata risk remove-many <register_id> --risk-id 2 RISK-003   # atomic, irreversible; 1 to 300
+drata risk stats <register_id> --classification FINDINGS
+drata risk posture <register_id> --months 6 --score-type RESIDUAL
+drata risk report <register_id>                    # prints the signed CSV URL as JSON
+drata risk note list <register_id> <risk_id>
+drata risk note create <register_id> <risk_id> --comment "Reviewed"
+drata risk library list <register_id> --expand controls
+drata risk library copy --bulk-action-type COPY_BY_IDS --register-id 1 --risk-id LIB-1   # irreversible
+drata risk-category list --source CUSTOM
+drata risk-category create --name "Vendor"
+drata risk-category remove-many --id 4 5           # atomic, irreversible
+drata risk-settings get
 drata risk ticket list <register_id> <risk_id>
 drata risk ticket link <register_id> <risk_id> https://example.atlassian.net/browse/SEC-1
 drata risk ticket unlink <register_id> <risk_id> <ticket_id>
