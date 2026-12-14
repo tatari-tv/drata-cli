@@ -373,8 +373,8 @@ pub async fn handle(action: &MonitorAction, client: &DrataClient, config: &Confi
         MonitorAction::Failures { workspace_id, test_id } => failures(client, config, workspace_id, test_id).await,
         MonitorAction::Passes { workspace_id, test_id } => passes(client, config, workspace_id, test_id).await,
         MonitorAction::Ticket { action } => {
-            let (tickets, op) = ticket::monitor_target(action)?;
-            ticket::handle(client, config, confirm, &tickets, op).await
+            let (parent, op) = ticket::monitor_target(action)?;
+            ticket::handle(client, config, confirm, &parent, op).await
         }
         MonitorAction::Create { .. }
         | MonitorAction::ValidateRecipe { .. }

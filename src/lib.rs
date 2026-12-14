@@ -296,6 +296,9 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Audit { action } => {
             resources::audit::handle(action, client, config, confirm).await?;
         }
+        Commands::TicketingConnection { action } => {
+            resources::ticket::connection::handle(action, client, config).await?;
+        }
         Commands::Event { action } => {
             resources::event::handle(action, client, config).await?;
         }

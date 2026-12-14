@@ -89,13 +89,21 @@ use Response::{Accepted, Empty, Json, Object, Page};
 #[path = "vendor.rs"]
 mod vendor;
 
-/// Every row: the vendor rows (`tests/commands/vendor.rs`) and the rest. Split
-/// across two files only to stay under the 1500-line limit.
+#[path = "ticket.rs"]
+mod ticket;
+
+/// Every row: the vendor rows (`tests/commands/vendor.rs`), the ticket rows
+/// (`tests/commands/ticket.rs`) and the rest. Split across files only to stay
+/// under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
-    vendor::VENDOR_ROWS.iter().chain(NON_VENDOR_ROWS)
+    vendor::VENDOR_ROWS
+        .iter()
+        .chain(ticket::TICKET_ROWS)
+        .chain(NON_VENDOR_ROWS)
 }
 
-/// Every row whose command is not under `vendor`, `vendor-*` or `vendor security-review`.
+/// Every row not under `vendor`, `vendor-*`, `vendor security-review`,
+/// `<parent> ticket` or `ticketing-connection`.
 const NON_VENDOR_ROWS: &[Row] = &[
     // risks
     row(
@@ -737,113 +745,7 @@ const NON_VENDOR_ROWS: &[Row] = &[
         &["upload-url", "create", "--purpose", "evidence", "--workspace", "1"],
         Object,
     ),
-    // tickets, risk remove and search, framework requirement controls
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/controls/{controlId}/tickets",
-        &["control", "ticket", "list", "1", "2"],
-        Page,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/controls/{controlId}/tickets",
-        &[
-            "control",
-            "ticket",
-            "link",
-            "1",
-            "2",
-            "--ticket-url",
-            "https://x.test/T-1",
-        ],
-        Object,
-    ),
-    row(
-        "DELETE",
-        "/workspaces/{workspaceId}/controls/{controlId}/tickets/{ticketId}",
-        &["control", "ticket", "unlink", "1", "2", "3"],
-        Empty,
-    ),
-    row(
-        "GET",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets",
-        &["risk", "ticket", "list", "1", "2"],
-        Page,
-    ),
-    row(
-        "POST",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets",
-        &["risk", "ticket", "link", "1", "2", "--ticket-url", "https://x.test/T-1"],
-        Object,
-    ),
-    row(
-        "POST",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/action-create",
-        &[
-            "risk",
-            "ticket",
-            "create",
-            "1",
-            "2",
-            "--connection-id",
-            "3",
-            "--field",
-            "summary",
-            "string",
-            "s",
-        ],
-        Object,
-    ),
-    row(
-        "DELETE",
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/{ticketId}",
-        &["risk", "ticket", "unlink", "1", "2", "3"],
-        Empty,
-    ),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets",
-        &["monitor", "ticket", "list", "1", "2"],
-        Page,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets",
-        &[
-            "monitor",
-            "ticket",
-            "link",
-            "1",
-            "2",
-            "--ticket-url",
-            "https://x.test/T-1",
-        ],
-        Object,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/action-create",
-        &[
-            "monitor",
-            "ticket",
-            "create",
-            "1",
-            "2",
-            "--connection-id",
-            "3",
-            "--field",
-            "summary",
-            "string",
-            "s",
-        ],
-        Object,
-    ),
-    row(
-        "DELETE",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/{ticketId}",
-        &["monitor", "ticket", "unlink", "1", "2", "3"],
-        Empty,
-    ),
+    // risk remove and search, framework requirement controls
     row(
         "DELETE",
         "/risk-registers/{riskRegisterId}/risks/{riskId}",

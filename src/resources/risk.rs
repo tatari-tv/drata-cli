@@ -116,8 +116,8 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             search::run(client, config, query, &facets).await
         }
         RiskAction::Ticket { action } => {
-            let (tickets, op) = ticket::risk_target(action)?;
-            ticket::handle(client, config, confirm, &tickets, op).await
+            let (parent, op) = ticket::risk_target(action)?;
+            ticket::handle(client, config, confirm, &parent, op).await
         }
     }
 }

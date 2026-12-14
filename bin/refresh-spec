@@ -1,0 +1,128 @@
+#!/usr/bin/env python3
+"""Refresh the embedded Drata v2 OpenAPI spec from Drata's live docs site.
+
+The developer portal serves the spec inside a Gatsby page-data blob:
+`result.data.contentItem.data.redocStoreStr` is a JSON string whose
+`definition.data` is the OpenAPI document.
+
+Default: fetch, extract, write `spec/drata-openapi-v2.json` pretty-printed
+with sorted keys. `--check`: fetch and compare against the embedded spec,
+print ops added / removed / changed, exit 1 on any difference; never writes.
+
+A missing key anywhere on the extraction path exits 1 naming the key and
+leaves the embedded spec untouched. Stdlib only, so it runs anywhere python3
+does. Deliberately not part of `otto ci`: CI must not depend on Drata's docs
+site being up.
+"""
+
+import argparse
+import json
+import sys
+import urllib.request
+from pathlib import Path
+
+PAGE_DATA_URL = "https://developers.drata.com/page-data/openapi/reference/v2/overview/page-data.json"
+PAGE_DATA_PATH = ("result", "data", "contentItem", "data", "redocStoreStr")
+STORE_PATH = ("definition", "data")
+HTTP_METHODS = ("get", "post", "put", "patch", "delete")
+DEFAULT_SPEC = Path(__file__).resolve().parent.parent / "spec" / "drata-openapi-v2.json"
+USER_AGENT = "drata-cli-refresh-spec"
+TIMEOUT_SECS = 60
+
+
+class ExtractError(Exception):
+    pass
+
+
+def dig(doc, keys, label):
+    node = doc
+    walked = []
+    for key in keys:
+        walked.append(key)
+        if not isinstance(node, dict) or key not in node:
+            raise ExtractError(f"{label}: missing key `{'.'.join(walked)}`")
+        node = node[key]
+    return node
+
+
+def extract_spec(page_data):
+    store_str = dig(page_data, PAGE_DATA_PATH, "page-data")
+    if not isinstance(store_str, str):
+        raise ExtractError(f"page-data: `{'.'.join(PAGE_DATA_PATH)}` is not a JSON string")
+    try:
+        store = json.loads(store_str)
+    except json.JSONDecodeError as err:
+        raise ExtractError(f"page-data: `{'.'.join(PAGE_DATA_PATH)}` is not valid JSON: {err}") from err
+    spec = dig(store, STORE_PATH, "redocStore")
+    if not isinstance(spec, dict) or "paths" not in spec:
+        raise ExtractError("redocStore: missing key `definition.data.paths`")
+    return spec
+
+
+def fetch_page_data(url):
+    request = urllib.request.Request(url, headers={"User-Agent": USER_AGENT})
+    with urllib.request.urlopen(request, timeout=TIMEOUT_SECS) as response:
+        return json.loads(response.read().decode("utf-8"))
+
+
+def operations(spec):
+    ops = {}
+    for path, item in spec.get("paths", {}).items():
+        for method, op in item.items():
+            if method in HTTP_METHODS:
+                ops[f"{method.upper()} {path}"] = op
+    return ops
+
+
+def render(spec):
+    return json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
+
+
+def diff_report(embedded, live):
+    old, new = operations(embedded), operations(live)
+    added = sorted(set(new) - set(old))
+    removed = sorted(set(old) - set(new))
+    changed = sorted(k for k in set(old) & set(new) if old[k] != new[k])
+    lines = [f"ops: embedded {len(old)}, live {len(new)}"]
+    lines += [f"added   {op}" for op in added]
+    lines += [f"removed {op}" for op in removed]
+    lines += [f"changed {op}" for op in changed]
+    if not (added or removed or changed) and embedded != live:
+        lines.append("changed (outside paths: components, tags or info)")
+    return lines
+
+
+def main(argv):
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument("--check", action="store_true", help="compare only; exit 1 when the live spec differs")
+    parser.add_argument("--url", default=PAGE_DATA_URL, help="page-data URL to fetch")
+    parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC, help="embedded spec path")
+    args = parser.parse_args(argv)
+
+    try:
+        live = extract_spec(fetch_page_data(args.url))
+    except ExtractError as err:
+        print(f"refresh-spec: {err}; {args.spec} untouched", file=sys.stderr)
+        return 1
+    except (OSError, json.JSONDecodeError) as err:
+        print(f"refresh-spec: fetching {args.url} failed: {err}; {args.spec} untouched", file=sys.stderr)
+        return 1
+
+    embedded = json.loads(args.spec.read_text(encoding="utf-8"))
+    if args.check:
+        if embedded == live:
+            print(f"refresh-spec: embedded spec matches live ({len(operations(live))} ops)")
+            return 0
+        for line in diff_report(embedded, live):
+            print(line)
+        return 1
+
+    for line in diff_report(embedded, live):
+        print(line)
+    args.spec.write_text(render(live), encoding="utf-8")
+    print(f"refresh-spec: wrote {args.spec}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

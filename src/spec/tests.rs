@@ -4,7 +4,7 @@ use super::*;
 #[test]
 fn enumerates_every_operation_in_the_committed_spec() {
     let ops = operations(Backend::Drata).unwrap();
-    assert_eq!(ops.len(), 308, "spec should expose exactly 308 operations");
+    assert_eq!(ops.len(), 345, "spec should expose exactly 345 operations");
 }
 
 #[test]
@@ -35,7 +35,7 @@ fn operation_tags_include_tags_once_missing_from_top_level() {
     // Tags are sourced from operations because the top-level `tags` list once
     // omitted these two; keep asserting them so a regression in either list shows.
     let tags = operation_tags(Backend::Drata).unwrap();
-    assert_eq!(tags.len(), 51, "expected 51 operation-level tags, got {}", tags.len());
+    assert_eq!(tags.len(), 55, "expected 55 operation-level tags, got {}", tags.len());
     assert!(tags.contains(&"Audit Requests".to_string()));
     assert!(tags.contains(&"Procurement Connection Mappings".to_string()));
 }

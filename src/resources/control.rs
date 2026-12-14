@@ -8,7 +8,7 @@
 //! Control create sends JSON. The spec requires `externalEvidenceMetadata` and
 //! `base64Files`, both JSON arrays carried as strings; they default to `"[]"`.
 
-use crate::cli::{ControlAction, RequiredApprovals};
+use crate::cli::{ControlAction, ControlTicketAction, RequiredApprovals};
 use crate::client::{DrataClient, encode_query};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
@@ -27,6 +27,9 @@ pub fn example_if_requested(action: &ControlAction) -> Option<Result<String>> {
         ControlAction::Create { example: true, .. } => {
             Some(example_skeleton("POST", "/workspaces/{workspaceId}/controls"))
         }
+        ControlAction::Ticket {
+            action: ControlTicketAction::Create { args, .. },
+        } => ticket::create_example(args, ticket::CONTROL_CREATE_SPEC_PATH),
         _ => None,
     }
 }
@@ -108,8 +111,8 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             control_ids,
         } => compare(client, config, workspace_id, control_ids).await,
         ControlAction::Ticket { action } => {
-            let (tickets, op) = ticket::control_target(action);
-            ticket::handle(client, config, confirm, &tickets, op).await
+            let (parent, op) = ticket::control_target(action)?;
+            ticket::handle(client, config, confirm, &parent, op).await
         }
     }
 }

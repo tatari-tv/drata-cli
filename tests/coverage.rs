@@ -18,7 +18,7 @@ use drata_cli::spec::{self, Operation};
 
 /// Operation count of the committed spec: a tripwire that fails on every spec refresh,
 /// so a refresh is a deliberate, reviewed change.
-const EXPECTED_OPERATIONS: usize = 308;
+const EXPECTED_OPERATIONS: usize = 345;
 
 /// Operation count of the committed SafeBase spec (`spec/safebase-openapi-v1.json`).
 const EXPECTED_SAFEBASE_OPERATIONS: usize = 47;
@@ -30,9 +30,10 @@ const EXPECTED_SAFEBASE_OPERATIONS: usize = 47;
 mod table;
 
 /// Curated ops floor: the ops the curated commands reach as of the latest
-/// phase of `docs/plan/2026-11-05-drata-v2-endpoint-coverage.md`. A floor, not
+/// phase of `docs/plan/2026-12-13-drata-api-full-conformance.md` (Phase 0:
+/// tickets on the live endpoints plus `ticketing-connection`). A floor, not
 /// an equality: each phase raises it.
-const CURATED_FLOOR: usize = 227;
+const CURATED_FLOOR: usize = 235;
 
 /// The curated set, derived from the command table: every `(method, path)`
 /// here is reached by a command that `tests/commands.rs` dispatches and
@@ -190,7 +191,7 @@ fn reports_curated_coverage_percentage() {
 #[test]
 fn operation_level_tags_match_the_committed_spec() {
     let tags = spec::operation_tags(Backend::Drata).expect("operation tags parse");
-    assert_eq!(tags.len(), 51);
+    assert_eq!(tags.len(), 55);
     assert!(tags.contains(&"Audit Requests".to_string()));
     assert!(tags.contains(&"Procurement Connection Mappings".to_string()));
 }

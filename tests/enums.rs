@@ -744,8 +744,9 @@ fn ticket_field_types_match_the_spec_on_every_create_op() {
     );
     let spec = spec();
     for path in [
-        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/action-create",
-        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/action-create",
+        "/workspaces/{workspaceId}/controls/{controlId}/tickets",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets",
+        "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets",
     ] {
         let body = resolve(
             &spec,
@@ -761,6 +762,11 @@ fn ticket_field_types_match_the_spec_on_every_create_op() {
             .collect();
         assert_eq!(accepted, want, "POST {path} fields[].type");
     }
+}
+
+#[test]
+fn ticketing_list_directory_type_matches_the_spec() {
+    same::<TicketingListDirectoryType>("/ticketing-connections/{connectionId}/lists", "directoryType");
 }
 
 /// The enum flags v0.1.5 shipped without a spec-parity check. All match the

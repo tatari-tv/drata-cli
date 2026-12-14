@@ -179,7 +179,7 @@ drata risk remove <register_id> <risk_id>
 drata risk search                                  # all pages as rows; --facet <name> for facet counts
 drata risk search --risk-register-id 3 9           # only these registers (--register-id <id> searches one)
 drata risk ticket list <register_id> <risk_id>
-drata risk ticket link <register_id> <risk_id> --ticket-url https://example.atlassian.net/browse/SEC-1
+drata risk ticket link <register_id> <risk_id> https://example.atlassian.net/browse/SEC-1
 drata risk ticket unlink <register_id> <risk_id> <ticket_id>
 drata risk ticket create <register_id> <risk_id> --example
 ```
@@ -195,11 +195,27 @@ drata control update <workspace_id> <control_id> --name "Updated"
 drata control requirements <workspace_id> <control_id>
 drata control compare <workspace_id> --control-ids 1 2 3
 drata control ticket list <workspace_id> <control_id>
-drata control ticket link <workspace_id> <control_id> --ticket-url https://example.atlassian.net/browse/SEC-1
+drata control ticket link <workspace_id> <control_id> https://example.atlassian.net/browse/SEC-1
 drata control ticket unlink <workspace_id> <control_id> <ticket_id>
+drata control ticket create <workspace_id> <control_id> --example
 ```
 
-Controls have no `ticket create`: the API has no `action-create` op for them.
+`ticket link` posts the URL to `<parent>/ticket-links`; Drata resolves the
+ticketing provider from the URL. `ticket create` posts to `<parent>/tickets`
+with `--connection-id` and repeatable `--field <FIELD> <TYPE> <VALUE>` (or
+`--data`); the names and ids come from `drata ticketing-connection`:
+
+```
+drata ticketing-connection list
+drata ticketing-connection projects <connection_id> [--search <text>]
+drata ticketing-connection issue-types <connection_id> --project-id <id>
+drata ticketing-connection issue-type-fields <connection_id> <issue_type_id> --project-id <id>
+drata ticketing-connection lists <connection_id>
+drata ticketing-connection teams <connection_id>
+```
+
+`projects`, `lists` and `teams` drain every `nextPage` page. A 503 (ticketing
+system unavailable) or 422 prints the server's message.
 
 ### Devices
 
@@ -421,8 +437,9 @@ drata monitor codebase-exclusion list <workspace_id> <test_id>
 drata monitor codebase-exclusion create <workspace_id> <test_id> --example
 drata monitor codebase-exclusion remove <workspace_id> <test_id> --exclusion-id 10
 drata monitor ticket list <workspace_id> <test_id>
-drata monitor ticket link <workspace_id> <test_id> --ticket-url https://example.atlassian.net/browse/SEC-1
-drata monitor ticket unlink <workspace_id> <test_id> <ticket_id>
+drata monitor ticket get <workspace_id> <test_id> <ticket_id>              # or externalTicketId:<KEY>
+drata monitor ticket link <workspace_id> <test_id> https://example.atlassian.net/browse/SEC-1
+drata monitor ticket unlink <workspace_id> <test_id> externalTicketId:SEC-1
 drata monitor ticket create <workspace_id> <test_id> --example
 ```
 

@@ -291,6 +291,12 @@ pub enum Commands {
         #[command(subcommand)]
         action: AuditAction,
     },
+    /// List ticketing connections and the projects, issue types, fields, lists
+    /// and teams `ticket create` names (read-only)
+    TicketingConnection {
+        #[command(subcommand)]
+        action: TicketingConnectionAction,
+    },
     /// List and inspect events (read-only)
     Event {
         #[command(subcommand)]

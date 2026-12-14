@@ -1,19 +1,24 @@
 //! Tickets linked to a control, risk or monitoring test.
 //!
-//! One implementation, parameterized by the parent's `.../tickets` path:
+//! One implementation, parameterized by the parent's path (`<parent>`, e.g.
+//! `/workspaces/1/controls/2`):
 //!
 //! | Verb | Method | Path |
 //! |------|--------|------|
 //! | `list` | GET | `<parent>/tickets` |
-//! | `link` | POST | `<parent>/tickets` |
+//! | `get` | GET | `<parent>/tickets/{ticketId}` (monitoring tests only) |
+//! | `link` | POST | `<parent>/ticket-links` |
 //! | `unlink` | DELETE | `<parent>/tickets/{ticketId}` |
-//! | `create` | POST | `<parent>/tickets/action-create` (risk and monitor only) |
+//! | `create` | POST | `<parent>/tickets` |
 //!
-//! Controls have no `action-create` op, so `ControlTicketAction` has no
-//! `Create` variant and `control_target` can never yield `TicketOp::Create`.
+//! The live API moved linking to `ticket-links` and made `POST <parent>/tickets`
+//! "Create Ticket" for all three parents; the old `action-create` ticket ops
+//! are gone. A monitoring test's `{ticketId}` may be `externalTicketId:<KEY>`,
+//! so the ticket id is encoded as one path segment. A 503 (ticketing system
+//! unavailable) or 422 prints the server's message through `format_api_error`.
 
 use crate::cli::{ControlTicketAction, MonitorTicketAction, RiskTicketAction, TicketCreateArgs};
-use crate::client::DrataClient;
+use crate::client::{DrataClient, encode_path_segment};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{DataSource, read_data};
@@ -23,6 +28,8 @@ use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
+
+pub mod connection;
 
 /// Spec `TicketFieldTypePublicV2Enum`: the types `--field` accepts.
 pub const FIELD_TYPES: &[&str] = &[
@@ -48,6 +55,7 @@ pub const FIELD_TYPES: &[&str] = &[
 #[derive(Debug)]
 pub enum TicketOp<'a> {
     List { done: Option<bool> },
+    Get { ticket_id: &'a str },
     Link { ticket_url: &'a str },
     Unlink { ticket_id: &'a str },
     Create(&'a TicketCreateArgs),
@@ -59,6 +67,7 @@ impl TicketOp<'_> {
     pub fn verb(&self) -> &'static str {
         match self {
             TicketOp::List { .. } => "list",
+            TicketOp::Get { .. } => "get",
             TicketOp::Link { .. } => "link",
             TicketOp::Unlink { .. } => "unlink",
             TicketOp::Create(_) => "create",
@@ -66,52 +75,56 @@ impl TicketOp<'_> {
     }
 }
 
-/// `(<parent>/tickets, op)` for a control.
-pub fn control_target(action: &ControlTicketAction) -> (String, TicketOp<'_>) {
-    match action {
+/// `(<parent>, op)` for a control. `create` without ids (only legal with
+/// `--example`, which never reaches a handler) is an error.
+pub fn control_target(action: &ControlTicketAction) -> Result<(String, TicketOp<'_>)> {
+    Ok(match action {
         ControlTicketAction::List {
             workspace_id,
             control_id,
             done,
-        } => (
-            control_tickets(workspace_id, control_id),
-            TicketOp::List { done: *done },
-        ),
+        } => (control_parent(workspace_id, control_id), TicketOp::List { done: *done }),
         ControlTicketAction::Link {
             workspace_id,
             control_id,
             ticket_url,
-        } => (control_tickets(workspace_id, control_id), TicketOp::Link { ticket_url }),
+        } => (control_parent(workspace_id, control_id), TicketOp::Link { ticket_url }),
         ControlTicketAction::Unlink {
             workspace_id,
             control_id,
             ticket_id,
-        } => (
-            control_tickets(workspace_id, control_id),
-            TicketOp::Unlink { ticket_id },
-        ),
-    }
+        } => (control_parent(workspace_id, control_id), TicketOp::Unlink { ticket_id }),
+        ControlTicketAction::Create {
+            workspace_id,
+            control_id,
+            args,
+        } => {
+            let (Some(workspace_id), Some(control_id)) = (workspace_id, control_id) else {
+                bail!("`drata control ticket create` requires <workspace_id> <control_id> (or use --example)");
+            };
+            (control_parent(workspace_id, control_id), TicketOp::Create(args))
+        }
+    })
 }
 
-/// `(<parent>/tickets, op)` for a risk. `create` without ids (only legal with
-/// `--example`, which never reaches a handler) is an error.
+/// `(<parent>, op)` for a risk. `create` without ids is an error.
 pub fn risk_target(action: &RiskTicketAction) -> Result<(String, TicketOp<'_>)> {
     Ok(match action {
         RiskTicketAction::List {
             register_id,
             risk_id,
             done,
-        } => (risk_tickets(register_id, risk_id), TicketOp::List { done: *done }),
+        } => (risk_parent(register_id, risk_id), TicketOp::List { done: *done }),
         RiskTicketAction::Link {
             register_id,
             risk_id,
             ticket_url,
-        } => (risk_tickets(register_id, risk_id), TicketOp::Link { ticket_url }),
+        } => (risk_parent(register_id, risk_id), TicketOp::Link { ticket_url }),
         RiskTicketAction::Unlink {
             register_id,
             risk_id,
             ticket_id,
-        } => (risk_tickets(register_id, risk_id), TicketOp::Unlink { ticket_id }),
+        } => (risk_parent(register_id, risk_id), TicketOp::Unlink { ticket_id }),
         RiskTicketAction::Create {
             register_id,
             risk_id,
@@ -120,29 +133,34 @@ pub fn risk_target(action: &RiskTicketAction) -> Result<(String, TicketOp<'_>)> 
             let (Some(register_id), Some(risk_id)) = (register_id, risk_id) else {
                 bail!("`drata risk ticket create` requires <register_id> <risk_id> (or use --example)");
             };
-            (risk_tickets(register_id, risk_id), TicketOp::Create(args))
+            (risk_parent(register_id, risk_id), TicketOp::Create(args))
         }
     })
 }
 
-/// `(<parent>/tickets, op)` for a monitoring test.
+/// `(<parent>, op)` for a monitoring test. `create` without ids is an error.
 pub fn monitor_target(action: &MonitorTicketAction) -> Result<(String, TicketOp<'_>)> {
     Ok(match action {
         MonitorTicketAction::List {
             workspace_id,
             test_id,
             done,
-        } => (monitor_tickets(workspace_id, test_id), TicketOp::List { done: *done }),
+        } => (monitor_parent(workspace_id, test_id), TicketOp::List { done: *done }),
+        MonitorTicketAction::Get {
+            workspace_id,
+            test_id,
+            ticket_id,
+        } => (monitor_parent(workspace_id, test_id), TicketOp::Get { ticket_id }),
         MonitorTicketAction::Link {
             workspace_id,
             test_id,
             ticket_url,
-        } => (monitor_tickets(workspace_id, test_id), TicketOp::Link { ticket_url }),
+        } => (monitor_parent(workspace_id, test_id), TicketOp::Link { ticket_url }),
         MonitorTicketAction::Unlink {
             workspace_id,
             test_id,
             ticket_id,
-        } => (monitor_tickets(workspace_id, test_id), TicketOp::Unlink { ticket_id }),
+        } => (monitor_parent(workspace_id, test_id), TicketOp::Unlink { ticket_id }),
         MonitorTicketAction::Create {
             workspace_id,
             test_id,
@@ -151,21 +169,21 @@ pub fn monitor_target(action: &MonitorTicketAction) -> Result<(String, TicketOp<
             let (Some(workspace_id), Some(test_id)) = (workspace_id, test_id) else {
                 bail!("`drata monitor ticket create` requires <workspace_id> <test_id> (or use --example)");
             };
-            (monitor_tickets(workspace_id, test_id), TicketOp::Create(args))
+            (monitor_parent(workspace_id, test_id), TicketOp::Create(args))
         }
     })
 }
 
-fn control_tickets(workspace_id: &str, control_id: &str) -> String {
-    format!("/workspaces/{}/controls/{}/tickets", workspace_id, control_id)
+fn control_parent(workspace_id: &str, control_id: &str) -> String {
+    format!("/workspaces/{}/controls/{}", workspace_id, control_id)
 }
 
-fn risk_tickets(register_id: &str, risk_id: &str) -> String {
-    format!("/risk-registers/{}/risks/{}/tickets", register_id, risk_id)
+fn risk_parent(register_id: &str, risk_id: &str) -> String {
+    format!("/risk-registers/{}/risks/{}", register_id, risk_id)
 }
 
-fn monitor_tickets(workspace_id: &str, test_id: &str) -> String {
-    format!("/workspaces/{}/monitoring-tests/{}/tickets", workspace_id, test_id)
+fn monitor_parent(workspace_id: &str, test_id: &str) -> String {
+    format!("/workspaces/{}/monitoring-tests/{}", workspace_id, test_id)
 }
 
 /// The `--example` skeleton for a `create` action, if that is what was asked.
@@ -179,29 +197,36 @@ pub fn create_example(args: &TicketCreateArgs, spec_path: &str) -> Option<Result
     )
 }
 
-pub const RISK_CREATE_SPEC_PATH: &str = "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets/action-create";
-pub const MONITOR_CREATE_SPEC_PATH: &str = "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/action-create";
+pub const CONTROL_CREATE_SPEC_PATH: &str = "/workspaces/{workspaceId}/controls/{controlId}/tickets";
+pub const RISK_CREATE_SPEC_PATH: &str = "/risk-registers/{riskRegisterId}/risks/{riskId}/tickets";
+pub const MONITOR_CREATE_SPEC_PATH: &str = "/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets";
 
-/// `GET <tickets>` path with the optional `isDone` filter. Pure.
-fn build_list_path(tickets: &str, done: Option<bool>) -> String {
-    let mut q = QueryPath::new(tickets);
+/// `<parent>/tickets`: list and create. Pure.
+fn tickets_path(parent: &str) -> String {
+    format!("{}/tickets", parent)
+}
+
+/// `<parent>/ticket-links`: link an existing ticket by URL. Pure.
+fn links_path(parent: &str) -> String {
+    format!("{}/ticket-links", parent)
+}
+
+/// `<parent>/tickets/{ticketId}`: get and unlink, the id one encoded segment
+/// (`externalTicketId:ENG-1` keeps its `:`). Pure.
+fn ticket_path(parent: &str, ticket_id: &str) -> String {
+    format!("{}/tickets/{}", parent, encode_path_segment(ticket_id))
+}
+
+/// `GET <parent>/tickets` path with the optional `isDone` filter. Pure.
+fn build_list_path(parent: &str, done: Option<bool>) -> String {
+    let mut q = QueryPath::new(tickets_path(parent));
     q.push_opt("isDone", done);
     q.finish()
 }
 
-/// `POST <tickets>` body: the ticket URL. Pure.
+/// `POST <parent>/ticket-links` body: the ticket URL. Pure.
 fn build_link_body(ticket_url: &str) -> Value {
     json!({ "ticketUrl": ticket_url })
-}
-
-/// `DELETE <tickets>/{ticketId}` path. Pure.
-fn build_unlink_path(tickets: &str, ticket_id: &str) -> String {
-    format!("{}/{}", tickets, ticket_id)
-}
-
-/// `POST <tickets>/action-create` path. Pure.
-fn build_create_path(tickets: &str) -> String {
-    format!("{}/action-create", tickets)
 }
 
 /// Build the create body from flags. Pure. `connectionId` and at least one
@@ -241,30 +266,35 @@ fn build_create_body(args: &TicketCreateArgs) -> Result<Value> {
     Ok(body)
 }
 
-/// Run one ticket verb against the parent's `<parent>/tickets` path.
+/// Run one ticket verb against the parent at `parent`.
 #[instrument(skip(client, config, confirm, op))]
 pub async fn handle(
     client: &DrataClient,
     config: &Config,
     confirm: &ConfirmFn,
-    tickets: &str,
+    parent: &str,
     op: TicketOp<'_>,
 ) -> Result<()> {
-    debug!(tickets, verb = op.verb(), "ticket");
+    debug!(parent, verb = op.verb(), "ticket");
     match op {
         TicketOp::List { done } => {
-            let items = client.get_all(&build_list_path(tickets, done)).await?;
+            let items = client.get_all(&build_list_path(parent, done)).await?;
             print_value(&json!({ "data": items }), &config.output_format);
         }
+        TicketOp::Get { ticket_id } => {
+            let result = client.get(&ticket_path(parent, ticket_id)).await?;
+            print_value(&result, &config.output_format);
+        }
         TicketOp::Link { ticket_url } => {
-            if !confirm("POST", tickets)? {
+            let path = links_path(parent);
+            if !confirm("POST", &path)? {
                 bail!("aborted");
             }
-            let result = client.post(tickets, build_link_body(ticket_url)).await?;
+            let result = client.post(&path, build_link_body(ticket_url)).await?;
             print_value(&result, &config.output_format);
         }
         TicketOp::Unlink { ticket_id } => {
-            let path = build_unlink_path(tickets, ticket_id);
+            let path = ticket_path(parent, ticket_id);
             if !confirm("DELETE", &path)? {
                 bail!("aborted");
             }
@@ -276,7 +306,7 @@ pub async fn handle(
                 Some(raw) => read_data(raw, DataSource::Any)?,
                 None => build_create_body(args)?,
             };
-            let path = build_create_path(tickets);
+            let path = tickets_path(parent);
             if !confirm("POST", &path)? {
                 bail!("aborted");
             }

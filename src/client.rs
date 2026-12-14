@@ -848,6 +848,7 @@ fn agent_guidance(parsed: &Value) -> String {
     out
 }
 
+mod next;
 pub mod pages;
 pub mod presigned;
 

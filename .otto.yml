@@ -189,6 +189,21 @@ tasks:
     bash: |
       echo "✅ All CI checks passed!"
 
+  # Re-fetch the embedded Drata spec from Drata's docs site. Not part of `ci`:
+  # CI must not depend on the docs site being up
+  spec-refresh:
+    help: "Re-fetch spec/drata-openapi-v2.json from Drata's docs site (--check compares only)"
+    params:
+      --check:
+        default: "false"
+        help: "Compare only: exit 1 and list ops added/removed/changed when the live spec differs"
+    bash: |
+      if [ "${check}" = "true" ]; then
+        bin/refresh-spec --check
+      else
+        bin/refresh-spec
+      fi
+
   # Build release binary
   build:
     help: "Build release binary"
