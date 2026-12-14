@@ -149,3 +149,12 @@ async fn the_deadline_cuts_a_poll_waiting_on_retry_after() {
     assert!(err.contains("did not finish"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5), "{:?}", started.elapsed());
 }
+
+#[test]
+fn redacted_keeps_the_url_path_and_drops_the_query() {
+    let job = json!({"jobId": "j1", "result": "https://h.test/a.pdf?X-Amz-Signature=s3cr3t"});
+    assert_eq!(redacted(&job)["result"], json!("https://h.test/a.pdf?[redacted]"));
+    assert_eq!(redacted(&job)["jobId"], json!("j1"));
+    let none = json!({"jobId": "j1", "result": null});
+    assert_eq!(redacted(&none), none);
+}

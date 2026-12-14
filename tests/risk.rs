@@ -83,6 +83,42 @@ async fn library_copy_missing_register_id_in_data_names_it_and_sends_nothing() {
     assert!(requests(&server).await.is_empty());
 }
 
+/// Audit round 3, fold 8: a merged copy body with the wrong types exits 2,
+/// naming the field, and sends nothing: no confirm, no request.
+#[tokio::test]
+async fn library_copy_with_mistyped_fields_exits_2_and_sends_nothing() {
+    let server = MockServer::start().await;
+    for (data, field) in [
+        (
+            r#"{"bulkActionType":"COPY_BY_IDS","registerId":"abc","riskIds":["LIB-1"],"riskGroups":[]}"#,
+            "registerId",
+        ),
+        (
+            r#"{"bulkActionType":"COPY_BY_IDS","registerId":0,"riskIds":["LIB-1"],"riskGroups":[]}"#,
+            "registerId",
+        ),
+        (
+            r#"{"bulkActionType":"COPY_BY_IDS","registerId":1,"riskIds":[false],"riskGroups":[]}"#,
+            "riskIds",
+        ),
+        (
+            r#"{"bulkActionType":"COPY_BY_IDS","registerId":1,"riskIds":["LIB-1"],"riskGroups":17}"#,
+            "riskGroups",
+        ),
+        (
+            r#"{"bulkActionType":"COPY_BY_GROUPS","registerId":1,"riskIds":[],"riskGroups":["NOPE"]}"#,
+            "riskGroups",
+        ),
+    ] {
+        // No --yes: a run that got past validation would hit the refused confirm.
+        let out = run_binary(&server, &["risk", "library", "copy", "--data", data, "--allow-writes"]).await;
+        assert_eq!(out.status.code(), Some(2), "{data}: stderr: {}", stderr(&out));
+        assert!(stderr(&out).contains(field), "{data}: stderr: {}", stderr(&out));
+        assert!(!stderr(&out).contains("aborted"), "{data}: reached the confirm");
+    }
+    assert!(requests(&server).await.is_empty());
+}
+
 #[tokio::test]
 async fn library_copy_by_ids_without_ids_sends_nothing() {
     let server = MockServer::start().await;

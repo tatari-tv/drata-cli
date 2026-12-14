@@ -45,6 +45,22 @@ pub enum Table {
     SafebaseKbEntries,
 }
 
+/// The scalar top-level keys of a list envelope other than `data` and
+/// `pagination`, one `key: value` line each (strings unquoted), in key order.
+/// Empty when there are none. Pure.
+fn envelope_lines(value: &Value) -> String {
+    let Some(obj) = value.as_object() else {
+        return String::new();
+    };
+    obj.iter()
+        .filter(|(k, v)| k.as_str() != "data" && k.as_str() != "pagination" && !v.is_object() && !v.is_array())
+        .map(|(k, v)| match v {
+            Value::String(s) => format!("{k}: {s}\n"),
+            other => format!("{k}: {other}\n"),
+        })
+        .collect()
+}
+
 /// Render `value` with the named table: the same envelope handling as
 /// `render`, with the renderer fixed rather than sniffed.
 pub fn render_as(value: &Value, width: usize, table: Table) -> Option<String> {
@@ -62,14 +78,17 @@ pub fn render_as(value: &Value, width: usize, table: Table) -> Option<String> {
 }
 
 fn render_with(value: &Value, width: usize, pick: impl Fn(&Value) -> Option<RowRenderer>) -> Option<String> {
-    // List envelope: `{ "data": [ {...}, ... ] }`.
+    // List envelope: `{ "data": [ {...}, ... ] }`, plus any scalar envelope
+    // keys (`monitor failures`' `lastCheck`) as `key: value` lines above it.
     if let Some(arr) = value.get("data").and_then(|v| v.as_array()) {
-        if arr.is_empty() {
+        let body = if arr.is_empty() {
             // Render an empty table rather than dumping `[]` as JSON.
-            return Some("(no results)".to_string());
-        }
-        let renderer = pick(&arr[0])?;
-        return Some(renderer(arr, width));
+            "(no results)".to_string()
+        } else {
+            let renderer = pick(&arr[0])?;
+            renderer(arr, width)
+        };
+        return Some(envelope_lines(value) + &body);
     }
 
     // Single-object response (e.g. `get`): wrap as a one-row list.
@@ -344,11 +363,11 @@ fn render_tickets(rows: &[Value], width: usize) -> String {
     )
 }
 
-/// One row per requested item of a bulk op, in request order. `ITEM` is the
+/// One row per requested item of a bulk op, in request order. `ITEM_ID` is the
 /// requested target: a failure `id`, a `findingId` or an `exclusionId`.
 fn render_item_results(rows: &[Value], width: usize) -> String {
     render_table(
-        &["STATUS", "OUTCOME", "ITEM", "EXCLUSION_IDS", "ERROR"],
+        &["STATUS", "OUTCOME", "ITEM_ID", "EXCLUSION_IDS", "ERROR"],
         rows,
         &[
             |r| scalar_field(r, "statusCode"),
@@ -395,7 +414,7 @@ fn render_compliance_exclusions(rows: &[Value], width: usize) -> String {
 /// subscription, GCP project). GitLab rows have none, only an expiry.
 fn render_connections(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "ALIAS", "STATE", "TARGET", "TOKEN_EXPIRES", "UPDATED"],
+        &["ID", "ALIAS", "STATE", "TARGET_ID", "TOKEN_EXPIRES", "UPDATED"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -1069,7 +1088,7 @@ fn render_monitors(rows: &[Value], width: usize) -> String {
 
 fn render_dcf_suggestions(rows: &[Value], width: usize) -> String {
     render_table(
-        &["ID", "REQUEST_ID", "DCF", "CONTROL", "CONFIDENCE", "STATUS"],
+        &["ID", "REQUEST_ID", "DCF_CODE", "CONTROL", "CONFIDENCE", "STATUS"],
         rows,
         &[
             |r| scalar_field(r, "id"),
@@ -1136,10 +1155,16 @@ fn render_security_reviews(rows: &[Value], width: usize) -> String {
 
 type FieldFn = fn(&Value) -> String;
 
-/// An id column (`ID`, `EXTERNAL_ID`): its cells are copied into other
-/// commands, so a cut one is useless.
+/// Headers that hold an identifier but are not named `*_ID`: a control or
+/// template code (`code:DCF-37` is a path id form) and a device serial number
+/// (what `custom-connection device upsert` matches on).
+const ID_HEADERS: &[&str] = &["ID", "CODE", "SERIAL"];
+
+/// An id column (`ID`, `EXTERNAL_ID`, `EXCLUSION_IDS`, `TEMPLATE_CODE`,
+/// `ID_HEADERS`): its cells are copied into other commands, so a cut one is
+/// useless. Pure.
 fn is_id_header(header: &str) -> bool {
-    header == "ID" || header.ends_with("_ID")
+    ID_HEADERS.contains(&header) || ["_ID", "_IDS", "_CODE"].iter().any(|s| header.ends_with(s))
 }
 
 /// Render a table, shrinking the widest non-id column one char at a time until

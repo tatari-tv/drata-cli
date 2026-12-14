@@ -216,7 +216,7 @@ drata risk note get <register_id> <risk_id> <note_id>      # also update | remov
 drata risk library list <register_id> --expand controls
 drata risk library get <register_id> <risk_library_id>
 drata risk document list <register_id> <risk_id>            # also get | remove
-drata risk library copy --bulk-action-type COPY_BY_IDS --register-id 1 --risk-id LIB-1   # irreversible
+drata risk library copy --bulk-action-type COPY_BY_IDS --register-id 1 --risk-id LIB-1   # irreversible; body types checked first (exit 2)
 drata risk-category list --source CUSTOM
 drata risk-category create --name "Vendor"
 drata risk-category remove-many --id 4 5           # atomic, irreversible
@@ -589,7 +589,7 @@ drata monitor update <workspace_id> <test_id> --enabled false
 drata monitor update <workspace_id> <test_id> --clear-description
 drata monitor list <workspace_id> --check-result-status FAILED --test-source CUSTOM
 drata monitor exclusions <workspace_id> <test_id>
-drata monitor failures <workspace_id> <test_id> --include-exclusions   # prints {data, lastCheck}
+drata monitor failures <workspace_id> <test_id> --include-exclusions   # prints {data, lastCheck}; table mode prints lastCheck above the rows
 drata monitor passes <workspace_id> <test_id>
 drata monitor create <workspace_id> --example
 drata monitor validate-recipe <workspace_id> --example     # exits 1 when the recipe is invalid
@@ -679,10 +679,14 @@ polls the job every 2 seconds until it is `Completed` or `Failed`, printing
 each status on stderr; `--save` implies `--wait`. `--timeout` (default 300
 seconds) is one deadline over every poll and rate-limit wait; on expiry the
 command exits 1 naming the job id. `--save` downloads the job's signed `result`
-URL without the Drata key, writes `<path>.partial` and renames it when done,
-refuses an existing file unless `--force`, and prints a summary instead of the
-job so the URL's signature never reaches stdout. A `Failed` job exits 1, and
-`get --save` on a job that is not `Completed` exits 1 naming its status.
+URL without the Drata key into a partial file of its own (`<path>.<uuid>.partial`)
+and publishes it when done. It refuses an existing file unless `--force`, both
+before the download and when publishing (a file that appeared meanwhile is never
+replaced), and prints a summary instead of the job. No `--save` output or error
+carries the URL's query string (the signature): a malformed or `Failed` job
+prints with its `result` redacted, and a storage error body has the query
+values scrubbed. A `Failed` job exits 1, and `get --save` on a job that is not
+`Completed` exits 1 naming its status.
 
 ## Request body skeletons (--example)
 

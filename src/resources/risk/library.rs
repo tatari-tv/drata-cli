@@ -7,7 +7,9 @@
 //! | `copy` | POST | `/risk-library/action-copy` |
 //!
 //! `copy` is irreversible and one POST, so there is nothing to roll back. Its
-//! four required body fields are checked on the merged body before the confirm.
+//! four required body fields, and their types (numeric `registerId`, string
+//! arrays for `riskIds` and `riskGroups`), are checked on the merged body
+//! before the confirm.
 
 use super::{example_skeleton, write};
 use crate::UsageError;
@@ -20,6 +22,7 @@ use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::list::print_list;
+use clap::ValueEnum;
 use eyre::Result;
 use serde_json::{Value, json};
 use tracing::{debug, instrument};
@@ -84,7 +87,38 @@ pub fn build_copy(
     if body.get(other).is_none_or(Value::is_null) {
         body[other] = json!([]);
     }
+    check_copy_types(&body)?;
     Ok(body)
+}
+
+/// The merged `copy` body's types, per the spec: `registerId` a positive
+/// integer, `riskIds` an array of strings, `riskGroups` an array of the
+/// spec's group values. A miss is a `UsageError` (exit 2), before the confirm
+/// of an irreversible POST. Pure.
+fn check_copy_types(body: &Value) -> Result<()> {
+    let register = &body["registerId"];
+    if !register.as_u64().is_some_and(|n| n >= 1) {
+        return Err(usage(format!(
+            "`registerId` must be a positive integer, got {register}"
+        )));
+    }
+    let ids = &body["riskIds"];
+    if !ids.as_array().is_some_and(|a| a.iter().all(Value::is_string)) {
+        return Err(usage(format!("`riskIds` must be an array of strings, got {ids}")));
+    }
+    let groups = &body["riskGroups"];
+    let allowed: Vec<String> = RiskLibraryGroup::value_variants().iter().map(wire_name).collect();
+    let valid = groups.as_array().is_some_and(|a| {
+        a.iter()
+            .all(|g| g.as_str().is_some_and(|g| allowed.iter().any(|v| v == g)))
+    });
+    if !valid {
+        return Err(usage(format!(
+            "`riskGroups` must be an array of {}, got {groups}",
+            allowed.join(" | ")
+        )));
+    }
+    Ok(())
 }
 
 /// `GET .../risk-library` with its filters and `expand[]`. Pure past path building.

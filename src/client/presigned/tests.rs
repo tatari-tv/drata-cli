@@ -107,7 +107,7 @@ async fn get_to_file_writes_the_body_with_no_authorization() {
 
     assert_eq!(n, 14);
     assert_eq!(std::fs::read(&dest).unwrap(), b"%PDF-1.7 bytes");
-    assert!(!partial_path(&dest).exists(), "partial file renamed away");
+    assert_eq!(files_in(dir.path()), ["report.pdf"], "no partial file left");
     let requests = server.received_requests().await.unwrap();
     assert!(requests[0].headers.get("authorization").is_none());
     assert_eq!(requests[0].url.query(), Some(SIGNED_QUERY));
@@ -162,13 +162,117 @@ async fn get_to_file_error_hides_the_query_and_leaves_no_file() {
 
     assert!(msg.contains("403") && msg.contains("AccessDenied"), "{msg}");
     assert!(!msg.contains("X-Amz-Signature"), "signature leaked: {msg}");
-    assert!(!dest.exists() && !partial_path(&dest).exists());
+    assert!(files_in(dir.path()).is_empty(), "no file, no partial");
 }
 
 #[test]
-fn partial_path_appends_to_the_file_name() {
+fn partial_path_appends_the_tag_to_the_file_name() {
     assert_eq!(
-        partial_path(std::path::Path::new("/tmp/a.pdf")),
-        std::path::PathBuf::from("/tmp/a.pdf.partial")
+        partial_path(std::path::Path::new("/tmp/a.pdf"), "t1"),
+        std::path::PathBuf::from("/tmp/a.pdf.t1.partial")
+    );
+}
+
+/// The file names in `dir`, sorted.
+fn files_in(dir: &std::path::Path) -> Vec<String> {
+    let mut names: Vec<String> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().to_string())
+        .collect();
+    names.sort();
+    names
+}
+
+/// Audit round 3, fold 7: a `dest` another writer creates while the body is
+/// in flight is not replaced without `force`; the download fails naming it
+/// and leaves no partial file.
+#[tokio::test]
+async fn get_to_file_refuses_a_dest_that_appeared_during_the_download() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(b"downloaded".to_vec())
+                .set_delay(std::time::Duration::from_millis(400)),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.pdf");
+    let url = format!("{}/bucket/out.pdf?{SIGNED_QUERY}", server.uri());
+
+    let download = tokio::spawn({
+        let dest = dest.clone();
+        async move { get_to_file(&url, &dest, false).await }
+    });
+    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    std::fs::write(&dest, b"other writer").unwrap();
+    let err = download.await.unwrap().unwrap_err().to_string();
+
+    assert!(
+        err.contains("appeared during the download") && err.contains("--force"),
+        "{err}"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"other writer");
+    assert_eq!(files_in(dir.path()), ["out.pdf"], "no partial file left");
+}
+
+/// Two downloads to one `dest` at once: each writes its own partial file, one
+/// publishes, the other refuses; the published file is one whole body.
+#[tokio::test]
+async fn concurrent_downloads_to_one_dest_never_share_a_partial_file() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(
+            ResponseTemplate::new(200)
+                .set_body_bytes(b"0123456789".repeat(1000))
+                .set_delay(std::time::Duration::from_millis(200)),
+        )
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let dest = dir.path().join("out.pdf");
+    let url = format!("{}/bucket/out.pdf?{SIGNED_QUERY}", server.uri());
+
+    let (a, b) = tokio::join!(get_to_file(&url, &dest, false), get_to_file(&url, &dest, false));
+    assert_eq!(
+        [a.is_ok(), b.is_ok()].iter().filter(|ok| **ok).count(),
+        1,
+        "exactly one publishes: {a:?} {b:?}"
+    );
+    assert_eq!(std::fs::read(&dest).unwrap(), b"0123456789".repeat(1000));
+    assert_eq!(files_in(dir.path()), ["out.pdf"], "no partial file left");
+}
+
+#[test]
+fn scrub_query_values_removes_raw_and_decoded_values() {
+    let url = "https://s3.test/k.pdf?X-Amz-Credential=AKIA%2F20260101%2Fus&X-Amz-Signature=deadbeefcafe&x=1";
+    let body = "<CanonicalQueryString>X-Amz-Credential=AKIA%2F20260101%2Fus</CanonicalQueryString>\
+                <Credential>AKIA/20260101/us</Credential><Sig>deadbeefcafe</Sig><x>1</x>";
+    let out = scrub_query_values(body, url);
+    assert!(!out.contains("deadbeefcafe") && !out.contains("AKIA"), "{out}");
+    assert!(out.contains("<x>1</x>"), "short values stay: {out}");
+    assert_eq!(scrub_query_values("plain", "https://h/k"), "plain");
+}
+
+#[tokio::test]
+async fn get_to_file_error_body_echoing_the_query_is_scrubbed() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .respond_with(ResponseTemplate::new(403).set_body_string(format!(
+            "<Error><Code>SignatureDoesNotMatch</Code><CanonicalRequest>GET /bucket/out.pdf {SIGNED_QUERY}</CanonicalRequest></Error>"
+        )))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let url = format!("{}/bucket/out.pdf?{SIGNED_QUERY}", server.uri());
+    let msg = format!(
+        "{:#}",
+        get_to_file(&url, &dir.path().join("o.pdf"), false).await.unwrap_err()
+    );
+    assert!(msg.contains("SignatureDoesNotMatch"), "{msg}");
+    assert!(
+        !msg.contains("deadbeef") && !msg.contains("AKIA"),
+        "query leaked: {msg}"
     );
 }

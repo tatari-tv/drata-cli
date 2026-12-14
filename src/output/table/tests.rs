@@ -840,3 +840,137 @@ fn the_member_account_id_column_is_never_truncated() {
     let out = render_as(&rows, 60, Table::SafebaseMembers).unwrap();
     assert!(out.lines().nth(1).unwrap().starts_with(&account), "{out}");
 }
+
+/// Audit round 3, fold 10(a): B3-06's `lastCheck` survives table mode, above
+/// the rows or above `(no results)`.
+#[test]
+fn list_envelope_scalars_print_above_the_rows() {
+    let empty = json!({"data": [], "lastCheck": "2026-12-01T00:00:00.000Z"});
+    let out = render(&empty, 120).unwrap();
+    assert_eq!(out, "lastCheck: 2026-12-01T00:00:00.000Z\n(no results)");
+
+    let rows = json!({"data": [{"id": 1, "name": "Acme", "category": "c", "risk": "r", "status": "s",
+                                "renewalDate": "d"}], "lastCheck": null, "pagination": {"cursor": null}});
+    let out = render(&rows, 120).unwrap();
+    assert!(out.starts_with("lastCheck: null\n"), "{out}");
+    assert!(out.contains("Acme"), "{out}");
+    assert!(!out.contains("cursor"), "pagination is not an envelope line: {out}");
+
+    assert_eq!(render(&json!({"data": []}), 120).unwrap(), "(no results)");
+}
+
+#[test]
+fn id_headers_cover_every_column_that_holds_an_id() {
+    for header in [
+        "ID",
+        "ITEM_ID",
+        "TARGET_ID",
+        "EXCLUSION_IDS",
+        "DCF_CODE",
+        "TEMPLATE_CODE",
+        "CODE",
+        "SERIAL",
+        "ACCOUNT_ID",
+    ] {
+        assert!(is_id_header(header), "{header}");
+    }
+    for header in ["NAME", "TITLE", "REASON", "STATUS", "CONTROL"] {
+        assert!(!is_id_header(header), "{header}");
+    }
+}
+
+/// Audit round 3, fold 10(b): the bulk-result `ITEM_ID` and `EXCLUSION_IDS`,
+/// and the connection `TARGET_ID`, stay whole at a narrow width.
+#[test]
+fn item_target_and_exclusion_id_columns_are_never_truncated() {
+    let item = "sg-".to_string() + &"9".repeat(40);
+    let results = json!({"data": [{"statusCode": 201, "outcome": "EXCLUDED",
+        "data": {"id": item, "exclusionIds": [1234567890, 1234567891, 1234567892]}, "error": null}]});
+    let out = render(&results, 40).unwrap();
+    assert!(out.lines().next().unwrap().contains("ITEM_ID"), "{out}");
+    assert!(out.contains(&item), "ITEM_ID cut: {out}");
+    assert!(
+        out.contains("1234567890,1234567891,1234567892"),
+        "EXCLUSION_IDS cut: {out}"
+    );
+
+    let arn = "arn:aws:iam::123456789012:role/".to_string() + &"r".repeat(40);
+    let connection = json!({"data": [{"id": 1, "clientAlias": "prod", "state": "ACTIVE", "roleArn": arn,
+        "tokenExpiresAt": null, "updatedAt": "2026-12-01"}]});
+    let out = render(&connection, 40).unwrap();
+    assert!(out.lines().next().unwrap().contains("TARGET_ID"), "{out}");
+    assert!(out.contains(&arn), "TARGET_ID cut: {out}");
+}
+
+/// Audit round 3, fold 10(d): the 24 ops whose success response changed only
+/// inside a referenced (nested) schema, which Appendix C's first pass missed.
+/// Each is fed its live-spec example (every property, `null` where the spec
+/// has none): a renderer that claims it prints a header and the row with its
+/// `id`; one that claims nothing leaves it to print whole as JSON.
+#[test]
+fn nested_schema_changes_still_render_their_live_examples() {
+    const OPS: [(&str, &str); 24] = [
+        ("get", "/assets"),
+        ("get", "/company"),
+        ("get", "/custom-field-definitions"),
+        ("post", "/custom-field-definitions"),
+        ("get", "/custom-field-definitions/{customFieldId}"),
+        ("get", "/events/{eventId}"),
+        ("get", "/personnel-search"),
+        ("get", "/roles"),
+        ("get", "/roles/{roleId}"),
+        ("get", "/roles/{roleId}/users"),
+        ("get", "/users"),
+        ("get", "/workspaces/{workspaceId}/audits"),
+        ("get", "/workspaces/{workspaceId}/audits/{auditId}"),
+        ("get", "/workspaces/{workspaceId}/controls"),
+        ("post", "/workspaces/{workspaceId}/controls"),
+        ("get", "/workspaces/{workspaceId}/controls/{controlId}"),
+        ("put", "/workspaces/{workspaceId}/controls/{controlId}"),
+        ("post", "/workspaces/{workspaceId}/controls/{controlId}/actions"),
+        (
+            "get",
+            "/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}",
+        ),
+        (
+            "post",
+            "/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}/actions",
+        ),
+        ("get", "/workspaces/{workspaceId}/monitoring-tests/{testId}/exclusions"),
+        ("get", "/workspaces/{workspaceId}/personnel-search"),
+        (
+            "get",
+            "/workspaces/{workspaceId}/version-control-user-identities/{identityId}",
+        ),
+        (
+            "post",
+            "/workspaces/{workspaceId}/version-control-user-identities/{identityId}/actions",
+        ),
+    ];
+    let spec: Value = serde_json::from_str(include_str!("../../../spec/drata-openapi-v2.json")).unwrap();
+    let mut claimed = 0;
+    for (method, path) in OPS {
+        let responses = spec["paths"][path][method]["responses"].as_object().unwrap();
+        let status = responses.keys().find(|c| c.starts_with('2')).unwrap();
+        let row = spec_response_object(method, path, status, true);
+        let content = &spec["paths"][path][method]["responses"][status]["content"]["application/json"]["schema"];
+        let is_list = content
+            .get("$ref")
+            .and_then(Value::as_str)
+            .map(|r| &spec["components"]["schemas"][r.rsplit('/').next().unwrap()])
+            .unwrap_or(content)["properties"]
+            .get("data")
+            .is_some();
+        let value = if is_list { json!({ "data": [row.clone()] }) } else { row.clone() };
+        let Some(out) = render(&value, DEFAULT_WIDTH) else {
+            continue;
+        };
+        claimed += 1;
+        assert!(out.lines().count() >= 2, "{method} {path}: no header and row\n{out}");
+        if let Some(id) = row.get("id").filter(|id| id.is_number() || id.is_string()) {
+            let id = id.as_str().map_or_else(|| id.to_string(), str::to_string);
+            assert!(out.contains(&id), "{method} {path}: id `{id}` missing\n{out}");
+        }
+    }
+    assert!(claimed > 0, "no renderer claimed any of the ops");
+}

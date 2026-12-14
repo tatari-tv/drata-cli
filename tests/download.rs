@@ -355,3 +355,50 @@ async fn create_help_describes_wait_save_and_timeout() {
         assert!(help.contains(needle), "missing {needle}: {help}");
     }
 }
+
+/// Audit round 3, fold 10(c): no `--save` error path prints the signed URL's
+/// query, even for a malformed or Failed job that carries one.
+#[tokio::test]
+async fn save_error_paths_never_print_the_signed_query() {
+    let signed = "https://example.test/file.pdf?marker=review&X-Amz-Signature=sekrit";
+    let cases = [
+        ("no status", json!({"jobId": "j1", "result": signed})),
+        (
+            "unknown status",
+            json!({"jobId": "j1", "status": "Weird", "result": signed}),
+        ),
+        ("no jobId", json!({"status": "Pending", "result": signed})),
+        (
+            "Failed",
+            json!({"jobId": "j1", "status": "Failed", "errorMessage": "boom", "result": signed}),
+        ),
+    ];
+    for (label, body) in cases {
+        let api = MockServer::start().await;
+        mount_get(&api, body).await;
+        let dir = tempfile::tempdir().expect("tempdir");
+        let dest = dir.path().join("event.pdf");
+        let out = run_binary(
+            &api,
+            &[
+                "event",
+                "download-job",
+                "get",
+                "1",
+                "j1",
+                "--save",
+                dest.to_str().expect("utf-8 path"),
+            ],
+        )
+        .await;
+        let (err, printed) = (stderr(&out), stdout(&out));
+        assert_ne!(out.status.code(), Some(0), "{label}: {err}");
+        for leaked in ["marker=review", "sekrit"] {
+            assert!(
+                !err.contains(leaked) && !printed.contains(leaked),
+                "{label}: `{leaked}` leaked\nstderr: {err}\nstdout: {printed}"
+            );
+        }
+        assert!(!dest.exists(), "{label}: nothing saved");
+    }
+}

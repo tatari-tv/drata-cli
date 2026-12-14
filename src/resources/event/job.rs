@@ -11,10 +11,11 @@
 //! poll, including the client's own `Retry-After` waits inside a poll, so a
 //! rate-limited poll cannot outlive it. `--save` (which implies `--wait` on
 //! `create`) downloads the job's signed `result` URL through
-//! `presigned::get_to_file`: no Drata key on that request, `.partial` then
-//! rename, an existing file refused unless `--force`. With `--save` the
-//! command prints a summary, not the job, so the URL's signature never
-//! reaches stdout.
+//! `presigned::get_to_file`: no Drata key on that request, a partial file of
+//! its own then publication, an existing file (before the request or by
+//! publication time) refused unless `--force`. With `--save` the command
+//! prints a summary, not the job, and every error names the job `redacted`,
+//! so the URL's signature never reaches stdout or stderr.
 
 use crate::cli::{DOWNLOAD_JOB_TIMEOUT_SECS, EventDownloadJobAction};
 use crate::client::DrataClient;
@@ -61,13 +62,23 @@ impl JobStatus {
     }
 }
 
+/// `job` safe to print in an error: a string `result` (the signed URL, whose
+/// query is the credential) keeps only its scheme, host and path. Pure.
+pub fn redacted(job: &Value) -> Value {
+    let mut out = job.clone();
+    if let Some(url) = job.get("result").and_then(Value::as_str) {
+        out["result"] = Value::String(format!("{}?[redacted]", presigned::redact_url(url)));
+    }
+    out
+}
+
 /// The job's `status`, matched case-insensitively (the spec's enum is
 /// PascalCase, its field descriptions say `COMPLETED`). A missing or unknown
 /// status is an error naming it: polling on a value we cannot read would never
 /// end. Pure.
 pub fn status_of(job: &Value) -> Result<JobStatus> {
     let Some(raw) = job.get("status").and_then(Value::as_str) else {
-        bail!("download job has no string `status`: {job}");
+        bail!("download job has no string `status`: {}", redacted(job));
     };
     [
         JobStatus::Pending,
@@ -84,7 +95,7 @@ pub fn status_of(job: &Value) -> Result<JobStatus> {
 pub fn job_id_of(job: &Value) -> Result<&str> {
     match job.get("jobId").and_then(Value::as_str) {
         Some(id) if !id.is_empty() => Ok(id),
-        _ => bail!("download job response has no `jobId`: {job}"),
+        _ => bail!("download job response has no `jobId`: {}", redacted(job)),
     }
 }
 
@@ -150,11 +161,13 @@ pub async fn wait_for(
 
 /// Print a job the caller waited for or asked to save. `Failed` prints the job
 /// and exits 1; with `save`, a `Completed` job's PDF is downloaded and a
-/// summary printed, and any other status exits 1 naming it.
+/// summary printed, and any other status exits 1 naming it. With `save` no job
+/// prints with its signed URL: a `Failed` job prints `redacted`.
 async fn finish(config: &Config, job: &Value, save: Option<&Path>, force: bool) -> Result<()> {
     let status = status_of(job)?;
     if status == JobStatus::Failed {
-        print_value(job, &config.output_format);
+        let shown = if save.is_some() { redacted(job) } else { job.clone() };
+        print_value(&shown, &config.output_format);
         let message = job
             .get("errorMessage")
             .and_then(Value::as_str)

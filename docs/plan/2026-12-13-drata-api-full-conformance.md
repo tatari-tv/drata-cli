@@ -949,3 +949,34 @@ Recomputed 2026-12-13 from the embedded spec and the live spec: params, body (re
 | `POST` | `/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets` | body~; codes +['503'] -['409']; summary~; operationId~; security~; description~ | 0 | ticket repair (API Design, Phase 0); 503 and 422 print the server message |
 | `DELETE` | `/workspaces/{workspaceId}/monitoring-tests/{testId}/tickets/{ticketId}` | param~ ticketId; codes +['422'] -[] | 0 | ticket repair (API Design, Phase 0); 503 and 422 print the server message |
 | `GET` | `/workspaces/{workspaceId}/version-control-user-identities` | param~ clientType | 6 | `--client-type` takes `THOROPASS` |
+
+### Appendix C addendum: nested response-schema changes (audit round 3)
+
+The 65 rows above resolved each success response's top-level schema. Resolving every nested `$ref` too (the embedded spec against `019b2ae:spec/drata-openapi-v2.json`, annotations `description` / `example` ignored) finds 24 more ops whose success response changed only inside a referenced schema. All print their JSON as returned; `src/output/table/tests.rs` `nested_schema_changes_still_render_their_live_examples` feeds each op's live-spec example to the table renderer. Phase is 3, where the other grown-response rows sit; the work landed in the audit round 3 fold.
+
+| Method | Path | Change | Phase | Disposition |
+|---|---|---|---|---|
+| `GET` | `/assets` | resp~ (nested): `data.owner` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/company` | resp~ (nested): `hipaaTraining` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/custom-field-definitions` | resp~ (nested): `data.frameworkScope` changed, `data.type` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `POST` | `/custom-field-definitions` | resp~ (nested): `frameworkScope` changed, `type` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/custom-field-definitions/{customFieldId}` | resp~ (nested): `frameworkScope` changed, `type` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/events/{eventId}` | resp~ (nested): `connection` changed, `type` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/personnel-search` | resp~ (nested): `data.hrisConnection` changed, `data.idpConnection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/roles` | resp~ (nested): `data.permissions.subject` changed, `data.role` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/roles/{roleId}` | resp~ (nested): `permissions.subject` changed, `role` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/roles/{roleId}/users` | resp~ (nested): `data.flags` added, `data.identities.connection` changed, `data.required` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/users` | resp~ (nested): `data.flags` added, `data.identities.connection` changed, `data.required` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/audits` | resp~ (nested): `data.frameworkType` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/audits/{auditId}` | resp~ (nested): `frameworkType` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/controls` | resp~ (nested): `data.frameworkTags.enum` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `POST` | `/workspaces/{workspaceId}/controls` | resp~ (nested): `frameworkTags.enum` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/controls/{controlId}` | resp~ (nested): `frameworkTags.enum` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `PUT` | `/workspaces/{workspaceId}/controls/{controlId}` | resp~ (nested): `frameworkTags.enum` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `POST` | `/workspaces/{workspaceId}/controls/{controlId}/actions` | resp~ (nested): `frameworkTags.enum` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}` | resp~ (nested): `connection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `POST` | `/workspaces/{workspaceId}/infrastructure-user-identities/{identityId}/actions` | resp~ (nested): `connection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/monitoring-tests/{testId}/exclusions` | resp~ (nested): `data.connection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/personnel-search` | resp~ (nested): `data.hrisConnection` changed, `data.idpConnection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `GET` | `/workspaces/{workspaceId}/version-control-user-identities/{identityId}` | resp~ (nested): `connection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
+| `POST` | `/workspaces/{workspaceId}/version-control-user-identities/{identityId}/actions` | resp~ (nested): `connection` changed | 3 | JSON printed as returned; table renderer test fed the live example |
