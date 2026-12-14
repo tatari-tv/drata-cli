@@ -143,3 +143,88 @@ fn otto_spec_refresh_forwards_index_only() {
     assert!(task.contains("--index-only:"), "param not declared: {task}");
     assert!(task.contains("args+=(--index-only)"), "flag not forwarded: {task}");
 }
+
+/// The first `$ref` schema name under `GET /access-review-applications` 200.
+const REF_OP: &str = "GET /access-review-applications";
+const REF_SCHEMA: &str = "AccessReviewApplicationsResponsePublicV2Dto";
+
+/// Audit round 3 follow-up: a page-data whose only difference is one property
+/// inside a referenced component schema must fail `--check` and name the op.
+#[test]
+fn check_reports_a_change_only_inside_a_referenced_component() {
+    let mut live = embedded();
+    live["components"]["schemas"][REF_SCHEMA]["properties"]["driftProbe"] = json!({"type": "string"});
+    let scratch = Scratch::new(&live);
+    let out = scratch.run(&["--check"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(1), "stdout: {stdout}\nstderr: {}", stderr(&out));
+    assert!(stdout.contains(&format!("changed {REF_OP}: response")), "{stdout}");
+    assert!(!stdout.contains("outside paths"), "{stdout}");
+}
+
+#[test]
+fn check_on_an_identical_spec_exits_0() {
+    let scratch = Scratch::new(&embedded());
+    let out = scratch.run(&["--check"]);
+    assert_eq!(out.status.code(), Some(0), "stderr: {}", stderr(&out));
+}
+
+/// A component no op references still fails `--check`: changed, added, removed.
+#[test]
+fn check_reports_unreferenced_component_changes() {
+    let mut live = embedded();
+    let schemas = live["components"]["schemas"].as_object_mut().expect("schemas");
+    schemas.insert("OrphanAdded".into(), json!({"type": "object"}));
+    let scratch = Scratch::new(&live);
+    let out = scratch.run(&["--check"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(
+        stdout.contains("added   #/components/schemas/OrphanAdded (no op references it)"),
+        "{stdout}"
+    );
+
+    // Embedded carries an orphan, live drops it: removed. Same orphan edited: changed.
+    let mut with_orphan = embedded();
+    with_orphan["components"]["schemas"]["OrphanOld"] = json!({"type": "object"});
+    let mut edited = with_orphan.clone();
+    edited["components"]["schemas"]["OrphanOld"] = json!({"type": "string"});
+    for (spec_on_disk, live, want) in [
+        (
+            &with_orphan,
+            embedded(),
+            "removed #/components/schemas/OrphanOld (no op references it)",
+        ),
+        (
+            &with_orphan,
+            edited,
+            "changed #/components/schemas/OrphanOld (no op references it)",
+        ),
+    ] {
+        let scratch = Scratch::new(&live);
+        std::fs::write(scratch.path("spec.json"), spec_on_disk.to_string()).expect("embedded copy");
+        let out = scratch.run(&["--check"]);
+        let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+        assert_eq!(out.status.code(), Some(1), "{stdout}");
+        assert!(stdout.contains(want), "{stdout}");
+    }
+}
+
+/// A self-referencing schema must not hang resolution, and a change inside it
+/// still shows on the op that reaches it.
+#[test]
+fn check_resolves_cyclic_refs_without_looping() {
+    let cyclic = |extra: Value| {
+        let mut spec = embedded();
+        spec["components"]["schemas"]["LoopNode"] = json!({"type": "object", "properties": {"next": {"$ref": "#/components/schemas/LoopNode"}, "extra": extra}});
+        spec["components"]["schemas"][REF_SCHEMA]["properties"]["loop"] =
+            json!({"$ref": "#/components/schemas/LoopNode"});
+        spec
+    };
+    let scratch = Scratch::new(&cyclic(json!({"type": "integer"})));
+    std::fs::write(scratch.path("spec.json"), cyclic(json!({"type": "string"})).to_string()).expect("embedded copy");
+    let out = scratch.run(&["--check"]);
+    let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+    assert_eq!(out.status.code(), Some(1), "{stdout}");
+    assert!(stdout.contains(&format!("changed {REF_OP}: response")), "{stdout}");
+}

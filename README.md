@@ -945,7 +945,7 @@ prints it, and the test fails unless it equals the spec.
 
 ```
 otto spec-refresh            # fetch the live spec and rewrite spec/drata-openapi-v2.json
-otto spec-refresh --check    # compare only: print added/removed/changed ops, exit 1 on any difference
+otto spec-refresh --check    # compare only: print added/removed/changed ops (refs resolved), exit 1 on any difference
 otto spec-refresh --index-only   # offline: regenerate docs/drata/endpoint-index.md from the embedded spec
 ```
 
@@ -953,6 +953,12 @@ A refresh also rewrites `docs/drata/endpoint-index.md` from the new spec.
 `--check` additionally exits 1, naming the file, when the committed index
 differs from what the embedded spec generates. `--index-only` never touches
 the network.
+
+`--check` resolves every operation's `$ref`s (params, request body, responses,
+transitively) before comparing, so a change only inside a `components` schema
+is reported against each op that uses it, naming what changed (params, body,
+response, status codes, metadata). A changed, added or removed component no op
+references is reported on its own line.
 
 `--check` never writes, and `--check --index-only` is a usage error (exit 2).
 The fetched spec must carry `openapi`, `info.version`, `servers[].url` and

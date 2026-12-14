@@ -8,6 +8,11 @@ The developer portal serves the spec inside a Gatsby page-data blob:
 Default: fetch, extract, write `spec/drata-openapi-v2.json` pretty-printed
 with sorted keys. `--check`: fetch and compare against the embedded spec,
 print ops added / removed / changed, exit 1 on any difference; never writes.
+Operations are compared with every `$ref` resolved (params, requestBody,
+responses, transitively, cycles cut), so a change only inside a referenced
+`components` schema is reported against each op that uses it, with what
+changed (params / body / response / status codes / metadata). A changed,
+added or removed component no op references is reported on its own.
 
 Every mode that has the spec also owns `docs/drata/endpoint-index.md`: the
 default writes it right after the spec, generated from the new spec;
@@ -133,17 +138,94 @@ def render_index(spec):
     return "\n".join(lines) + "\n"
 
 
+def resolve(node, components, used, trail=()):
+    """Deep copy of `node` with every local `$ref` replaced by its target.
+
+    A ref already being resolved (a cycle) stays as `{"$ref": ...}`, as does a
+    dangling one. Every ref followed is added to `used`.
+    """
+    if isinstance(node, list):
+        return [resolve(item, components, used, trail) for item in node]
+    if not isinstance(node, dict):
+        return node
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        if ref in trail:
+            return {"$ref": ref}
+        target = components.get(ref)
+        if target is None:
+            return {"$ref": ref}
+        used.add(ref)
+        return resolve(target, components, used, trail + (ref,))
+    return {key: resolve(value, components, used, trail) for key, value in node.items()}
+
+
+def component_index(spec):
+    """`#/components/<kind>/<name>` -> component, the targets a `$ref` can name."""
+    index = {}
+    for kind, members in (spec.get("components") or {}).items():
+        if isinstance(members, dict):
+            for name, member in members.items():
+                index[f"#/components/{kind}/{name}"] = member
+    return index
+
+
+def resolved_operations(spec):
+    """Operation key -> op with refs resolved; also the set of refs any op reaches."""
+    components, used, ops = component_index(spec), set(), {}
+    for path, item in spec.get("paths", {}).items():
+        shared = item.get("parameters", [])
+        for method, op in item.items():
+            if method in HTTP_METHODS:
+                merged = dict(op)
+                if shared or "parameters" in op:
+                    merged["parameters"] = shared + op.get("parameters", [])
+                ops[f"{method.upper()} {path}"] = resolve(merged, components, used)
+    return ops, used
+
+
+def op_changes(old, new):
+    """What differs between two resolved operations, as labels."""
+    changes = []
+    if old.get("parameters") != new.get("parameters"):
+        changes.append("params")
+    if old.get("requestBody") != new.get("requestBody"):
+        changes.append("body")
+    old_resp, new_resp = old.get("responses") or {}, new.get("responses") or {}
+    if set(old_resp) != set(new_resp):
+        changes.append("status codes")
+    if any(old_resp[code] != new_resp[code] for code in set(old_resp) & set(new_resp)):
+        changes.append("response")
+    skip = ("parameters", "requestBody", "responses")
+    if {k: v for k, v in old.items() if k not in skip} != {k: v for k, v in new.items() if k not in skip}:
+        changes.append("metadata")
+    return changes
+
+
 def diff_report(embedded, live):
-    old, new = operations(embedded), operations(live)
+    (old, old_used), (new, new_used) = resolved_operations(embedded), resolved_operations(live)
     added = sorted(set(new) - set(old))
     removed = sorted(set(old) - set(new))
-    changed = sorted(k for k in set(old) & set(new) if old[k] != new[k])
+    changed = {k: op_changes(old[k], new[k]) for k in set(old) & set(new) if old[k] != new[k]}
+    old_components, new_components = component_index(embedded), component_index(live)
+    referenced = old_used | new_used
+    orphans = []
+    for ref in sorted(set(old_components) | set(new_components)):
+        if ref in referenced:
+            continue
+        if ref not in old_components:
+            orphans.append(f"added   {ref} (no op references it)")
+        elif ref not in new_components:
+            orphans.append(f"removed {ref} (no op references it)")
+        elif old_components[ref] != new_components[ref]:
+            orphans.append(f"changed {ref} (no op references it)")
     lines = [f"ops: embedded {len(old)}, live {len(new)}"]
     lines += [f"added   {op}" for op in added]
     lines += [f"removed {op}" for op in removed]
-    lines += [f"changed {op}" for op in changed]
-    if not (added or removed or changed) and embedded != live:
-        lines.append("changed (outside paths: components, tags or info)")
+    lines += [f"changed {op}: {', '.join(changed[op])}" for op in sorted(changed)]
+    lines += orphans
+    if not (added or removed or changed or orphans) and embedded != live:
+        lines.append("changed (outside paths and components: tags, info or servers)")
     return lines
 
 

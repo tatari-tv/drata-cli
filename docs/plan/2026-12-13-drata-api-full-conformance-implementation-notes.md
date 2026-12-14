@@ -801,3 +801,21 @@ Synthesis: `~/.cache/review-panel/runs/cda79c45/synthesis.md` (round 3), Staff E
 ### Open questions
 - The caller listed "upserts now exit 1 on a short response" as a possible Breaking changes entry. The upsert commands are new in this release, so I left the Breaking list alone. Add it there anyway if the release PR should call it out?
 - `bin/refresh-spec --check` still compares unresolved operation objects, so a change only inside `components` prints the generic "changed (outside paths ...)" line without naming the affected ops (Staff Engineer finding 4, not in the fold list). Resolve `$ref`s in `diff_report` before Phase 19?
+
+## Audit round 3 fold, follow-up: refresh-spec ref resolution
+
+### Design decisions
+- `bin/refresh-spec` `resolve` / `resolved_operations` / `op_changes` / `diff_report`: `--check` compares each op with every local `$ref` resolved (transitively; a ref already on the resolution trail, or a dangling one, stays as `{"$ref": ...}`), and prints `changed <op>: <labels>` with labels from params / body / response / status codes / metadata. Path-level `parameters` are merged into each op so they count as params
+- Component reporting: any `#/components/<kind>/<name>` reached by no op in either spec that was added, removed or changed prints `added|removed|changed <ref> (no op references it)`. A component an op reaches is reported through that op, not twice
+- The generic "changed (outside paths ...)" line stays as the last resort, now worded "outside paths and components: tags, info or servers", printed only when nothing more specific was reported
+- Tests (`tests/refresh.rs`, all offline `file://`): `check_reports_a_change_only_inside_a_referenced_component`, `check_on_an_identical_spec_exits_0`, `check_reports_unreferenced_component_changes` (added, removed, changed), `check_resolves_cyclic_refs_without_looping`. Reverted (`resolve` returning its node unresolved): the referenced-component test and the cyclic test fail; restored afterward
+
+### Deviations
+- The default (refresh) mode prints the same richer report before writing, since both modes share `diff_report`; the request named only `--check`
+
+### Tradeoffs
+- Resolving into a deep copy vs. diffing components by name and mapping to ops by a reverse index: the copy is a few lines and makes "what changed in this op" a plain comparison, at the cost of memory on a spec this size, which is not a concern for a dev tool
+- Cycle cut marks the repeated ref rather than expanding it once more: a change inside the cycle still shows at its first occurrence
+
+### Open questions
+- None.
