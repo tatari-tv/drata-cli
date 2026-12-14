@@ -12,6 +12,7 @@ pub mod connection;
 pub mod control;
 pub mod custom;
 pub mod device;
+pub mod document;
 pub mod event;
 pub mod evidence;
 pub mod framework;

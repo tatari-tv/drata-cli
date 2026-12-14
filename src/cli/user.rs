@@ -1,7 +1,7 @@
 //! clap types for `drata user ...`: users, roles and a user's assigned
 //! policies.
 
-use super::ListArgs;
+use super::{ListArgs, UserDocumentAction};
 use clap::{Args, Subcommand, ValueEnum};
 
 /// Sub-collections a user read can expand (spec `UserExpandEnum`).
@@ -96,6 +96,11 @@ pub enum UserAction {
     AssignedPolicy {
         #[command(subcommand)]
         action: AssignedPolicyAction,
+    },
+    /// List, get, upload and remove a user's documents
+    Document {
+        #[command(subcommand)]
+        action: UserDocumentAction,
     },
 }
 

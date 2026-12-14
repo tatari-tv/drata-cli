@@ -1,7 +1,7 @@
 //! Clap types for `drata vendor ...`, including the questionnaire and
 //! security-review groups. Zero logic lives here.
 
-use super::{ListArgs, RenewalScheduleType};
+use super::{ListArgs, RenewalScheduleType, VendorDocumentAction};
 use clap::{Args, Subcommand, ValueEnum};
 
 mod agent;
@@ -104,6 +104,11 @@ pub enum VendorAction {
     SecurityReview {
         #[command(subcommand)]
         action: VendorSecurityReviewAction,
+    },
+    /// List and get a vendor's documents
+    Document {
+        #[command(subcommand)]
+        action: VendorDocumentAction,
     },
 }
 

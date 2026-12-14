@@ -1,7 +1,7 @@
 //! clap types for `drata risk ...`: risks in a register, their search,
 //! insights, documents and tickets.
 
-use super::{ListArgs, RiskSort, RiskTicketAction};
+use super::{ListArgs, RiskDocumentAction, RiskSort, RiskTicketAction};
 use clap::{Args, Subcommand, ValueEnum};
 
 /// A risk's treatment plan (spec `RiskTreatmentPlanEnum`).
@@ -317,5 +317,10 @@ pub enum RiskAction {
     Ticket {
         #[command(subcommand)]
         action: RiskTicketAction,
+    },
+    /// List, get and remove a risk's documents
+    Document {
+        #[command(subcommand)]
+        action: RiskDocumentAction,
     },
 }

@@ -420,3 +420,27 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 9: Document sub-resources
+
+### Design decisions
+- One shared handler module, `src/resources/document.rs` (`user`, `device`, `vendor`, `risk`, plus `check_source`, `user_list_path`, `user_example_if_requested`), and one clap file, `src/cli/document.rs` (`UserDocumentAction`, `DeviceDocumentAction`, `VendorDocumentAction`, `RiskDocumentAction`, `DocumentExpand`, `UserDocumentType`, `UserDocumentListType`). The four parents share one shape, so one module avoids four near-identical child files. Each parent's enum gains `Document { action }`, dispatched from its own `handle`; `user::example_if_requested` gains the upload arm
+- `user document upload`: `--file` (multipart, fields `type` and `completionDate`) conflicts with `--file-key` and `--data` through clap, so `--file` with `--file-key` exits 2 naming both flags. The JSON path merges `--data` with `--type | --file-key | --completion-date`, requires `type`, and `check_source` requires exactly one of `base64File | fileKey` on the merged body before the confirm (the spec calls them mutually exclusive). `--type` is `required_unless_present_any = ["data", "example"]`, so it is required on the merged body
+- Two user-document type enums, because the spec has two: the upload body's `type` has 5 values (`UserDocumentType`), the list's `type` filter has 10 (`UserDocumentListType`)
+- `device document list` is one request, printed whole as `{"documents": [...]}`: the op has no `cursor`, `size` or sort params and no `pagination`, so `print_list_as` would fail closed on it. It takes `--type` and `--expand`. The three cursor lists (`user`, `vendor`, `risk`) use `ListArgs`, `--all` and the 500 page size from `CURSOR_SIZE_MAX`
+- Removes: `require_writes` -> `confirm` -> DELETE, prints the result (`null` for an empty 2xx body, any status). Every path goes through `path::build`
+- `upload --example` prints the spec example with `base64File` dropped, so fed back through `--data` it passes `check_source` (the evidence `create --example` precedent)
+- Rows: user rows in `tests/commands/user.rs`, vendor in `tests/commands/vendor.rs`, device and risk at the head of `NON_VENDOR_ROWS` in `tests/commands/table.rs`. `CURATED_FLOOR` is 249; observed `curated coverage: 249/345 operations (72.2%); raw covers all 345`
+- Tests: `tests/document.rs` runs the built binary through `DRATA_TEST_BASE_URL`: `device document remove 1 2 --yes` answered 200 with an empty body exits 0; `--file` with `--file-key` exits 2 and stderr names both flags, no request; `--file-key` upload sends exactly `{"type","fileKey","completionDate"}`; no source sends nothing; `--file` sends multipart with `type`; read-only key sends nothing; device list prints the unpaged response whole with `type=ANTIVIRUS_EVIDENCE`. Unit tests in `src/resources/document/tests.rs`
+
+### Deviations
+- Children live in `src/resources/document.rs`, not `src/resources/<noun>/document.rs` per parent: same effect, one file instead of four copies
+- `user document upload` also takes `--completion-date` and `--data` (not in the API Design synopsis): the spec body has `completionDate`, and the Architecture rule puts `--data` on every JSON-body command (conformance test 2)
+- `device document list` offers no sort flags: the op declares no `sort`, `sortDir` or `includeTotalCount`
+
+### Tradeoffs
+- `--file` conflicting with `--data` vs letting `--data` ride a multipart: a multipart body cannot carry `base64File`, so the combination could only be a mistake; the `device upload` precedent does the same
+- One `DocumentExpand` enum for user, device and vendor vs one per parent: the three spec enums each hold only `downloadUrl`; split one if it grows
+
+### Open questions
+- None.

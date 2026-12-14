@@ -1,7 +1,7 @@
 //! clap types for `drata device ...`: devices, their apps, and their
 //! compliance documents.
 
-use super::ListArgs;
+use super::{DeviceDocumentAction, ListArgs};
 use clap::{Args, Subcommand, ValueEnum};
 
 #[derive(ValueEnum, Clone, Debug)]
@@ -128,5 +128,10 @@ pub enum DeviceAction {
         /// --type, when given, overwrites its `type`
         #[arg(long)]
         data: Option<String>,
+    },
+    /// List, get and remove a device's documents
+    Document {
+        #[command(subcommand)]
+        action: DeviceDocumentAction,
     },
 }

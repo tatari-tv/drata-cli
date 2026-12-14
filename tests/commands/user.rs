@@ -1,5 +1,6 @@
 //! The command table's user rows: `user list | get | roles | role |
-//! role-users` and `user assigned-policy list | acknowledge`. Part of
+//! role-users`, `user assigned-policy list | acknowledge` and `user document
+//! list | get | upload | remove`. Part of
 //! `tests/commands/table.rs`, split out per noun to keep that file under the
 //! 1500-line limit.
 
@@ -31,5 +32,39 @@ pub const USER_ROWS: &[Row] = &[
             "2026-12-01T00:00:00.000Z",
         ],
         Object,
+    ),
+    // documents
+    row(
+        "GET",
+        "/users/{userId}/documents",
+        &["user", "document", "list", "1"],
+        Page,
+    ),
+    row(
+        "GET",
+        "/users/{userId}/documents/{documentId}",
+        &["user", "document", "get", "1", "2"],
+        Object,
+    ),
+    row(
+        "POST",
+        "/users/{userId}/documents",
+        &[
+            "user",
+            "document",
+            "upload",
+            "1",
+            "--file",
+            FIXTURE,
+            "--type",
+            "SEC_TRAINING",
+        ],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/users/{userId}/documents/{documentId}",
+        &["user", "document", "remove", "1", "2"],
+        Empty,
     ),
 ];

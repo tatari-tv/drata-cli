@@ -28,6 +28,7 @@ use crate::filter;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::document;
 use crate::resources::list::{listed, print_count, print_list, push_order};
 use crate::resources::search;
 use crate::spec;
@@ -124,6 +125,7 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             print_value(&resp, &config.output_format);
             Ok(())
         }
+        VendorAction::Document { action } => document::vendor(action, client, config).await,
         VendorAction::Questionnaire { action } => questionnaire(client, config, confirm, action).await,
         VendorAction::SecurityReview { action } => security::handle(action, client, config, confirm).await,
     }

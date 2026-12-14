@@ -118,6 +118,44 @@ pub fn rows() -> impl Iterator<Item = &'static Row> {
 /// Every row not under `vendor`, `vendor-*`, `vendor security-review`,
 /// `<parent> ticket`, `ticketing-connection` or `user`.
 const NON_VENDOR_ROWS: &[Row] = &[
+    // device documents
+    row(
+        "GET",
+        "/devices/{deviceId}/documents",
+        &["device", "document", "list", "1"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/devices/{deviceId}/documents/{documentId}",
+        &["device", "document", "get", "1", "2"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/devices/{deviceId}/documents/{documentId}",
+        &["device", "document", "remove", "1", "2"],
+        Empty,
+    ),
+    // risk documents
+    row(
+        "GET",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/documents",
+        &["risk", "document", "list", "1", "2"],
+        Page,
+    ),
+    row(
+        "GET",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/documents/{documentId}",
+        &["risk", "document", "get", "1", "2", "3"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/risk-registers/{riskRegisterId}/risks/{riskId}/documents/{documentId}",
+        &["risk", "document", "remove", "1", "2", "3"],
+        Empty,
+    ),
     // risks
     row(
         "GET",

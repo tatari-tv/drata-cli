@@ -15,6 +15,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::document;
 use crate::resources::list::{Output, print_list, print_list_as};
 use eyre::{Result, bail};
 use tracing::{debug, instrument};
@@ -70,6 +71,7 @@ pub async fn handle(action: &DeviceAction, client: &DrataClient, config: &Config
             )
             .await
         }
+        DeviceAction::Document { action } => document::device(action, client, config, confirm).await,
         DeviceAction::Upload {
             device_id,
             file,

@@ -24,6 +24,18 @@ pub const VENDOR_ROWS: &[Row] = &[
     ),
     row(
         "GET",
+        "/vendors/{vendorId}/documents",
+        &["vendor", "document", "list", "1"],
+        Page,
+    ),
+    row(
+        "GET",
+        "/vendors/{vendorId}/documents/{documentId}",
+        &["vendor", "document", "get", "1", "2"],
+        Object,
+    ),
+    row(
+        "GET",
         "/vendors/{vendorId}/questionnaires",
         &["vendor", "questionnaire", "list", "1"],
         Page,

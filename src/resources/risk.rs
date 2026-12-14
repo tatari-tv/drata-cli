@@ -15,6 +15,7 @@ use crate::data::{self, DataSource, Flags};
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::document;
 use crate::resources::list::{Output, print_list_as, push_order};
 use crate::resources::search::push_custom_fields;
 use crate::resources::{search, ticket};
@@ -103,6 +104,7 @@ pub async fn handle(action: &RiskAction, client: &DrataClient, config: &Config, 
             let (query, facets) = build_search(args)?;
             search::run(client, config, query, &facets, args.list.count).await
         }
+        RiskAction::Document { action } => document::risk(action, client, config, confirm).await,
         RiskAction::Ticket { action } => {
             let (parent, op) = ticket::risk_target(action)?;
             ticket::handle(client, config, confirm, parent, op).await

@@ -17,6 +17,7 @@ use crate::confirm::ConfirmFn;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
+use crate::resources::document;
 use crate::resources::list::{Output, print_list, print_list_as};
 use eyre::Result;
 use tracing::{debug, instrument};
@@ -41,6 +42,7 @@ fn expanded<E: clap::ValueEnum>(base: impl Into<String>, expand: &[E]) -> String
 pub fn example_if_requested(action: &UserAction) -> Option<Result<String>> {
     match action {
         UserAction::AssignedPolicy { action } => policy::example_if_requested(action),
+        UserAction::Document { action } => document::user_example_if_requested(action),
         _ => None,
     }
 }
@@ -48,6 +50,7 @@ pub fn example_if_requested(action: &UserAction) -> Option<Result<String>> {
 pub async fn handle(action: &UserAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         UserAction::AssignedPolicy { action } => policy::handle(action, client, config, confirm).await,
+        UserAction::Document { action } => document::user(action, client, config, confirm).await,
         UserAction::List {
             all,
             filters,
