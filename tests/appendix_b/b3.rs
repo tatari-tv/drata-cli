@@ -1,14 +1,16 @@
 //! Appendix B3 (controls, monitoring, frameworks, audits, risks), the rows
 //! Phase 4 closes. B3-01 and B3-02 sit in the parent file.
 
-use super::{body, command_at, has_query, help_about, help_text, long_help_of, pairs, send_one, test_config};
+use super::{
+    body, command_at, has_query, help_about, help_text, long_help_of, offered, pairs, rejected, send_one, spec_enum,
+    test_config,
+};
 use clap::Parser;
 use drata_cli::backend::Backend;
 use drata_cli::cli::Cli;
 use drata_cli::client::DrataClient;
 use drata_cli::confirm::default_confirm;
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -29,59 +31,6 @@ async fn exchange_with(argv: &[&str], answer: Value) -> (eyre::Result<()>, Vec<w
     let result = drata_cli::dispatch(&cli, &client, &config, &default_confirm(true)).await;
     let requests = server.received_requests().await.unwrap_or_default();
     (result, requests, server)
-}
-
-/// `argv` (with `--yes`) does not parse.
-fn rejected(argv: &[&str]) -> clap::Error {
-    Cli::try_parse_from(std::iter::once("drata").chain(argv.iter().copied()).chain(["--yes"]))
-        .err()
-        .unwrap_or_else(|| panic!("{argv:?} must not parse"))
-}
-
-/// The spec's enum values for query param `name` of `GET path`.
-fn spec_enum(path: &str, name: &str) -> BTreeSet<String> {
-    let spec = Backend::Drata.spec().expect("spec parses");
-    let resolve = |mut v: &'static Value| {
-        while let Some(r) = v.get("$ref").and_then(Value::as_str) {
-            let kind = if r.contains("/parameters/") { "parameters" } else { "schemas" };
-            v = spec
-                .pointer(&format!("/components/{kind}/{}", r.rsplit('/').next().unwrap_or(r)))
-                .unwrap_or_else(|| panic!("dangling {r}"));
-        }
-        v
-    };
-    let param = spec["paths"][path]["get"]["parameters"]
-        .as_array()
-        .unwrap_or_else(|| panic!("no GET {path}"))
-        .iter()
-        .map(resolve)
-        .find(|p| p["name"] == name)
-        .unwrap_or_else(|| panic!("GET {path} has no {name}"));
-    let mut schema = resolve(&param["schema"]);
-    if let Some(items) = schema.get("items") {
-        schema = resolve(items);
-    }
-    if let Some(inner) = schema.pointer("/allOf/0") {
-        schema = resolve(inner);
-    }
-    schema["enum"]
-        .as_array()
-        .unwrap_or_else(|| panic!("GET {path} {name} has no enum"))
-        .iter()
-        .map(|v| v.as_str().expect("string").to_string())
-        .collect()
-}
-
-/// The possible values of `--flag` on the command `path` names.
-fn offered(path: &[&str], flag: &str) -> BTreeSet<String> {
-    command_at(path)
-        .get_arguments()
-        .find(|a| a.get_long() == Some(flag))
-        .unwrap_or_else(|| panic!("no --{flag} on {path:?}"))
-        .get_possible_values()
-        .iter()
-        .map(|v| v.get_name().to_string())
-        .collect()
 }
 
 /// B3-03: `monitor list` filters on `checkResultStatus`, `checkStatus`,

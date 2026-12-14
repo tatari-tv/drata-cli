@@ -6,6 +6,8 @@
 #[path = "commands/table.rs"]
 mod table;
 
+#[path = "appendix_b/b1.rs"]
+mod b1;
 #[path = "appendix_b/b3.rs"]
 mod b3;
 #[path = "appendix_b/b4.rs"]
@@ -19,6 +21,7 @@ use drata_cli::config::{Config, TokenSource};
 use drata_cli::confirm::default_confirm;
 use drata_cli::path::PathIdError;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use wiremock::matchers::any;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -193,6 +196,59 @@ fn has_query(req: &wiremock::Request, want: &[(&str, &str)]) {
             req.url.query()
         );
     }
+}
+
+/// `argv` (with `--yes`) does not parse.
+fn rejected(argv: &[&str]) -> clap::Error {
+    Cli::try_parse_from(std::iter::once("drata").chain(argv.iter().copied()).chain(["--yes"]))
+        .err()
+        .unwrap_or_else(|| panic!("{argv:?} must not parse"))
+}
+
+/// The spec's enum values for query param `name` of `GET path`.
+fn spec_enum(path: &str, name: &str) -> BTreeSet<String> {
+    let spec = Backend::Drata.spec().expect("spec parses");
+    let resolve = |mut v: &'static Value| {
+        while let Some(r) = v.get("$ref").and_then(Value::as_str) {
+            let kind = if r.contains("/parameters/") { "parameters" } else { "schemas" };
+            v = spec
+                .pointer(&format!("/components/{kind}/{}", r.rsplit('/').next().unwrap_or(r)))
+                .unwrap_or_else(|| panic!("dangling {r}"));
+        }
+        v
+    };
+    let param = spec["paths"][path]["get"]["parameters"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no GET {path}"))
+        .iter()
+        .map(resolve)
+        .find(|p| p["name"] == name)
+        .unwrap_or_else(|| panic!("GET {path} has no {name}"));
+    let mut schema = resolve(&param["schema"]);
+    if let Some(items) = schema.get("items") {
+        schema = resolve(items);
+    }
+    if let Some(inner) = schema.pointer("/allOf/0") {
+        schema = resolve(inner);
+    }
+    schema["enum"]
+        .as_array()
+        .unwrap_or_else(|| panic!("GET {path} {name} has no enum"))
+        .iter()
+        .map(|v| v.as_str().expect("string").to_string())
+        .collect()
+}
+
+/// The possible values of `--flag` on the command `path` names.
+fn offered(path: &[&str], flag: &str) -> BTreeSet<String> {
+    command_at(path)
+        .get_arguments()
+        .find(|a| a.get_long() == Some(flag))
+        .unwrap_or_else(|| panic!("no --{flag} on {path:?}"))
+        .get_possible_values()
+        .iter()
+        .map(|v| v.get_name().to_string())
+        .collect()
 }
 
 /// B1-13: vendor ids (and `questionnaireId`, `workspaceId`) are numbers in the

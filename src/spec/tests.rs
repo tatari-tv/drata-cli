@@ -223,3 +223,31 @@ fn example_for_safebase_schema_and_enum_values_take_the_backend() {
     assert!(enum_values(Backend::Safebase, "ClientTypeEnum").is_err());
     assert!(enum_values(Backend::Drata, "ClientTypeEnum").is_ok());
 }
+
+#[test]
+fn full_example_carries_every_top_level_property() {
+    let text = full_example_for_operation(Backend::Drata, "POST", "/vendors")
+        .unwrap()
+        .unwrap();
+    let value: Value = serde_json::from_str(&text).unwrap();
+    let spec = Backend::Drata.spec().unwrap();
+    let props = spec["components"]["schemas"]["VendorCreateRequestPublicV2Dto"]["properties"]
+        .as_object()
+        .unwrap();
+    let got = value.as_object().unwrap();
+    for name in props.keys() {
+        assert!(got.contains_key(name), "`{name}` missing from {value}");
+    }
+    assert_eq!(got.len(), props.len());
+    // A property with no example still gets its skeleton.
+    assert_eq!(value["vendorRelationshipContact"], json!({"userId": 1}));
+}
+
+#[test]
+fn full_example_is_none_without_a_json_body() {
+    assert!(
+        full_example_for_operation(Backend::Drata, "GET", "/vendors")
+            .unwrap()
+            .is_none()
+    );
+}

@@ -55,6 +55,8 @@ const fn clear_on(method: &'static str, path: &'static str, name: &'static str, 
     }
 }
 
+const VENDORS: &str = "/vendors";
+const VENDOR: &str = "/vendors/{vendorId}";
 const CONTROLS: &str = "/workspaces/{workspaceId}/controls";
 const CONTROL: &str = "/workspaces/{workspaceId}/controls/{controlId}";
 const RISKS: &str = "/risk-registers/{riskRegisterId}/risks";
@@ -83,6 +85,10 @@ pub const RENAMES: &[Rename] = &[
     every("groupIds", "group-id"),
     every("idpConnectionIds[]", "idp-connection-id"),
     every("hrisConnectionIds[]", "hris-connection-id"),
+    every("types[]", "type"),
+    every("vendorUserIds[]", "vendor-user-id"),
+    every("vendorIds[]", "vendor-id"),
+    every("nextReviewDeadlineStatus[]", "review-deadline-status"),
     // Indexed object filters (`customFields[0][customFieldId]=...`) take one
     // `<id|name>=<value>` (or `=<gte>..<lte>`) per flag value.
     every("customFields", "custom-field"),
@@ -95,6 +101,13 @@ pub const RENAMES: &[Rename] = &[
     every("isEnabled", "enabled"),
     every("isInScope", "in-scope"),
     every("isMonitored", "monitored"),
+    every("isSubProcessor", "sub-processor"),
+    every("isSubProcessorActive", "sub-processor-active"),
+    // Security review date bounds: the `At` adds nothing to a flag.
+    every("createdAtFrom", "created-from"),
+    every("createdAtTo", "created-to"),
+    every("updatedAtFrom", "updated-from"),
+    every("updatedAtTo", "updated-to"),
     // Risk search's membership filters take one singular flag repeated or
     // space-separated.
     every("controls[]", "control"),
@@ -103,6 +116,21 @@ pub const RENAMES: &[Rename] = &[
     every("vendorNames[]", "vendor-name"),
     // The related assessment of a security-review note or observation.
     every("vendorAssessmentId", "assessment-id"),
+    // `GET /vendors` declares `status`, `category` and `type` both as an array
+    // (the plain flags) and as one value (the `--single-*` flags).
+    on("GET", VENDORS, "status", "single-status"),
+    on("GET", VENDORS, "category", "single-category"),
+    on("GET", VENDORS, "type", "single-type"),
+    // Vendor search's renewal date range.
+    on("GET", "/vendors-search", "renewalDateGte", "renewal-from"),
+    on("GET", "/vendors-search", "renewalDateLte", "renewal-to"),
+    // A vendor's integrations take one singular flag repeated or space-separated.
+    on("POST", VENDORS, "integrations", "integration"),
+    on("PUT", VENDOR, "integrations", "integration"),
+    // The update body spells it `contactsEmail`; create's `--contact-email`
+    // sets and clears it on both.
+    on("PUT", VENDOR, "contactsEmail", "contact-email"),
+    clear_on("PUT", VENDOR, "contactsEmail", "clear-contact-email"),
     // `q` on `/groups` is a name substring.
     on("GET", "/groups", "q", "name"),
     // The event list's date range: the `Date` suffix adds nothing to a flag.

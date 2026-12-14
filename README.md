@@ -85,17 +85,21 @@ Each resource supports `--help` on both the resource and the verb.
 drata vendor list
 drata vendor list acme corp          # filter by name pattern
 drata vendor get 123
-drata vendor create --example        # print a JSON skeleton and exit
-drata vendor create --name "Acme" --category SECURITY --risk LOW
-drata vendor update 123 --risk HIGH
+drata vendor list --risk HIGH --impact-level MAJOR --expand documents customVendorType
+drata vendor get 123 --expand latestSecurityReviews
+drata vendor create --example        # every body field, from the spec
+drata vendor create --name "Acme" --category SECURITY --risk LOW --type VENDOR --has-pii true
+drata vendor create --name "Acme" --data @vendor.json    # customFields, vendorRelationshipContact
+drata vendor update 123 --risk HIGH --clear-renewal-date
 drata vendor remove 123
-drata vendor upload 123 --file ./contract.pdf
+drata vendor upload 123 --file ./contract.pdf --type COMPLIANCE_REPORT
 drata vendor questionnaire list 123
 drata vendor questionnaire send 123 --email sec@vendor.com --questionnaire-id 5 --security-review-id 7 --email-content "Please complete"
 drata vendor questionnaire get 123 5
 drata vendor questionnaire questions 123 5
 drata vendor search                  # all pages as rows
 drata vendor search --facet <name>   # one page, whole {data, pagination, facets} envelope
+drata vendor search --scheduled-questionnaire-status ENABLED --custom-field 7=yes
 drata vendor trust-overview 123
 ```
 
@@ -115,6 +119,12 @@ drata vendor security-review note list 123 <review_id>              # also get |
 drata vendor security-review observation list 123 <review_id>       # also get | create | update | remove
 drata vendor security-review assessment list 123 <review_id>        # also get | stats
 ```
+
+`--review-deadline-at` takes `YYYY-MM-DD` (sent as midnight UTC,
+`YYYY-MM-DDT00:00:00.000Z`) or an RFC 3339 date-time; anything else exits 2.
+`create-with-file` sends multipart; if the server answers 415 it re-sends once
+as JSON with `file` base64-encoded (a 415 creates nothing). Without `--file`,
+`--data` carries a base64 `file` and the body goes as JSON.
 
 The agent workflow verbs start background jobs and print the 202 body; nothing
 polls. Read progress with `workflow` and `summary`:
@@ -312,6 +322,7 @@ drata evidence-item artifact run-action <workspace_id> <evidence_id> <artifact_i
 ```
 drata upload-url create --purpose <purpose> [--workspace <id>]
 drata upload-url create --purpose <purpose> --file ./report.pdf    # also PUTs the file; prints the objectKey
+drata upload-url create --purpose evidence --workspace 1 --include-web-upload-url --add-to-evidence-id 8
 ```
 
 ### Access Reviews

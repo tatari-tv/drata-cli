@@ -227,7 +227,7 @@ fn access_link_has_no_inline_flag() {
 #[test]
 fn documents_form_sends_every_file_under_files_and_the_type() {
     let files: Vec<PathBuf> = vec!["a.pdf".into(), "b.pdf".into()];
-    let form = build_documents_form(&files, Some(&SecurityReviewDocumentType::BridgeLetter)).unwrap();
+    let form = build_documents_form(&files, Some(&VendorDocumentType::BridgeLetter)).unwrap();
     let parts: Vec<(&str, &std::path::Path)> = form
         .files
         .iter()

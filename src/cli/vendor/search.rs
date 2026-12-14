@@ -1,14 +1,15 @@
 //! clap types for `drata vendor search` (`GET /vendors-search`).
 
-use super::super::{ListArgs, VendorSort};
+use super::super::{ListArgs, RenewalScheduleType, VendorSort};
 use super::{ReviewDeadlineStatus, SecurityReviewDecision, SecurityReviewStatus, VendorCategory};
 use clap::{Args, ValueEnum};
 
-/// Vendor status for `vendor search` (spec `/vendors-search` `status[]` items).
-/// Not `VendorStatus`: `vendor list` also accepts `CURRENT`, search does not.
+/// Vendor status: the vendor body's `status`, `vendor search`'s `status[]`
+/// items and `vendor list`'s scalar `status`. `vendor list --status`
+/// (`statuses[]`) also accepts `CURRENT`: that is `VendorListStatus`.
 #[derive(ValueEnum, Clone, Debug)]
 #[clap(rename_all = "SCREAMING_SNAKE_CASE")]
-pub enum VendorSearchStatus {
+pub enum VendorStatus {
     Prospective,
     Active,
     Archived,
@@ -41,6 +42,14 @@ pub enum ImpactLevel {
     Major,
     Critical,
     Unscored,
+}
+
+/// Scheduled questionnaire status (spec `scheduledQuestionnaireStatus[]` items).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ScheduledQuestionnaireStatus {
+    Enabled,
+    Disabled,
 }
 
 /// Sub-collections `vendor search` can expand (spec `expand[]` items).
@@ -76,7 +85,7 @@ pub struct VendorSearchArgs {
     pub q: Option<String>,
     /// Vendor statuses to match (space-separated)
     #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
-    pub status: Vec<VendorSearchStatus>,
+    pub status: Vec<VendorStatus>,
     /// Categories to match (space-separated)
     #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
     pub category: Vec<VendorCategory>,
@@ -104,6 +113,20 @@ pub struct VendorSearchArgs {
     /// Renewal date on or before this date (YYYY-MM-DD; spec param `renewalDateLte`)
     #[arg(long)]
     pub renewal_to: Option<String>,
+    /// Renewal schedule to match
+    #[arg(long, value_enum, ignore_case = true)]
+    pub renewal_schedule_type: Option<RenewalScheduleType>,
+    /// Scheduled questionnaire status (space-separated)
+    #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
+    pub scheduled_questionnaire_status: Vec<ScheduledQuestionnaireStatus>,
+    /// Custom field equality filters as `<id|name>=<value>` (space-separated; a numeric
+    /// left side is a customFieldId, anything else a field name; AND-ed)
+    #[arg(long, num_args = 1..)]
+    pub custom_field: Vec<String>,
+    /// Custom field range filters as `<id|name>=<gte>..<lte>` (space-separated; either bound
+    /// may be empty, one is required; AND-ed)
+    #[arg(long, num_args = 1..)]
+    pub custom_range_field: Vec<String>,
     /// Next review deadline status (space-separated)
     #[arg(long, value_enum, ignore_case = true, num_args = 1..)]
     pub review_deadline_status: Vec<ReviewDeadlineStatus>,

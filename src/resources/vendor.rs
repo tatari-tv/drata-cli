@@ -16,43 +16,39 @@
 //! `spec/drata-openapi-v2.json`): `renewalDate`, `recipientEmail`, etc. Bodies
 //! are built incrementally with `json!`.
 
+use crate::backend::Backend;
 use crate::cli::{
-    ReviewDeadlineStatus, VendorAction, VendorCategory, VendorQuestionnaireAction, VendorSearchArgs, VendorStatus,
-    VendorType,
+    VendorAction, VendorDocumentType, VendorExpand, VendorListFilters, VendorQuestionnaireAction, VendorSearchArgs,
 };
 use crate::client::{CURSOR_SIZE_MAX, DrataClient, Multipart};
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
 use crate::data::{self, DataSource, Flags};
-use crate::expand::append_expand;
 use crate::filter;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::list::{listed, print_count, print_list, push_order};
 use crate::resources::search;
+use crate::spec;
 use eyre::{Result, bail};
 use serde_json::{Value, json};
 use std::io;
 use tracing::{debug, instrument};
 
-/// JSON skeleton printed by `drata vendor create --example`. Generated from the
-/// spec's create-vendor request schema (only `name` is required).
-const VENDOR_CREATE_EXAMPLE: &str = r#"{
-  "name": "Example Vendor",
-  "category": "SECURITY",
-  "risk": "LOW",
-  "status": "ACTIVE",
-  "url": "https://vendor.example.com",
-  "notes": "Free-form notes about this vendor"
+/// `drata vendor create --example`: the skeleton of the spec's
+/// `POST /vendors` request schema, every property included (only `name` is
+/// required).
+fn create_example() -> Result<String> {
+    spec::full_example_for_operation(Backend::Drata, "POST", "/vendors")?
+        .ok_or_else(|| eyre::eyre!("the spec has no JSON request schema for POST /vendors"))
 }
-"#;
 
 /// Returns the skeleton to print if this is a `--example` request, else `None`.
 /// Checked before config/auth load so `--example` needs no key.
 pub fn example_if_requested(action: &VendorAction) -> Option<Result<String>> {
     match action {
-        VendorAction::Create { example: true, .. } => Some(Ok(VENDOR_CREATE_EXAMPLE.to_string())),
+        VendorAction::Create { example: true, .. } => Some(create_example()),
         VendorAction::SecurityReview { action: sub } => security::example_if_requested(sub),
         _ => None,
     }
@@ -63,28 +59,10 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
         VendorAction::List {
             patterns,
             all,
-            expand,
-            status,
-            category,
-            vendor_type,
-            vendor_type_id,
-            vendor_user_id,
-            sub_processor,
-            action_required,
-            review_deadline_status,
+            filters,
             list: list_args,
         } => {
-            let path = build_list_path(
-                expand,
-                status,
-                category,
-                vendor_type,
-                vendor_type_id,
-                vendor_user_id,
-                *sub_processor,
-                *action_required,
-                review_deadline_status,
-            );
+            let path = build_list_path(filters);
             if list_args.count {
                 if !patterns.is_empty() {
                     bail!(
@@ -96,46 +74,27 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
             list(client, config, patterns, *all, &listed(path, list_args)).await
         }
         VendorAction::Get { id, expand } => get(client, config, id, expand).await,
-        VendorAction::Create {
-            name,
-            category,
-            risk,
-            status,
-            url,
-            notes,
-            data,
-            example: _,
-        } => {
-            let mut flags = Flags::new();
-            flags
-                .set_opt("name", name.as_deref())
-                .set_opt("category", category.as_deref())
-                .set_opt("risk", risk.as_deref())
-                .set_opt("status", status.as_deref())
-                .set_opt("url", url.as_deref())
-                .set_opt("notes", notes.as_deref());
-            create(client, config, confirm, flags, data.as_deref()).await
+        VendorAction::Create { body, data, example: _ } => {
+            create(
+                client,
+                config,
+                confirm,
+                body::flags(body, body::Op::Create),
+                data.as_deref(),
+            )
+            .await
         }
         VendorAction::Update {
             id,
-            name,
-            category,
-            risk,
-            status,
-            url,
-            notes,
+            body,
             vendor_type_id,
+            clear_vendor_type_id,
             data,
         } => {
-            let mut flags = Flags::new();
+            let mut flags = body::flags(body, body::Op::Update);
             flags
-                .set_opt("name", name.as_deref())
-                .set_opt("category", category.as_deref())
-                .set_opt("risk", risk.as_deref())
-                .set_opt("status", status.as_deref())
-                .set_opt("url", url.as_deref())
-                .set_opt("notes", notes.as_deref())
-                .set_opt("vendorTypeId", *vendor_type_id);
+                .set_opt("vendorTypeId", *vendor_type_id)
+                .set_if("vendorTypeId", *clear_vendor_type_id, Value::Null);
             update(client, config, confirm, id, flags, data.as_deref()).await
         }
         VendorAction::Remove { id } => remove(client, config, confirm, id).await,
@@ -151,13 +110,13 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
                 confirm,
                 vendor_id,
                 file,
-                doc_type.as_deref(),
+                doc_type.as_ref(),
                 *security_review_id,
             )
             .await
         }
         VendorAction::Search(args) => {
-            let (query, facets) = build_search(args);
+            let (query, facets) = build_search(args)?;
             search::run(client, config, query, &facets, args.list.count).await
         }
         VendorAction::TrustOverview { vendor_id } => {
@@ -175,38 +134,36 @@ pub async fn handle(action: &VendorAction, client: &DrataClient, config: &Config
 // ---------------------------------------------------------------------------
 
 /// Build the `GET /vendors` path from the list filters: one bracketed key per
-/// value for the array filters, scalars for the two booleans, then `expand[]`.
+/// value for the array filters, plain keys for the scalars, then `expand[]`.
 /// Pure, so the encoding is unit-tested.
-#[allow(clippy::too_many_arguments)]
-fn build_list_path(
-    expand: &[String],
-    status: &[VendorStatus],
-    category: &[VendorCategory],
-    vendor_type: &[VendorType],
-    vendor_type_id: &[u64],
-    vendor_user_id: &[u64],
-    sub_processor: Option<bool>,
-    action_required: Option<bool>,
-    review_deadline_status: &[ReviewDeadlineStatus],
-) -> String {
+fn build_list_path(f: &VendorListFilters) -> String {
     let mut q = QueryPath::new("/vendors");
-    q.push_each("statuses[]", status.iter().map(wire_name))
-        .push_each("categories[]", category.iter().map(wire_name))
-        .push_each("types[]", vendor_type.iter().map(wire_name))
-        .push_each("vendorTypeIds[]", vendor_type_id)
-        .push_each("vendorUserIds[]", vendor_user_id)
-        .push_opt("isSubProcessor", sub_processor)
-        .push_opt("actionRequired", action_required)
+    q.push_each("statuses[]", f.status.iter().map(wire_name))
+        .push_opt("status", f.single_status.as_ref().map(wire_name))
+        .push_each("categories[]", f.category.iter().map(wire_name))
+        .push_opt("category", f.single_category.as_ref().map(wire_name))
+        .push_each("types[]", f.vendor_type.iter().map(wire_name))
+        .push_opt("type", f.single_type.as_ref().map(wire_name))
+        .push_opt("risk", f.risk.as_ref().map(wire_name))
+        .push_opt("impactLevel", f.impact_level.as_ref().map(wire_name))
+        .push_opt("renewalDate", f.renewal_date.as_deref())
+        .push_opt("renewalScheduleType", f.renewal_schedule_type.as_ref().map(wire_name))
+        .push_each("vendorTypeIds[]", &f.vendor_type_id)
+        .push_each("vendorUserIds[]", &f.vendor_user_id)
+        .push_opt("isSubProcessor", f.sub_processor)
+        .push_opt("actionRequired", f.action_required)
         .push_each(
             "nextReviewDeadlineStatus[]",
-            review_deadline_status.iter().map(wire_name),
-        );
-    append_expand(&q.finish(), expand)
+            f.review_deadline_status.iter().map(wire_name),
+        )
+        .push_each("expand[]", f.expand.iter().map(wire_name));
+    q.finish()
 }
 
 /// The `GET /vendors-search` query and the facet wire names. Array filters
-/// repeat their bracketed key once per value; scalars are plain keys. Pure.
-fn build_search(args: &VendorSearchArgs) -> (QueryPath, Vec<String>) {
+/// repeat their bracketed key once per value; scalars are plain keys; custom
+/// field filters are indexed. `Err` on a malformed custom field filter. Pure.
+fn build_search(args: &VendorSearchArgs) -> Result<(QueryPath, Vec<String>)> {
     let mut q = QueryPath::new("/vendors-search");
     q.push_opt("q", args.q.as_deref())
         .push_each("status[]", args.status.iter().map(wire_name))
@@ -219,6 +176,10 @@ fn build_search(args: &VendorSearchArgs) -> (QueryPath, Vec<String>) {
         .push_opt("actionRequired", args.action_required)
         .push_opt("renewalDateGte", args.renewal_from.as_deref())
         .push_opt("renewalDateLte", args.renewal_to.as_deref())
+        .push_opt(
+            "renewalScheduleType",
+            args.renewal_schedule_type.as_ref().map(wire_name),
+        )
         .push_each(
             "nextReviewDeadlineStatus[]",
             args.review_deadline_status.iter().map(wire_name),
@@ -231,10 +192,15 @@ fn build_search(args: &VendorSearchArgs) -> (QueryPath, Vec<String>) {
             "securityReviewDecision[]",
             args.security_review_decision.iter().map(wire_name),
         )
+        .push_each(
+            "scheduledQuestionnaireStatus[]",
+            args.scheduled_questionnaire_status.iter().map(wire_name),
+        )
         .push_each("expand[]", args.expand.iter().map(wire_name));
+    search::push_custom_fields(&mut q, &args.custom_field, &args.custom_range_field)?;
     push_order(&mut q, &args.list.order);
     let facets = args.facet.iter().map(wire_name).collect();
-    (q, facets)
+    Ok((q, facets))
 }
 
 /// `GET /vendors/{vendorId}/trust-overview` path. Pure.
@@ -276,9 +242,11 @@ async fn list(client: &DrataClient, config: &Config, patterns: &[String], all: b
 }
 
 #[instrument(skip(client, config))]
-async fn get(client: &DrataClient, config: &Config, id: &str, expand: &[String]) -> Result<()> {
+async fn get(client: &DrataClient, config: &Config, id: &str, expand: &[VendorExpand]) -> Result<()> {
     debug!(id, expand_len = expand.len(), "vendor get");
-    let path = append_expand(&path::build("/vendors/{vendorId}", &[&id])?, expand);
+    let mut q = QueryPath::new(path::build("/vendors/{vendorId}", &[&id])?);
+    q.push_each("expand[]", expand.iter().map(wire_name));
+    let path = q.finish();
     let resp = client.get(&path).await?;
     print_value(&resp, &config.output_format);
     Ok(())
@@ -345,7 +313,7 @@ async fn upload(
     confirm: &ConfirmFn,
     vendor_id: &str,
     file: &std::path::Path,
-    doc_type: Option<&str>,
+    doc_type: Option<&VendorDocumentType>,
     security_review_id: Option<u64>,
 ) -> Result<()> {
     debug!(vendor_id, file = %file.display(), "vendor upload document");
@@ -356,7 +324,7 @@ async fn upload(
     }
     // Spec requires the `file` part; `type` and `securityReviewId` are optional.
     let mut form = Multipart::single("file", file);
-    form.add_opt_field("type", doc_type)
+    form.add_opt_field("type", doc_type.map(wire_name))
         .add_opt_field("securityReviewId", security_review_id.map(|id| id.to_string()));
     let result = client.post_multipart(&path, &form).await?;
     print_value(&result, &config.output_format);
@@ -457,5 +425,6 @@ fn vendor_name(value: &Value) -> &str {
 #[cfg(test)]
 mod tests;
 
+pub mod body;
 pub mod reference;
 pub mod security;

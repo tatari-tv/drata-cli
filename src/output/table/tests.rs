@@ -339,6 +339,20 @@ fn agent_workflow_responses_print_whole_as_json() {
     }
 }
 
+#[test]
+fn grown_workflow_response_prints_whole() {
+    // The live spec grew `GET .../workflow` (Appendix C, Phase 5): beside
+    // `workflow` it now answers `currentStep` and `availableActions`. Fed the
+    // spec's own example, no sniff claims it, so it prints whole as JSON.
+    let body = spec_response_object("get", &format!("{REVIEW}/workflow"), "200", true);
+    for key in ["workflow", "currentStep", "availableActions"] {
+        assert!(body.get(key).is_some(), "`{key}` missing from {body}");
+    }
+    assert_eq!(body["currentStep"], json!("REVIEW_AND_CONFIRM_CRITERIA"));
+    assert!(pick_renderer(&body).is_none(), "a renderer claimed {body}");
+    assert!(render(&body, DEFAULT_WIDTH).is_none());
+}
+
 const MONITOR: &str = "/workspaces/{workspaceId}/monitoring-tests/{testId}";
 
 #[test]

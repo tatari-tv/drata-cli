@@ -7,7 +7,7 @@
 //! `availableActions` of a 422 name the verb to run next. The rest take the
 //! path's resource name (`workflow`, `residual-risk`, `follow-up-questionnaire`).
 
-use super::{SecurityReviewDecision, SecurityReviewDocumentType};
+use super::{SecurityReviewDecision, VendorDocumentType};
 use clap::{Args, Subcommand};
 use std::path::PathBuf;
 
@@ -105,7 +105,7 @@ pub enum SecurityReviewAgentAction {
         file: Vec<PathBuf>,
         /// Vendor document type applied to every file (the server defaults to COMPLIANCE_REPORT)
         #[arg(long = "type", value_enum, ignore_case = true)]
-        doc_type: Option<SecurityReviewDocumentType>,
+        doc_type: Option<VendorDocumentType>,
     },
     /// Generate the follow-up questionnaire for the criteria the assessment did not meet (beta)
     GenerateFollowUpQuestionnaire(ReviewActionArgs),

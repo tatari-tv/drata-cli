@@ -29,7 +29,7 @@
 
 use crate::cli::{
     ExampleReviewIds, ReviewActionArgs, ReviewIds, SecurityReviewAgentAction, SecurityReviewDecision,
-    SecurityReviewDocumentType,
+    VendorDocumentType,
 };
 use crate::client::{DrataClient, Multipart};
 use crate::config::Config;
@@ -192,7 +192,7 @@ pub fn check_access_link_body(body: Value) -> Result<Value> {
 
 /// `add-documents` multipart body: every file under `files`, plus `type` when
 /// given. 1 to 10 files, per the spec. Pure.
-pub fn build_documents_form(files: &[PathBuf], doc_type: Option<&SecurityReviewDocumentType>) -> Result<Multipart> {
+pub fn build_documents_form(files: &[PathBuf], doc_type: Option<&VendorDocumentType>) -> Result<Multipart> {
     if files.is_empty() || files.len() > MAX_DOCUMENTS {
         bail!("add-documents takes 1 to {MAX_DOCUMENTS} files, got {}", files.len());
     }

@@ -65,17 +65,21 @@ const CONFORMANCE_DOMAIN: &[&str] = &[
     "Standard Connections",
     "Tasks",
     "Ticketing Connections",
+    "Uploads",
     "User Documents",
     "User's Assigned Policies",
     "Users and Roles",
     "Vendor Agent Reviews",
     "Vendor Criteria",
+    "Vendor Documents",
     "Vendor Questionnaires",
     "Vendor Risk Levels",
     "Vendor Security Review Assessments",
     "Vendor Security Review Notes",
     "Vendor Security Review Observations",
+    "Vendor Security Reviews",
     "Vendor Types",
+    "Vendors",
 ];
 
 /// Query params no flag carries: the drain functions own them.

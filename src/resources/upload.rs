@@ -36,8 +36,18 @@ pub async fn handle(
             purpose,
             workspace,
             file,
+            include_web_upload_url,
+            existing_artifact_id,
+            add_to_evidence_id,
+            multi_artifact,
             data,
         } => {
+            let mut browser = Flags::new();
+            browser
+                .set_if("includeWebUploadUrl", *include_web_upload_url, true)
+                .set_opt("existingArtifactId", *existing_artifact_id)
+                .set_opt("addToEvidenceId", *add_to_evidence_id)
+                .set_if("multiArtifact", *multi_artifact, true);
             create(
                 client,
                 config,
@@ -45,6 +55,7 @@ pub async fn handle(
                 *purpose,
                 *workspace,
                 file.as_deref(),
+                browser,
                 data.as_deref(),
             )
             .await
@@ -79,16 +90,18 @@ pub fn load_file(path: &Path) -> Result<UploadFile> {
     })
 }
 
-/// The `POST /upload-urls` body: `--data` merged with the given flags. Fails
-/// when it has no `purpose`, or a workspace-scoped purpose has no workspace,
-/// before any request.
+/// The `POST /upload-urls` body: `--data` merged with the given flags
+/// (`browser` holds the browser-flow flags already given). Fails when it has
+/// no `purpose`, or a workspace-scoped purpose has no workspace, before any
+/// request.
 pub fn build_request_body(
     purpose: Option<UploadPurpose>,
     workspace: Option<u64>,
     file: Option<&UploadFile>,
+    browser: Flags,
     data: Option<&str>,
 ) -> Result<Value> {
-    let mut flags = Flags::new();
+    let mut flags = browser;
     flags
         .set_opt("purpose", purpose.as_ref().map(wire_name))
         .set_opt("workspaceId", workspace)
@@ -116,7 +129,8 @@ fn response_str<'a>(resp: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| eyre!("POST {UPLOAD_URLS_PATH} response has no `{field}` string"))
 }
 
-#[instrument(skip(client, config, confirm, data))]
+#[allow(clippy::too_many_arguments)]
+#[instrument(skip(client, config, confirm, browser, data))]
 async fn create(
     client: &DrataClient,
     config: &Config,
@@ -124,6 +138,7 @@ async fn create(
     purpose: Option<UploadPurpose>,
     workspace: Option<u64>,
     file: Option<&Path>,
+    browser: Flags,
     data: Option<&str>,
 ) -> Result<()> {
     client.require_writes("POST", UPLOAD_URLS_PATH)?;
@@ -131,7 +146,7 @@ async fn create(
 
     // Read the file before any request: an unreadable file fails before the mutation.
     let upload = file.map(load_file).transpose()?;
-    let body = build_request_body(purpose, workspace, upload.as_ref(), data)?;
+    let body = build_request_body(purpose, workspace, upload.as_ref(), browser, data)?;
 
     if !confirm("POST", UPLOAD_URLS_PATH)? {
         bail!("aborted");

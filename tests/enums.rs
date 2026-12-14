@@ -55,7 +55,7 @@ const REVIEW: &str = "/vendors/{vendorId}/security-reviews/{securityReviewId}";
 #[test]
 fn vendor_search_enums_match_the_spec() {
     let p = "/vendors-search";
-    same::<VendorSearchStatus>(p, "status[]");
+    same::<VendorStatus>(p, "status[]");
     same::<VendorCategory>(p, "category[]");
     same::<VendorRisk>(p, "risk");
     same::<ImpactLevel>(p, "impactLevel");
@@ -159,7 +159,7 @@ fn agent_body_enums_match_the_spec() {
         "finalize --decision"
     );
     assert_eq!(
-        flag_values::<SecurityReviewDocumentType>(),
+        flag_values::<VendorDocumentType>(),
         body_values(&format!("{REVIEW}/documents"), "multipart/form-data", "type"),
         "add-documents --type"
     );
@@ -663,7 +663,7 @@ fn dcf_suggestion_flags_take_spec_values_case_insensitively_and_never_split_comm
 
 #[test]
 fn vendor_list_and_control_list_enums_match_the_spec() {
-    same::<VendorStatus>("/vendors", "statuses[]");
+    same::<VendorListStatus>("/vendors", "statuses[]");
     same::<VendorType>("/vendors", "types[]");
     same::<RequiredApprovals>("/workspaces/{workspaceId}/controls", "requiredApprovals");
 }
