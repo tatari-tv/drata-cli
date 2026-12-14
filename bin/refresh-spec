@@ -9,6 +9,13 @@ Default: fetch, extract, write `spec/drata-openapi-v2.json` pretty-printed
 with sorted keys. `--check`: fetch and compare against the embedded spec,
 print ops added / removed / changed, exit 1 on any difference; never writes.
 
+Every mode that has the spec also owns `docs/drata/endpoint-index.md`: the
+default writes it right after the spec, generated from the new spec;
+`--check` also exits 1 (naming the file) when the committed index differs
+from what the embedded spec would generate. `--index-only` regenerates the
+index from the embedded spec without touching the network, for offline use
+and for proving the generator is byte-stable.
+
 A missing key anywhere on the extraction path exits 1 naming the key and
 leaves the embedded spec untouched. Stdlib only, so it runs anywhere python3
 does. Deliberately not part of `otto ci`: CI must not depend on Drata's docs
@@ -25,7 +32,9 @@ PAGE_DATA_URL = "https://developers.drata.com/page-data/openapi/reference/v2/ove
 PAGE_DATA_PATH = ("result", "data", "contentItem", "data", "redocStoreStr")
 STORE_PATH = ("definition", "data")
 HTTP_METHODS = ("get", "post", "put", "patch", "delete")
-DEFAULT_SPEC = Path(__file__).resolve().parent.parent / "spec" / "drata-openapi-v2.json"
+REPO_ROOT = Path(__file__).resolve().parent.parent
+DEFAULT_SPEC = REPO_ROOT / "spec" / "drata-openapi-v2.json"
+DEFAULT_INDEX = REPO_ROOT / "docs" / "drata" / "endpoint-index.md"
 USER_AGENT = "drata-cli-refresh-spec"
 TIMEOUT_SECS = 60
 
@@ -78,6 +87,33 @@ def render(spec):
     return json.dumps(spec, indent=2, sort_keys=True, ensure_ascii=False) + "\n"
 
 
+def render_index(spec):
+    """The endpoint index: one table per tag, paths sorted, methods in HTTP_METHODS order."""
+    by_tag = {}
+    for path in sorted(spec["paths"]):
+        item = spec["paths"][path]
+        for method in HTTP_METHODS:
+            op = item.get(method)
+            if op is None:
+                continue
+            for tag in op.get("tags", []):
+                by_tag.setdefault(tag, []).append((method.upper(), path, op.get("summary", "")))
+    lines = [
+        "# Drata API v2 - Endpoint Index",
+        "",
+        f"Generated from `spec/drata-openapi-v2.json` (OpenAPI {spec['openapi']}, spec version "
+        f"{spec['info']['version']}), one table per operation tag. "
+        "An operation with two tags is listed under both.",
+        "",
+        "Servers:",
+    ]
+    lines += [f"- `{server['url']}`" for server in spec["servers"]]
+    for tag in sorted(by_tag):
+        lines += ["", f"## {tag}", "", "| Method | Path | Summary |", "|---|---|---|"]
+        lines += [f"| `{method}` | `{path}` | {summary} |" for method, path, summary in by_tag[tag]]
+    return "\n".join(lines) + "\n"
+
+
 def diff_report(embedded, live):
     old, new = operations(embedded), operations(live)
     added = sorted(set(new) - set(old))
@@ -95,9 +131,17 @@ def diff_report(embedded, live):
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--check", action="store_true", help="compare only; exit 1 when the live spec differs")
+    parser.add_argument("--index-only", action="store_true", help="offline: regenerate the endpoint index from the embedded spec")
+    parser.add_argument("--index", type=Path, default=DEFAULT_INDEX, help="endpoint index path")
     parser.add_argument("--url", default=PAGE_DATA_URL, help="page-data URL to fetch")
     parser.add_argument("--spec", type=Path, default=DEFAULT_SPEC, help="embedded spec path")
     args = parser.parse_args(argv)
+
+    if args.index_only:
+        embedded = json.loads(args.spec.read_text(encoding="utf-8"))
+        args.index.write_text(render_index(embedded), encoding="utf-8")
+        print(f"refresh-spec: wrote {args.index} from {args.spec}")
+        return 0
 
     try:
         live = extract_spec(fetch_page_data(args.url))
@@ -110,9 +154,13 @@ def main(argv):
 
     embedded = json.loads(args.spec.read_text(encoding="utf-8"))
     if args.check:
+        stale_index = not args.index.exists() or args.index.read_text(encoding="utf-8") != render_index(embedded)
+        if stale_index:
+            print(f"index differs: {args.index} does not match what the embedded spec generates")
         if embedded == live:
-            print(f"refresh-spec: embedded spec matches live ({len(operations(live))} ops)")
-            return 0
+            if not stale_index:
+                print(f"refresh-spec: embedded spec matches live ({len(operations(live))} ops)")
+            return 1 if stale_index else 0
         for line in diff_report(embedded, live):
             print(line)
         return 1
@@ -121,6 +169,8 @@ def main(argv):
         print(line)
     args.spec.write_text(render(live), encoding="utf-8")
     print(f"refresh-spec: wrote {args.spec}")
+    args.index.write_text(render_index(live), encoding="utf-8")
+    print(f"refresh-spec: wrote {args.index}")
     return 0
 
 

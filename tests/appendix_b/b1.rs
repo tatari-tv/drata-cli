@@ -495,24 +495,3 @@ fn b1_12() {
         assert!(about.ends_with("(beta)"), "security-review {verb}: {about:?}");
     }
 }
-
-/// Appendix C (Phase 5): `PUT /vendors/{vendorId}`'s description changed to
-/// "update the given fields; omitted fields keep their value; null clears a
-/// nullable field, [] clears a list". `vendor update`'s help says the same.
-#[test]
-fn vendor_update_help_matches_the_live_description() {
-    let spec = Backend::Drata.spec().expect("spec parses");
-    let description = spec["paths"]["/vendors/{vendorId}"]["put"]["description"]
-        .as_str()
-        .expect("description");
-    assert!(description.starts_with("Update the given fields of a Vendor; omitted fields keep their value."));
-    let about = help_about(&["vendor", "update"]);
-    for want in [
-        "Update the given fields",
-        "omitted fields keep their value",
-        "null",
-        "[]",
-    ] {
-        assert!(about.contains(want), "`{want}` missing from {about:?}");
-    }
-}

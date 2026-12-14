@@ -696,3 +696,21 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 ### Open questions
 - `docs/drata/endpoint-index.md` will drift at the next `otto spec-refresh`, since no committed tool regenerates it. Fold an index writer into `bin/refresh-spec` (a later change), or keep regenerating by hand?
 - The Acceptance Criteria line `cargo test --test appendix_b` reports `81 passed`; it reports `82 passed` (81 row tests plus Phase 5's `vendor_update_help_matches_the_live_description` in `tests/appendix_b/b1.rs`). Phase 19 should read it as 82, or the doc line be amended by the author
+
+## Phase 18 follow-up: appendix_b count and the index generator
+
+### Design decisions
+- `vendor_update_help_matches_the_live_description` moved from `tests/appendix_b/b1.rs` to a new `tests/vendor_help.rs` (no existing vendor test file held clap help pins); body unchanged. It carries its own small `help_about` since the appendix_b helpers are private to that crate. `cargo test --test appendix_b` now reports `81 passed`, one per Appendix B row.
+- `bin/refresh-spec` owns `docs/drata/endpoint-index.md` through `render_index(spec)`: header text, servers from `spec.servers`, one table per tag (tags sorted), rows sorted by path then method in `get, post, put, patch, delete` order, an op with two tags under both. Regenerating from the embedded spec is byte-identical to the committed file (`git diff --exit-code` clean).
+- Default mode writes the index right after the spec, from the new spec. `--check` also exits 1 naming the index file when it differs from what the embedded spec generates. `--index-only` regenerates from the embedded spec with no network. `--index` overrides the path, mirroring `--spec`.
+- Verified offline by pointing `--url` at a `file://` page-data built from the embedded spec: `--check` exits 0 clean, and exits 1 with `index differs: <file>` against a perturbed index copy.
+
+### Deviations
+- None.
+
+### Tradeoffs
+- New `tests/vendor_help.rs` with a duplicated 10-line `help_about` vs importing the appendix_b helper: a shared helper module would couple two unrelated test targets for one test.
+- `--check` compares the index against the embedded spec (not the live spec): the index is a view of the committed spec, so it is stale exactly when it disagrees with that file.
+
+### Open questions
+- None.

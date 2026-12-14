@@ -933,7 +933,13 @@ prints it, and the test fails unless it equals the spec.
 ```
 otto spec-refresh            # fetch the live spec and rewrite spec/drata-openapi-v2.json
 otto spec-refresh --check    # compare only: print added/removed/changed ops, exit 1 on any difference
+otto spec-refresh --index-only   # offline: regenerate docs/drata/endpoint-index.md from the embedded spec
 ```
+
+A refresh also rewrites `docs/drata/endpoint-index.md` from the new spec.
+`--check` additionally exits 1, naming the file, when the committed index
+differs from what the embedded spec generates. `--index-only` never touches
+the network.
 
 `--check` never writes. A page-data shape it cannot read exits 1 naming the
 missing key and leaves the committed spec untouched. Neither form runs in
