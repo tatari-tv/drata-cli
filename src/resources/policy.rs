@@ -1,7 +1,7 @@
 //! `drata policy ...` - policies.
 //!
 //! Paths: `/policies` (list/create), `/policies/{policyId}` (get/update),
-//! plus sub-resources (actions, versions).
+//! plus sub-resources (actions, versions, approval configuration, owner).
 //!
 //! `create` takes one content source: UPLOADED with `--file` (multipart) or
 //! EXTERNAL with `--external-file-id` (JSON). `update` has no owner flag:
@@ -27,6 +27,9 @@ pub fn example_if_requested(action: &PolicyAction) -> Option<Result<String>> {
     match action {
         PolicyAction::Create(args) if args.example => Some(create_example()),
         PolicyAction::Version { action: Some(sub), .. } => version::example_if_requested(sub),
+        PolicyAction::RunAction { example, .. } => approval::example_if_requested(Some(*example), None, None),
+        PolicyAction::ApprovalConfiguration { action } => approval::example_if_requested(None, Some(action), None),
+        PolicyAction::Owner { action } => approval::example_if_requested(None, None, Some(action)),
         _ => None,
     }
 }
@@ -179,6 +182,30 @@ pub async fn handle(action: &PolicyAction, client: &DrataClient, config: &Config
         PolicyAction::Create(args) => create(client, config, confirm, args).await,
         PolicyAction::Update(args) => update(client, config, confirm, args).await,
         PolicyAction::Actions { policy_id } => actions(client, config, policy_id).await,
+        PolicyAction::RunAction {
+            policy_id,
+            action,
+            reason,
+            override_reason,
+            data,
+            ..
+        } => {
+            let policy_id = policy_id
+                .as_deref()
+                .ok_or_else(|| eyre::eyre!("`run-action` requires <POLICY_ID>"))?;
+            client.require_writes("POST", &path::build("/policies/{policyId}/actions", &[&policy_id])?)?;
+            let body = approval::build_run_action(
+                action.as_ref(),
+                reason.as_deref(),
+                override_reason.as_deref(),
+                data.as_deref(),
+            )?;
+            approval::run_action(client, config, confirm, policy_id, body).await
+        }
+        PolicyAction::ApprovalConfiguration { action } => {
+            approval::approval_configuration(action, client, config, confirm).await
+        }
+        PolicyAction::Owner { action } => approval::owner(action, client, config, confirm).await,
         PolicyAction::Versions {
             policy_id,
             version,
@@ -277,6 +304,7 @@ fn source_type_str(st: &PolicySourceType) -> &'static str {
     }
 }
 
+pub mod approval;
 pub mod language;
 pub mod version;
 

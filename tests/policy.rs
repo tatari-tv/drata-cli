@@ -256,3 +256,172 @@ async fn policy_custom_fields_ride_data_and_expand() {
         );
     }
 }
+
+// ---------------------------------------------------------------------------
+// run-action, approval-configuration, owner (Phase 10)
+// ---------------------------------------------------------------------------
+
+async fn dispatch_one(argv: &[&str], status: u16, reply: serde_json::Value) -> eyre::Result<Vec<wiremock::Request>> {
+    let server = MockServer::start().await;
+    Mock::given(any())
+        .respond_with(ResponseTemplate::new(status).set_body_json(reply))
+        .mount(&server)
+        .await;
+    let cli = Cli::try_parse_from(
+        std::iter::once("drata")
+            .chain(argv.iter().copied())
+            .chain(std::iter::once("--yes")),
+    )
+    .expect("argv parses");
+    let config = test_config();
+    let client = DrataClient::new(Backend::Drata, config.api_key.clone(), config.region.as_deref(), true)
+        .expect("client builds")
+        .with_base_url(server.uri());
+    drata_cli::dispatch(&cli, &client, &config, &default_confirm(cli.yes)).await?;
+    Ok(server.received_requests().await.unwrap_or_default())
+}
+
+#[tokio::test]
+async fn run_action_request_changes_sends_exactly_action_and_reason() {
+    let sent = dispatch_one(
+        &[
+            "policy",
+            "run-action",
+            "1",
+            "--action",
+            "RequestChanges",
+            "--reason",
+            "r",
+        ],
+        200,
+        json!({"id": 1}),
+    )
+    .await
+    .expect("dispatch");
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].method.as_str(), "POST");
+    assert_eq!(sent[0].url.path(), "/policies/1/actions");
+    assert_eq!(
+        String::from_utf8_lossy(&sent[0].body),
+        r#"{"action":"RequestChanges","reason":"r"}"#
+    );
+}
+
+#[tokio::test]
+async fn run_action_missing_required_reason_sends_nothing() {
+    for (argv, needle) in [
+        (
+            vec!["policy", "run-action", "1", "--action", "RequestChanges"],
+            "--reason",
+        ),
+        (
+            vec!["policy", "run-action", "1", "--action", "OverrideApprove"],
+            "--override-reason",
+        ),
+    ] {
+        let server = MockServer::start().await;
+        let cli =
+            Cli::try_parse_from(std::iter::once("drata").chain(argv.iter().copied()).chain(["--yes"])).expect("parses");
+        let config = test_config();
+        let client = DrataClient::new(Backend::Drata, config.api_key.clone(), config.region.as_deref(), true)
+            .expect("client")
+            .with_base_url(server.uri());
+        let err = drata_cli::dispatch(&cli, &client, &config, &default_confirm(true))
+            .await
+            .unwrap_err();
+        assert!(format!("{err:#}").contains(needle), "{err:#}");
+        assert!(server.received_requests().await.unwrap_or_default().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn owner_set_puts_user_id() {
+    let sent = dispatch_one(&["policy", "owner", "set", "1", "5"], 204, json!(null))
+        .await
+        .expect("dispatch");
+    assert_eq!(sent[0].method.as_str(), "PUT");
+    assert_eq!(sent[0].url.path(), "/policies/1/owner");
+    assert_eq!(String::from_utf8_lossy(&sent[0].body), r#"{"userId":5}"#);
+}
+
+#[tokio::test]
+async fn approval_configuration_add_sends_the_tier_and_422_prints_the_server_message() {
+    let argv = [
+        "policy",
+        "approval-configuration",
+        "add",
+        "1",
+        "--name",
+        "Legal",
+        "--user-id",
+        "12",
+        "34",
+        "--consensus-rule",
+        "one_of",
+        "--timeline",
+        "7",
+    ];
+    let sent = dispatch_one(&argv, 201, json!({"id": 9})).await.expect("dispatch");
+    let body: serde_json::Value = serde_json::from_slice(&sent[0].body).expect("json");
+    assert_eq!(
+        body,
+        json!({"name": "Legal", "userIds": [12, 34], "consensusRule": "ONE_OF", "timeline": 7})
+    );
+    let err = dispatch_one(
+        &argv,
+        422,
+        json!({"name": "UnprocessableEntity", "statusCode": 422, "code": 422, "message": "approver lacks the Policy Manager role"}),
+    )
+    .await
+    .unwrap_err();
+    let msg = format!("{err:#}");
+    assert!(
+        msg.contains("422") && msg.contains("approver lacks the Policy Manager role"),
+        "{msg}"
+    );
+}
+
+#[tokio::test]
+async fn approval_configuration_update_422_prints_the_server_message() {
+    let err = dispatch_one(
+        &[
+            "policy",
+            "approval-configuration",
+            "update",
+            "1",
+            "2",
+            "--data",
+            r#"{"name":"n","userIds":[1],"consensusRule":"ALL","timeline":3}"#,
+        ],
+        422,
+        json!({"name": "UnprocessableEntity", "statusCode": 422, "code": 422, "message": "tier two is locked"}),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("tier two is locked"), "{err:#}");
+}
+
+#[tokio::test]
+async fn approval_configuration_add_without_a_required_field_sends_nothing() {
+    let err = dispatch_one(
+        &["policy", "approval-configuration", "add", "1", "--name", "n"],
+        201,
+        json!({}),
+    )
+    .await
+    .unwrap_err();
+    assert!(format!("{err:#}").contains("--user-id"), "{err:#}");
+}
+
+#[tokio::test]
+async fn approval_configuration_remove_deletes_the_tier() {
+    let sent = dispatch_one(
+        &["policy", "approval-configuration", "remove", "1", "2"],
+        204,
+        json!(null),
+    )
+    .await
+    .expect("dispatch");
+    assert_eq!(sent[0].method.as_str(), "DELETE");
+    assert_eq!(sent[0].url.path(), "/policies/1/approval-configuration/2");
+}

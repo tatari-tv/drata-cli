@@ -444,3 +444,26 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 10: Policies
+
+### Design decisions
+- One child module, `src/resources/policy/approval.rs`, holds all three groups (`run_action`, `approval_configuration`, `owner`, the pure body builders `build_run_action`, `build_tier`, `build_owner`, and `example_if_requested`). All three are small policy sub-ops; clap types are in `src/cli/policy.rs` (`PolicyActionKind` for spec `PolicyApprovalAction`, `ConsensusRule`, `ReviewGroupArgs`, `PolicyApprovalConfigurationAction`, `PolicyOwnerAction`), reached as `PolicyAction::RunAction | ApprovalConfiguration | Owner`
+- `run-action` sits beside the GET `actions`; `--action` takes the 7 spec values, PascalCase, case-insensitive. The merged body requires `action`, `reason` with RequestChanges and `overrideReason` with OverrideApprove (the spec's "required when"). The body is exactly the flags given: `RequestChanges --reason r` sends `{"action":"RequestChanges","reason":"r"}`
+- Irreversible labeling: the command about reads "Publish, Approve and OverrideApprove cannot be undone", and `after_help` (`RUN_ACTION_HELP`) repeats it
+- `approval-configuration add | update` share `ReviewGroupArgs` (`--name`, `--user-id` space-separated, `--consensus-rule`, `--timeline`, `--data`, `--example`); all four spec-required fields are checked on the merged body, and `timeline` below 1 is refused (the spec's `minimum`). The 422 needs no special code: the client's `format_api_error` already prints the server's `message`, proven by wiremock tests for add and update
+- `owner set <POLICY_ID> <USER_ID>` sends `PUT /policies/{id}/owner` `{"userId":N}`; `<USER_ID>` is optional in clap only so `--data` or `--example` can stand in
+- Every write runs `require_writes` before its body is built, then the confirm, then sends (one `write` helper). `--example` exists on run-action, add, update and owner set; the run-action skeleton drops `reason` and `overrideReason`, each of which belongs to one action only
+- Rows added to `tests/commands/table.rs` for all 6 ops; `CURATED_FLOOR` is 255
+- Tests: `tests/policy.rs` (exact run-action body, owner PUT, tier body, 422 message on add and update, missing field sends nothing, remove DELETE), unit tests in `src/resources/policy/approval/tests.rs`
+
+### Deviations
+- `--data` and `--example` on `run-action`, `add`, `update` and `owner set` are not in the API Design synopsis: the Architecture rule puts `--data` on every JSON-body command, and `--example` follows the Phase 8 and 9 pattern
+- The removal of `policy update --owner-id` was already done in Phase 3; nothing to remove here
+
+### Tradeoffs
+- `reason` with an action other than RequestChanges is sent, not refused: the spec says only "required when", so a client-side refusal would be an invented server rule. The cost is a reason the server may ignore
+- One `approval.rs` for three groups vs three files: same effect, each is under 60 lines of logic
+
+### Open questions
+- None.

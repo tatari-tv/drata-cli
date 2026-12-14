@@ -241,6 +241,38 @@ pub enum PolicyAction {
         /// Policy ID
         policy_id: String,
     },
+    /// Run an action on a policy; Publish, Approve and OverrideApprove cannot be undone
+    #[command(after_help = RUN_ACTION_HELP)]
+    RunAction {
+        /// Policy ID
+        #[arg(required_unless_present = "example")]
+        policy_id: Option<String>,
+        /// Action to run (required unless --data or --example)
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
+        action: Option<PolicyActionKind>,
+        /// Why changes are requested (required with RequestChanges)
+        #[arg(long)]
+        reason: Option<String>,
+        /// Why approval is overridden (required with OverrideApprove)
+        #[arg(long)]
+        override_reason: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Read and change a policy's approval tiers (review groups)
+    ApprovalConfiguration {
+        #[command(subcommand)]
+        action: PolicyApprovalConfigurationAction,
+    },
+    /// Assign a policy's owner
+    Owner {
+        #[command(subcommand)]
+        action: PolicyOwnerAction,
+    },
     /// List policy versions
     Versions {
         /// Policy ID
@@ -274,6 +306,114 @@ pub enum PolicyAction {
         expand: Vec<PolicyVersionExpand>,
         #[command(subcommand)]
         action: Option<PolicyVersionAction>,
+    },
+}
+
+const RUN_ACTION_HELP: &str = "\
+Publish, Approve and OverrideApprove cannot be undone: the server has no op that
+reverses them. SubmitForApproval, RequestChanges, Discard and ResetToTemplate are
+not labeled irreversible here, but Discard and ResetToTemplate also change the
+policy's content or state. `drata policy actions <ID>` lists what the policy
+allows now.
+
+RequestChanges needs --reason; OverrideApprove needs --override-reason.";
+
+/// Actions `policy run-action` performs (spec `PolicyApprovalAction`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "PascalCase")]
+pub enum PolicyActionKind {
+    SubmitForApproval,
+    Approve,
+    RequestChanges,
+    OverrideApprove,
+    Publish,
+    Discard,
+    ResetToTemplate,
+}
+
+/// How a tier's approvers vote (spec `ConsensusRulePublicV2`).
+#[derive(ValueEnum, Clone, Debug)]
+#[clap(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum ConsensusRule {
+    All,
+    OneOf,
+}
+
+/// The tier fields `approval-configuration add` and `update` share (spec
+/// `ReviewGroupRequestPublicV2Dto`; all four are required on the merged body).
+#[derive(Args, Clone, Debug)]
+pub struct ReviewGroupArgs {
+    /// Name of the tier (required unless --data or --example)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Approver user IDs for the tier (space-separated; required unless --data or --example)
+    #[arg(long = "user-id", num_args = 1..)]
+    pub user_ids: Vec<u64>,
+    /// ALL needs every approver, ONE_OF any one (required unless --data or --example)
+    #[arg(long, value_enum, ignore_case = true)]
+    pub consensus_rule: Option<ConsensusRule>,
+    /// Days allowed to finish the tier, 1 or more (required unless --data or --example)
+    #[arg(long)]
+    pub timeline: Option<u64>,
+    /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+    #[arg(long)]
+    pub data: Option<String>,
+    /// Print a JSON skeleton and exit (no API call)
+    #[arg(long)]
+    pub example: bool,
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PolicyApprovalConfigurationAction {
+    /// Get a policy's approval tiers
+    Get {
+        /// Policy ID
+        policy_id: String,
+    },
+    /// Append a tier to the end of the approval sequence (at most 6 tiers)
+    Add {
+        /// Policy ID
+        #[arg(required_unless_present = "example")]
+        policy_id: Option<String>,
+        #[command(flatten)]
+        tier: ReviewGroupArgs,
+    },
+    /// Replace one tier, by its 1-based position
+    Update {
+        /// Policy ID
+        #[arg(required_unless_present = "example")]
+        policy_id: Option<String>,
+        /// Tier position, counting from 1
+        #[arg(required_unless_present = "example")]
+        tier_number: Option<String>,
+        #[command(flatten)]
+        tier: ReviewGroupArgs,
+    },
+    /// Remove one tier, by its 1-based position; the rest renumber (the last tier cannot go)
+    Remove {
+        /// Policy ID
+        policy_id: String,
+        /// Tier position, counting from 1
+        tier_number: String,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+pub enum PolicyOwnerAction {
+    /// Set a policy's owner (the user needs Admin, Tech/Gov, Workspace Administrator, Policy Manager or Control Manager)
+    Set {
+        /// Policy ID
+        #[arg(required_unless_present = "example")]
+        policy_id: Option<String>,
+        /// User ID of the new owner (required unless --data or --example)
+        #[arg(required_unless_present_any = ["data", "example"])]
+        user_id: Option<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; the user ID, when given, overwrites its `userId`
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
     },
 }
 
