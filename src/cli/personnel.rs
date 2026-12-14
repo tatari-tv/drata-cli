@@ -242,6 +242,65 @@ pub enum PersonnelAction {
         #[command(subcommand)]
         action: PersonnelGroupAction,
     },
+    /// Reset personnel IdP/HRIS sync status; reset-sync-all is account-wide and irreversible
+    #[command(after_help = RUN_ACTION_HELP)]
+    RunAction {
+        /// The action (required unless --data carries `action`)
+        #[arg(long, value_enum, ignore_case = true, required_unless_present_any = ["data", "example"])]
+        action: Option<PersonnelActionKind>,
+        /// Personnel IDs to reset (space-separated; required with reset-sync, refused with reset-sync-all)
+        #[arg(long, num_args = 1..)]
+        personnel_id: Vec<u64>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print the request-body skeleton and exit
+        #[arg(long)]
+        example: bool,
+    },
+}
+
+/// A personnel action (spec `PersonnelActionEnum`).
+#[derive(ValueEnum, Clone, Debug, PartialEq, Eq)]
+#[clap(rename_all = "kebab-case")]
+pub enum PersonnelActionKind {
+    ResetSync,
+    ResetSyncAll,
+}
+
+const RUN_ACTION_HELP: &str = "reset-sync resets the IdP/HRIS sync status of the personnel given with \
+--personnel-id. reset-sync-all resets it for every personnel record in the account and takes no \
+--personnel-id.\n\n\
+Irreversible: reset-sync-all is account-wide, prints a preamble saying so (also under --yes) before the \
+confirm, and there is no op to restore the previous sync status. The server answers the number of \
+records it reset.";
+
+const BACKGROUND_CHECK_CREATE_HELP: &str = "Irreversible: the record marks the user compliant for the \
+Background Check requirement, and the API has no op to delete or edit it. Every call creates another \
+record, so read the user's personnel record back (`personnel get --expand complianceChecks`) before \
+retrying after a lost response.";
+
+#[derive(Subcommand, Debug)]
+pub enum BackgroundCheckAction {
+    /// Record a manual background check for a user and mark them compliant (irreversible)
+    #[command(after_help = BACKGROUND_CHECK_CREATE_HELP)]
+    Create {
+        /// The user ID the check is for (required unless --data carries `userId`)
+        #[arg(long)]
+        user_id: Option<u64>,
+        /// URL of the background check document or report (max 768 chars)
+        #[arg(long)]
+        url: Option<String>,
+        /// The date the check was completed (YYYY-MM-DD)
+        #[arg(long)]
+        filed_at: Option<String>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its keys
+        #[arg(long)]
+        data: Option<String>,
+        /// Print the request-body skeleton and exit
+        #[arg(long)]
+        example: bool,
+    },
 }
 
 #[derive(Subcommand, Debug)]

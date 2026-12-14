@@ -226,6 +226,11 @@ pub enum Commands {
         #[command(subcommand)]
         action: PersonnelAction,
     },
+    /// Record manual background checks (irreversible)
+    BackgroundCheck {
+        #[command(subcommand)]
+        action: BackgroundCheckAction,
+    },
     /// List personnel groups (teams and departments)
     Group {
         #[command(subcommand)]
@@ -338,7 +343,7 @@ pub enum Commands {
         #[command(subcommand)]
         action: TicketingConnectionAction,
     },
-    /// List and inspect events (read-only)
+    /// List and inspect events, and render one as a PDF through a download job
     Event {
         #[command(subcommand)]
         action: EventAction,

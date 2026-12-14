@@ -71,6 +71,8 @@ pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
         Commands::Asset { action } => resources::asset::example_if_requested(action),
         Commands::Register { action } => resources::register::example_if_requested(action),
         Commands::User { action } => resources::user::example_if_requested(action),
+        Commands::Personnel { action } => resources::personnel::example_if_requested(action),
+        Commands::BackgroundCheck { action } => resources::personnel::background::example_if_requested(action),
         Commands::Monitor { action } => resources::monitor::example_if_requested(action),
         Commands::ComplianceCheckExclusion { action } => resources::compliance::example_if_requested(action),
         Commands::CustomField { action } => resources::custom::example_if_requested(action),
@@ -273,6 +275,9 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         Commands::Personnel { action } => {
             resources::personnel::handle(action, client, config, confirm).await?;
         }
+        Commands::BackgroundCheck { action } => {
+            resources::personnel::background::handle(action, client, config, confirm).await?;
+        }
         Commands::Group { action } => {
             resources::personnel::group::handle(action, client, config).await?;
         }
@@ -340,7 +345,7 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
             resources::ticket::connection::handle(action, client, config).await?;
         }
         Commands::Event { action } => {
-            resources::event::handle(action, client, config).await?;
+            resources::event::handle(action, client, config, confirm).await?;
         }
         Commands::UploadUrl { action } => {
             resources::upload::handle(action, client, config, confirm).await?;

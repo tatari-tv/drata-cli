@@ -573,6 +573,14 @@ impl DrataClient {
         self.send_inner(Method::POST, path, None, Retry429::Never).await
     }
 
+    /// POST with no request body, for ops whose spec declares none (event
+    /// download-job create). A 429 is retried like any other call: the server
+    /// did not act on it.
+    #[instrument(skip(self))]
+    pub async fn post_empty(&self, path: &str) -> Result<Value> {
+        self.send_inner(Method::POST, path, None, Retry429::Default).await
+    }
+
     #[instrument(skip(self, body))]
     pub async fn put(&self, path: &str, body: Value) -> Result<Value> {
         self.send_inner(Method::PUT, path, Some(body), Retry429::Default).await

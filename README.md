@@ -1,8 +1,9 @@
 # drata-cli
 
 One CLI for both Drata products: the Drata GRC API and the SafeBase Trust Center
-API. Curated commands cover the common surface, and a generic `raw` namespace
-reaches every operation of both APIs. Drata commands are top-level; SafeBase
+API. Every Drata v2 operation has a curated command (the coverage test holds
+it equal to the spec), and a generic `raw` namespace reaches every operation of
+both APIs. Drata commands are top-level; SafeBase
 commands live under `drata safebase` (see [SafeBase](#safebase)).
 
 ## Installation
@@ -211,7 +212,10 @@ drata risk posture <register_id> --months 6 --score-type RESIDUAL
 drata risk report <register_id>                    # prints the signed CSV URL as JSON
 drata risk note list <register_id> <risk_id>
 drata risk note create <register_id> <risk_id> --comment "Reviewed"
+drata risk note get <register_id> <risk_id> <note_id>      # also update | remove
 drata risk library list <register_id> --expand controls
+drata risk library get <register_id> <risk_library_id>
+drata risk document list <register_id> <risk_id>            # also get | remove
 drata risk library copy --bulk-action-type COPY_BY_IDS --register-id 1 --risk-id LIB-1   # irreversible
 drata risk-category list --source CUSTOM
 drata risk-category create --name "Vendor"
@@ -234,6 +238,15 @@ drata control create <workspace_id> --name "Access Control" --description "..." 
 drata control update <workspace_id> <control_id> --name "Updated"
 drata control requirements <workspace_id> <control_id> --framework-tag SOC_2
 drata control compare <workspace_id> --control-ids 1 2 3
+drata control note list <workspace_id> <control_id>        # also get | update | remove
+drata control note create <workspace_id> <control_id> --comment "Reviewed"
+drata control owner list <workspace_id> <control_id>
+drata control owner add <workspace_id> <control_id> <user_id>
+drata control owner set <workspace_id> <control_id> --owner-user-id 3 4   # replaces every owner
+drata control owner remove <workspace_id> <control_id> <user_id>
+drata control run-action <workspace_id> <control_id> --action markOutOfScope --rationale "Not applicable"
+drata control reset-mappings <workspace_id> --control-id 2 3   # per-control results; exit 1 if any failed
+drata control workspace-group <workspace_id> <control_id>      # beta
 drata control ticket list <workspace_id> <control_id>
 drata control ticket link <workspace_id> <control_id> https://example.atlassian.net/browse/SEC-1
 drata control ticket unlink <workspace_id> <control_id> <ticket_id>
@@ -265,6 +278,9 @@ drata device get <device_id>
 drata device for-personnel <personnel_id>
 drata device apps <device_id>
 drata device upload <device_id> --file ./cert.pdf --type ANTIVIRUS_EVIDENCE
+drata device document list <device_id> --type ANTIVIRUS_EVIDENCE
+drata device document get <device_id> <document_id>
+drata device document remove <device_id> <document_id>
 ```
 
 ### Personnel
@@ -279,8 +295,17 @@ drata personnel group counts <workspace_id>
 drata personnel group add <workspace_id> <group_id>
 drata personnel group replace <workspace_id> --group-id 1 2
 drata personnel group remove <workspace_id> <group_id>
+drata personnel run-action --action reset-sync --personnel-id 4 5
+drata personnel run-action --action reset-sync-all   # account-wide, irreversible; prints a preamble
 drata group list
+drata background-check create --user-id 7 --url https://bg.example/report/7 --filed-at 2026-12-01   # irreversible
 ```
+
+`personnel run-action` resets IdP/HRIS sync status. `reset-sync` needs
+`--personnel-id`; `reset-sync-all` takes none and resets every personnel record
+in the account, so it prints a preamble on stderr (also under `--yes`) before
+the confirm. `background-check create` marks the user compliant for the
+Background Check requirement; the API has no op to delete or edit the record.
 
 ### Policies
 
@@ -297,6 +322,12 @@ drata policy version <policy_id> <version_id> --expand downloadUrl
 drata policy version create <policy_id> --example
 drata policy version create <policy_id> --source-type UPLOADED --owner-id 42 --material-change false --renewal-date 2027-01-01 --file ./policy-v2.pdf
 drata policy version replace-file <policy_id> <version_id> --file ./policy-v2.pdf --language fr-FR
+drata policy run-action <policy_id> --action RequestChanges --reason "Update scope"   # Publish, Approve, OverrideApprove cannot be undone
+drata policy approval-configuration get <policy_id>
+drata policy approval-configuration add <policy_id> --name Legal --user-id 12 --consensus-rule ALL --timeline 7
+drata policy approval-configuration update <policy_id> <tier_id> --name Legal --user-id 12 --consensus-rule ONE_OF --timeline 7
+drata policy approval-configuration remove <policy_id> <tier_id>
+drata policy owner set <policy_id> <user_id>
 drata policy-language settings
 drata policy-language list <policy_id> <version_id> --status published draft
 drata policy-language versions --policy-id 7 --expand policy
@@ -304,8 +335,7 @@ drata policy-language get <id> --expand downloadPdfUrl
 ```
 
 `policy update` has no `--owner-id`: `ownerId` is not a field of the modify
-body, and the server ignored it. The owner changes through its own operation,
-`PUT /policies/{policyId}/owner`. Custom fields go in `--data` as `customFields`.
+body, and the server ignored it. The owner changes through `policy owner set`. Custom fields go in `--data` as `customFields`.
 
 ### Evidence Library
 
@@ -484,6 +514,21 @@ drata framework create <workspace_id> --name "SOC 2" --short-name "SOC2" --descr
 drata framework update <workspace_id> <framework_id> --name "Updated" --short-name "UPD"
 drata framework requirements <workspace_id> <framework_id>
 drata framework requirement controls <workspace_id> <framework_id> <requirement_id>
+drata framework requirement list <workspace_id> --framework-tag SOC_2   # workspace-wide
+drata framework requirement create <workspace_id> <framework_id> --code CC1.1 --name "Control environment"
+drata framework requirement update <workspace_id> <framework_id> <requirement_id> --name "Updated"
+drata framework requirement update-legacy <workspace_id> <requirement_id> --data @custom-fields.json   # superseded by `update`
+```
+
+### Tasks
+
+```
+drata task list <workspace_id>
+drata task get <workspace_id> <task_id>
+drata task create <workspace_id> --title "Rotate keys" --due-date 2027-01-15
+drata task update <workspace_id> <task_id> --clear-assignee-id
+drata task run-action <workspace_id> <task_id> --action complete
+drata task upcoming <workspace_id>
 ```
 
 ### Assets
@@ -519,7 +564,17 @@ drata user get <user_id>
 drata user roles
 drata user role <role_id>
 drata user role-users <role_id>
+drata user assigned-policy list <user_id|email:addr> --expand policy
+drata user assigned-policy acknowledge <user_id|email:addr> <policy_id>... --accepted-at 2026-12-01T00:00:00.000Z   # irreversible
+drata user document list <user_id>                  # also get | remove
+drata user document upload <user_id> --file ./training.pdf --type SEC_TRAINING
+drata user document upload <user_id> --file-key <key> --type SEC_TRAINING --completion-date 2026-12-01
 ```
+
+`assigned-policy acknowledge` sends one POST per policy, prints a result per
+policy, keeps going after a failure and exits 1 if any failed. It acts for any
+user the key reaches, and Drata has no op to undo it; after a lost response,
+read back with `list` before retrying.
 
 ### Monitoring Tests
 
@@ -608,7 +663,22 @@ drata event list --no-user --created-at-start 2026-12-01T00:00:00Z   # events wi
 drata event get <event_id> --expand metadata
 drata event list --all       # stream all pages as NDJSON
 drata event list --limit 100 # stop after 100 events
+drata event download-job create <event_id> --allow-writes                    # start a PDF job, print it
+drata event download-job create <event_id> --save ./event.pdf --allow-writes # wait, then download
+drata event download-job create <event_id> --wait --timeout 600 --allow-writes
+drata event download-job get <event_id> <job_id>
+drata event download-job get <event_id> <job_id> --save ./event.pdf --force
 ```
+
+`download-job create` is a POST, so it needs a write-enabled key. `--wait`
+polls the job every 2 seconds until it is `Completed` or `Failed`, printing
+each status on stderr; `--save` implies `--wait`. `--timeout` (default 300
+seconds) is one deadline over every poll and rate-limit wait; on expiry the
+command exits 1 naming the job id. `--save` downloads the job's signed `result`
+URL without the Drata key, writes `<path>.partial` and renames it when done,
+refuses an existing file unless `--force`, and prints a summary instead of the
+job so the URL's signature never reaches stdout. A `Failed` job exits 1, and
+`get --save` on a job that is not `Completed` exits 1 naming its status.
 
 ## Request body skeletons (--example)
 
@@ -711,8 +781,8 @@ Drata's per-IP rate limit, and a 429 waits out the server's `Retry-After`
 
 ## The raw namespace
 
-`raw` provides generic access to every API operation not yet curated, or for
-advanced use cases:
+`raw` reaches any operation by method and path, for advanced use cases or an
+operation a spec refresh added before its command lands:
 
 ```
 drata raw GET /vendors
@@ -841,22 +911,6 @@ drata safebase document upload <file> --name <n> [--type <t>] [--replace <docume
   - not found, or found with a different size or checksum: non-zero exit with `outcome unknown`, `fileId` and `externalId` printed
 - The create step is never retried automatically
 
-## Tags deferred to raw-only
-
-The following tags are intentionally left as raw-only (reachable via `drata raw`):
-
-- **Tasks** - workspace-scoped task management; sufficient via raw for scripting
-- **Control Notes / Owners** - sub-resource management, raw covers these
-- **Risk Documents / Notes / Library** - sub-resource management, raw covers these
-- **Device Documents** - document sub-resources, raw covers get/list/delete
-- **Background Checks** - single POST endpoint
-- **Vendor Types** - vendor sub-resources via raw
-- **User Documents / Assigned Policies** - user sub-resources via raw
-- **Framework requirement create/update** - plus legacy requirement endpoints
-
-Every operation is reachable (curated + raw); coverage is verified by the CI
-test suite in `tests/coverage.rs`.
-
 ## Live verification
 
 The `drata verify` subcommand implements a disposable create-verify-delete pass
@@ -867,8 +921,25 @@ and must NOT be run in CI.
 ## Spec coverage
 
 The committed specs, `spec/drata-openapi-v2.json` and `spec/safebase-openapi-v1.json`,
-anchor `--example` skeletons and the coverage test. Every operation is reachable via raw; `cargo test --test coverage -- --nocapture`
-prints the current curated coverage.
+anchor `--example` skeletons, the conformance tests and the coverage test.
+Curated coverage of the Drata spec is complete: `cargo test --test coverage -- --nocapture`
+prints it, and the test fails unless it equals the spec.
+
+### Refreshing the Drata spec
+
+`spec/drata-openapi-v2.json` is fetched from Drata's developer docs by
+`bin/refresh-spec` (stdlib Python), run through otto:
+
+```
+otto spec-refresh            # fetch the live spec and rewrite spec/drata-openapi-v2.json
+otto spec-refresh --check    # compare only: print added/removed/changed ops, exit 1 on any difference
+```
+
+`--check` never writes. A page-data shape it cannot read exits 1 naming the
+missing key and leaves the committed spec untouched. Neither form runs in
+`otto ci`, so CI never depends on Drata's docs site. A refresh that adds an
+operation leaves `raw_only_is_empty` red until the operation's command and
+command-table row land.
 
 ## Development
 
@@ -879,8 +950,29 @@ otto cov      # test with llvm-cov coverage
 otto build    # release binary
 ```
 
-CI requires a green `otto ci` before any commit. The `tests/coverage.rs` integration
-test asserts every operation is reachable and enforces a curated-coverage floor,
-counted from the command table in `tests/commands/table.rs`: one row per curated
-operation, each dispatched against wiremock by `tests/commands.rs`. A new curated
+CI requires a green `otto ci` before any commit. Coverage equals the spec: the
+`tests/coverage.rs` integration test counts curated operations from the command
+table in `tests/commands/table.rs` (one row per operation, each dispatched
+against wiremock by `tests/commands.rs`). `curated_coverage_is_complete` fails
+unless every spec operation has a row, and `raw_only_is_empty` fails printing
+each `METHOD path` that has none. There is no exemption list. A new curated
 command needs a row, or `tests/commands.rs` fails.
+
+The conformance tests (`tests/conformance.rs`) check every row against the spec:
+query params sent, `--data` on JSON bodies, body keys, content types, path-id
+encoding, enum values, `--example` bodies, `--clear-*` flags, beta and superseded
+labels, and page sizes.
+
+## Breaking changes
+
+This release changes these command lines:
+
+- `ticket link` and `ticket create` target the live endpoints (`<parent>/ticket-links`, `<parent>/tickets`)
+- `ticket link --ticket-url` is removed; the ticket URL is a positional argument
+- `policy update --owner-id` is removed (use `policy owner set`)
+- `access-review app users set --user` / `--role` take separate argv values (repeat per user) instead of `:`-joined strings
+- `vendor security-review create-with-file` no longer prints a `drata raw` hint on 415; it retries as JSON
+- control and risk ticket ids must be numeric
+- `register create --owner-ids` / `--workspace-ids` with no values is a parse error (create has nothing to clear)
+- commands that already took `--data` now merge it with flags instead of rejecting the combination
+- flags that took free strings now take the spec's enum values (`--expand`, vendor `--category` / `--risk` / `--status`, and others); a value outside the spec exits 2

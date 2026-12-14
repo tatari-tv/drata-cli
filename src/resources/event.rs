@@ -1,6 +1,6 @@
-//! `drata event ...` - events (read-only list/get).
+//! `drata event ...` - events: list, get, and PDF download jobs (`job.rs`).
 //!
-//! Paths: GET /events, GET /events/{eventId}.
+//! Paths: GET /events, GET /events/{eventId}; `download-job` in `job.rs`.
 //! Confirmed camelCase fields from spec: `userId`, `connectionId`,
 //! `requestDescription`, `testName`, `testId`, `createdAt`.
 //!
@@ -8,17 +8,20 @@
 //! `--no-user` send `connectionId` / `userId` blank, which the spec reads as
 //! "events with no connection / no user". The date range
 //! (`--created-at-start`, `--created-at-end`) keeps a lookup from paging the
-//! whole tenant. Event PDF download jobs are not curated yet.
+//! whole tenant.
 
 use crate::cli::EventAction;
 use crate::client::DrataClient;
 use crate::config::Config;
+use crate::confirm::ConfirmFn;
 use crate::output::print_value;
 use crate::path;
 use crate::query::{QueryPath, wire_name};
 use crate::resources::list::{Output, ordered, print_list_as};
 use eyre::Result;
 use tracing::{debug, instrument};
+
+pub mod job;
 
 /// The `event list` path with every given filter. Pure.
 pub fn list_path(action: &EventAction) -> Option<String> {
@@ -54,7 +57,7 @@ pub fn list_path(action: &EventAction) -> Option<String> {
     Some(q.finish())
 }
 
-pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config) -> Result<()> {
+pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config, confirm: &ConfirmFn) -> Result<()> {
     match action {
         EventAction::List {
             all,
@@ -79,6 +82,7 @@ pub async fn handle(action: &EventAction, client: &DrataClient, config: &Config)
             q.push_each("expand[]", expand.iter().map(wire_name));
             get(client, config, &ordered(q.finish(), order)).await
         }
+        EventAction::DownloadJob { action } => job::handle(action, client, config, confirm).await,
     }
 }
 

@@ -7,8 +7,9 @@
 use super::{CreatedAtSort, ListArgs, SortArgs};
 use clap::builder::{PossibleValue, TypedValueParser};
 use clap::error::{ContextKind, ContextValue, ErrorKind};
-use clap::{Subcommand, ValueEnum};
+use clap::{ArgGroup, Subcommand, ValueEnum};
 use std::ffi::OsStr;
+use std::path::PathBuf;
 
 /// Sub-collections an event read can expand (spec `EventExpandEnum`).
 #[derive(ValueEnum, Clone, Debug)]
@@ -186,5 +187,63 @@ pub enum EventAction {
         // The spec declares `sort` and `sortDir` on this op, so they are passed through.
         #[command(flatten)]
         order: SortArgs,
+    },
+    /// Generate an event's PDF as a background job, poll it, and save the result
+    DownloadJob {
+        #[command(subcommand)]
+        action: EventDownloadJobAction,
+    },
+}
+
+/// The default `--timeout` of `event download-job create --wait | --save`, in seconds.
+pub const DOWNLOAD_JOB_TIMEOUT_SECS: u64 = 300;
+
+const DOWNLOAD_JOB_CREATE_HELP: &str = "Creating a job is a POST, so it needs a write-enabled key (--allow-writes).\n\n\
+--wait polls the job every 2 seconds until its status is Completed or Failed, printing each status on \
+stderr. --save <PATH> implies --wait, then downloads the PDF from the job's signed `result` URL (valid 10 \
+minutes) into PATH, never sending the Drata key to that URL. --timeout is one deadline across every poll \
+and any rate-limit wait; on expiry the command exits 1 naming the job id, which `event download-job get` \
+reads later. A Failed job exits 1.";
+
+const DOWNLOAD_JOB_GET_HELP: &str = "--save <PATH> downloads the PDF from the job's signed `result` URL \
+(valid 10 minutes) into PATH, never sending the Drata key to that URL. A job that is not Completed exits 1 \
+naming its status.";
+
+#[derive(Subcommand, Debug)]
+pub enum EventDownloadJobAction {
+    /// Start a job that renders an event as a PDF; --wait polls it, --save downloads it
+    #[command(
+        after_help = DOWNLOAD_JOB_CREATE_HELP,
+        group(ArgGroup::new("waiting").args(["wait", "save"]).multiple(true))
+    )]
+    Create {
+        /// Event ID
+        event_id: String,
+        /// Poll the job every 2 seconds until it is Completed or Failed
+        #[arg(long)]
+        wait: bool,
+        /// Download the finished PDF to this path (implies --wait)
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Overwrite the --save path if it exists
+        #[arg(long, requires = "save")]
+        force: bool,
+        /// Seconds to wait for the job, across every poll (with --wait or --save)
+        #[arg(long, requires = "waiting", value_parser = clap::value_parser!(u64).range(1..))]
+        timeout: Option<u64>,
+    },
+    /// Get a PDF download job's status; --save downloads a Completed job's PDF
+    #[command(after_help = DOWNLOAD_JOB_GET_HELP)]
+    Get {
+        /// Event ID
+        event_id: String,
+        /// Job ID, from `event download-job create`
+        job_id: String,
+        /// Download the PDF to this path (the job must be Completed)
+        #[arg(long)]
+        save: Option<PathBuf>,
+        /// Overwrite the --save path if it exists
+        #[arg(long, requires = "save")]
+        force: bool,
     },
 }

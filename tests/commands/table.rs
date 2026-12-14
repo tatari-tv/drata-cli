@@ -360,6 +360,20 @@ const NON_VENDOR_ROWS: &[Row] = &[
     ),
     // personnel
     row("GET", "/personnel", &["personnel", "list"], Page),
+    row(
+        "POST",
+        "/personnel/actions",
+        &[
+            "personnel",
+            "run-action",
+            "--action",
+            "reset-sync",
+            "--personnel-id",
+            "1",
+            "2",
+        ],
+        Object,
+    ),
     row("GET", "/personnel/{personnelId}", &["personnel", "get", "1"], Object),
     row(
         "PUT",
@@ -876,6 +890,34 @@ const NON_VENDOR_ROWS: &[Row] = &[
     // events
     row("GET", "/events", &["event", "list"], Page),
     row("GET", "/events/{eventId}", &["event", "get", "1"], Object),
+    row(
+        "POST",
+        "/events/{eventId}/download-jobs",
+        &["event", "download-job", "create", "1"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/events/{eventId}/download-jobs/{jobId}",
+        &["event", "download-job", "get", "1", "j1"],
+        Object,
+    ),
+    // background checks
+    row(
+        "POST",
+        "/background-checks",
+        &[
+            "background-check",
+            "create",
+            "--user-id",
+            "1",
+            "--url",
+            "https://bg.example/1",
+            "--filed-at",
+            "2026-12-01",
+        ],
+        Object,
+    ),
     // uploads
     row(
         "POST",

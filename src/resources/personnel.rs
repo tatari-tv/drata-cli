@@ -1,7 +1,8 @@
 //! `drata personnel ...` - personnel records.
 //!
 //! Paths: `/personnel` (list), `/personnel/{personnelId}` (get/update),
-//! `/personnel/actions` (bulk action). Confirmed camelCase from spec:
+//! `/personnel/actions` (`run-action`, `action.rs`). `background.rs` holds
+//! `drata background-check create`. Confirmed camelCase from spec:
 //! `employmentStatus`, `startedAt`, `separatedAt`, `notHumanReason`.
 //! Enum field promoted to `clap::ValueEnum`: `employmentStatus`.
 //!
@@ -12,6 +13,8 @@
 //! `employmentStatus` is `OUT_OF_SCOPE` (the spec's rule); `customFields` goes
 //! in `--data`.
 
+pub mod action;
+pub mod background;
 pub mod group;
 pub mod scope;
 pub mod search;
@@ -62,6 +65,12 @@ pub async fn handle(
             crate::resources::search::run(client, config, query, &facets, args.list.count).await
         }
         PersonnelAction::Group { action } => scope::handle(action, client, config, confirm).await,
+        PersonnelAction::RunAction {
+            action,
+            personnel_id,
+            data,
+            example: _,
+        } => action::run(client, config, confirm, action.as_ref(), personnel_id, data.as_deref()).await,
         PersonnelAction::Update {
             personnel_id,
             employment_status,
@@ -81,6 +90,14 @@ pub async fn handle(
                 .set_opt("notHumanReason", not_human_reason.as_deref());
             update(client, config, confirm, personnel_id, flags, data.as_deref()).await
         }
+    }
+}
+
+/// The `--example` skeleton of `run-action`, `None` otherwise.
+pub fn example_if_requested(action: &PersonnelAction) -> Option<Result<String>> {
+    match action {
+        PersonnelAction::RunAction { example: true, .. } => Some(action::example()),
+        _ => None,
     }
 }
 
