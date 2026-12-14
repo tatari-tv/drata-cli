@@ -156,3 +156,58 @@ fn create_example_is_a_sendable_body() {
         assert!(serde_json::from_str::<Value>(text).unwrap().is_array(), "{key}");
     }
 }
+
+#[test]
+fn run_action_out_of_scope_needs_a_rationale_as_a_usage_error() {
+    use crate::cli::ControlActionKind;
+    let err = action::build_run_action(Some(&ControlActionKind::MarkOutOfScope), None, None).unwrap_err();
+    assert!(err.to_string().contains("--rationale"), "{err}");
+    assert_eq!(crate::exit_code(&err), 2);
+    let ok = action::build_run_action(Some(&ControlActionKind::MarkOutOfScope), Some("r"), None).unwrap();
+    assert_eq!(ok, json!({"action": "markOutOfScope", "rationale": "r"}));
+}
+
+#[test]
+fn run_action_in_scope_sends_only_the_action_and_data_can_stand_in() {
+    use crate::cli::ControlActionKind;
+    let body = action::build_run_action(Some(&ControlActionKind::MarkInScope), None, None).unwrap();
+    assert_eq!(body, json!({"action": "markInScope"}));
+    let from_data = action::build_run_action(None, None, Some(r#"{"action":"markOutOfScope"}"#)).unwrap_err();
+    assert!(from_data.to_string().contains("--rationale"));
+    assert!(action::build_run_action(None, None, None).is_err());
+}
+
+#[test]
+fn run_action_accepts_the_kebab_spelling() {
+    let ControlAction::RunAction { action, .. } = parse(&["run-action", "1", "2", "--action", "mark-in-scope"]) else {
+        panic!("expected run-action");
+    };
+    assert!(matches!(action, Some(crate::cli::ControlActionKind::MarkInScope)));
+}
+
+#[test]
+fn reset_and_owner_bodies_require_their_ids() {
+    assert_eq!(
+        action::build_reset(&[2, 3], None).unwrap(),
+        json!({"controlIds": [2, 3]})
+    );
+    assert!(action::build_reset(&[], None).is_err());
+    assert_eq!(owner::build_set(&[3], None).unwrap(), json!({"ownerUserIds": [3]}));
+    assert!(owner::build_set(&[], None).is_err());
+    assert_eq!(owner::build_add(Some(3), None).unwrap(), json!({"ownerId": 3}));
+    assert!(owner::build_add(None, None).is_err());
+}
+
+#[test]
+fn note_body_needs_a_comment_and_paths_carry_the_filters() {
+    assert_eq!(note::build_body(Some("hi"), None).unwrap(), json!({"comment": "hi"}));
+    assert!(note::build_body(None, None).is_err());
+    assert_eq!(
+        note::list_path("1", "2", &["a".to_string()], &[crate::cli::ControlNoteExpand::Owner]).unwrap(),
+        "/workspaces/1/controls/2/notes?excludeIds=a&expand%5B%5D=owner"
+    );
+    assert_eq!(
+        owner::list_path("1", "2", Some("soc2"), &[3, 4], &[5]).unwrap(),
+        "/workspaces/1/controls/2/owners?frameworkSlug=soc2&includeUserIds%5B%5D=3&includeUserIds%5B%5D=4&excludeUserIds=5"
+    );
+}

@@ -240,6 +240,82 @@ const NON_VENDOR_ROWS: &[Row] = &[
         &["control", "compare", "1", "--control-ids", "2", "3"],
         Object,
     ),
+    // control notes, owners, actions
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes",
+        &["control", "note", "list", "1", "2"],
+        Page,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes",
+        &["control", "note", "create", "1", "2", "--comment", "c"],
+        Object,
+    ),
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}",
+        &["control", "note", "get", "1", "2", "n"],
+        Object,
+    ),
+    row(
+        "PUT",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}",
+        &["control", "note", "update", "1", "2", "n", "--comment", "c"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/workspaces/{workspaceId}/controls/{controlId}/notes/{noteId}",
+        &["control", "note", "remove", "1", "2", "n"],
+        Empty,
+    ),
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners",
+        &["control", "owner", "list", "1", "2"],
+        Page,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners",
+        &["control", "owner", "add", "1", "2", "3"],
+        Object,
+    ),
+    row(
+        "PUT",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners",
+        &["control", "owner", "set", "1", "2", "--owner-user-id", "3", "4"],
+        Object,
+    ),
+    row(
+        "DELETE",
+        "/workspaces/{workspaceId}/controls/{controlId}/owners/{ownerId}",
+        &["control", "owner", "remove", "1", "2", "3"],
+        Object,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/{controlId}/actions",
+        &["control", "run-action", "1", "2", "--action", "markInScope"],
+        Empty,
+    ),
+    row(
+        "POST",
+        "/workspaces/{workspaceId}/controls/action-reset-mappings",
+        &["control", "reset-mappings", "1", "--control-id", "2", "3"],
+        Json(
+            200,
+            r#"{"results":[{"controlId":2,"success":true},{"controlId":3,"success":true}]}"#,
+        ),
+    ),
+    row(
+        "GET",
+        "/workspaces/{workspaceId}/controls/{controlId}/workspace-group",
+        &["control", "workspace-group", "1", "2"],
+        Object,
+    ),
     // devices
     row("GET", "/devices", &["device", "list"], Page),
     row("GET", "/devices/{deviceId}", &["device", "get", "1"], Object),

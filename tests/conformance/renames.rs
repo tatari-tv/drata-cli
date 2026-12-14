@@ -78,6 +78,9 @@ pub const RENAMES: &[Rename] = &[
     every("ownerIds[]", "owner-id"),
     every("workspaceIds[]", "workspace-id"),
     every("excludeIds", "exclude-id"),
+    every("includeUserIds[]", "include-user-id"),
+    every("excludeUserIds", "exclude-user-id"),
+    every("ownerUserIds", "owner-user-id"),
     every("frameworkIds[]", "framework-id"),
     every("artifactTypes[]", "artifact-type"),
     every("facets[]", "facet"),
@@ -152,6 +155,12 @@ pub const RENAMES: &[Rename] = &[
         "control-id",
     ),
     on("PUT", "/policies/{policyId}", "controlIds", "control-id"),
+    on(
+        "POST",
+        "/workspaces/{workspaceId}/controls/action-reset-mappings",
+        "controlIds",
+        "control-id",
+    ),
     // Evidence items filter on their computed status.
     on(
         "GET",

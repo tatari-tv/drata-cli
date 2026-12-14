@@ -10,6 +10,10 @@
 //! send: those two as JSON strings, and no `externalEvidence` (binary files,
 //! multipart only).
 
+mod action;
+mod note;
+mod owner;
+
 use crate::cli::{ControlAction, ControlBodyArgs, ControlExpand, ControlFilters, ControlTicketAction, SortArgs};
 use crate::client::{DrataClient, encode_query};
 use crate::config::Config;
@@ -31,7 +35,9 @@ pub fn example_if_requested(action: &ControlAction) -> Option<Result<String>> {
         ControlAction::Ticket {
             action: ControlTicketAction::Create { args, .. },
         } => ticket::create_example(args, ticket::CONTROL_CREATE_SPEC_PATH),
-        _ => None,
+        ControlAction::Note { action } => note::example_if_requested(action),
+        ControlAction::Owner { action } => owner::example_if_requested(action),
+        _ => action::example_if_requested(action),
     }
 }
 
@@ -134,7 +140,50 @@ pub async fn handle(action: &ControlAction, client: &DrataClient, config: &Confi
             let (parent, op) = ticket::control_target(action)?;
             ticket::handle(client, config, confirm, parent, op).await
         }
+        ControlAction::Note { action } => note::handle(action, client, config, confirm).await,
+        ControlAction::Owner { action } => owner::handle(action, client, config, confirm).await,
+        ControlAction::RunAction { .. } => action::run_action(action, client, config, confirm).await,
+        ControlAction::ResetMappings { .. } => action::reset_mappings(action, client, config, confirm).await,
+        ControlAction::WorkspaceGroup {
+            workspace_id,
+            control_id,
+        } => action::workspace_group(client, config, workspace_id, control_id).await,
     }
+}
+
+/// The skeleton of `POST` or `PUT` `template` from the spec's example. Pure.
+fn skeleton(method: &str, template: &str) -> Result<String> {
+    let text = spec::example_for_operation(crate::backend::Backend::Drata, method, template)?
+        .ok_or_else(|| eyre::eyre!("operation `{method} {template}` has no JSON request body"))?;
+    let value: Value = serde_json::from_str(&text)?;
+    Ok(format!("{}\n", serde_json::to_string_pretty(&value)?))
+}
+
+/// `require_writes`, confirm, send, print: the one write path of the control
+/// sub-resources. The caller builds and checks the body first, so a bad body
+/// sends and asks nothing.
+#[instrument(skip(client, config, confirm, body))]
+async fn write(
+    client: &DrataClient,
+    config: &Config,
+    confirm: &ConfirmFn,
+    method: &str,
+    path: &str,
+    body: Option<Value>,
+) -> Result<()> {
+    debug!(method, path, "control write");
+    client.require_writes(method, path)?;
+    if !confirm(method, path)? {
+        bail!("aborted");
+    }
+    let result = match (method, body) {
+        ("POST", Some(b)) => client.post(path, b).await?,
+        ("PUT", Some(b)) => client.put(path, b).await?,
+        ("DELETE", None) => client.delete(path, None).await?,
+        (m, _) => bail!("internal: unsupported write {m}"),
+    };
+    print_value(&result, &config.output_format);
+    Ok(())
 }
 
 // ---------------------------------------------------------------------------

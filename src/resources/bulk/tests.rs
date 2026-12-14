@@ -217,3 +217,11 @@ fn each_rule_fails_the_batch_when_any_item_failed() {
         "1 of 2 items failed"
     );
 }
+
+#[test]
+fn reset_rows_fail_unless_success_is_true() {
+    use serde_json::json;
+    assert!(!success_failed(&json!({"controlId": 1, "success": true})));
+    assert!(success_failed(&json!({"controlId": 1, "success": false})));
+    assert!(success_failed(&json!({"controlId": 1})));
+}

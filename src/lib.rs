@@ -29,11 +29,23 @@ use tracing::instrument;
 /// The process exit code for a failed command: 2 for a usage error caught
 /// before any request (`path::PathIdError`: a path id the API types as a
 /// number was not a positive integer; `path::PathIdFormError`: a path id in
-/// none of the forms its position accepts), the same code clap uses for a bad
-/// argument; 1 for everything else.
+/// none of the forms its position accepts; `UsageError`: a flag the merged
+/// body needs is missing), the same code clap uses for a bad argument; 1 for
+/// everything else.
 pub fn exit_code(err: &eyre::Report) -> i32 {
-    if path::is_path_id_error(err) { 2 } else { 1 }
+    if path::is_path_id_error(err) || err.chain().any(|e| e.is::<UsageError>()) {
+        2
+    } else {
+        1
+    }
 }
+
+/// A command line that is well-formed for clap but breaks a rule only the
+/// merged body can show (a flag required by the chosen action, whether it came
+/// from a flag or `--data`). Nothing was sent; exits 2 like clap's own errors.
+#[derive(Debug, thiserror::Error)]
+#[error("{0}")]
+pub struct UsageError(pub String);
 
 /// Returns the skeleton to print if the invoked command is a `--example`
 /// request that should bypass API/auth setup, `None` otherwise.

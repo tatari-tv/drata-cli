@@ -84,6 +84,19 @@ pub const EACH: Rule = Rule {
     failed: error_failed,
 };
 
+/// Control requirement-mapping reset: rows under `results`, each with a
+/// `success` flag.
+pub const RESET: Rule = Rule {
+    rows: Rows::Key("results"),
+    failed: success_failed,
+};
+
+/// A row whose `success` is not `true` failed; one without `success` failed
+/// too, since the spec requires the key. Pure.
+pub fn success_failed(row: &Value) -> bool {
+    row.get("success").and_then(Value::as_bool) != Some(true)
+}
+
 /// A row whose `status` is `FAILED` failed; one without a `status` failed too.
 /// `SKIPPED` (a run is already going) is not a failure. Pure.
 pub fn generate_failed(row: &Value) -> bool {
