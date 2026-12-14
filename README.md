@@ -482,6 +482,32 @@ Exclusion `create` and `remove` print every per-item result row and exit 1 if an
 drata audit list <workspace_id>
 drata audit get <workspace_id> <audit_id>
 drata audit get <workspace_id> <audit_id> --expand dcfSuggestionsSummary
+drata audit create <workspace_id> --framework-type SOC_2_TYPE_2 --start-date 2026-01-01 --end-date 2026-12-31
+drata audit personnel <workspace_id> <audit_id> --type CURRENT_WITHIN_DATE_RANGE --expand user
+drata audit request-owners <workspace_id> <audit_id> --exclude-user-id 7
+```
+
+`audit create` cannot be undone: the API has no op that deletes an audit, and a
+retry without `--connection-id` creates a second one.
+
+#### Audit requests
+
+`controls` pages at 50, its op's maximum. `map-controls`, `unmap-controls`,
+`evaluate-evidence`, `evidence-analysis` and `decide-evidence-analysis` are beta.
+`evaluate-evidence` answers 202 with one row per request and is not polled: every
+row prints, a `FAILED` row exits 1, `SKIPPED` does not. Follow it with
+`evidence-analysis` or `list --expand evidenceAnalysisSummary`.
+
+```
+drata audit request list <workspace_id> <audit_id> --status OUTSTANDING --expand evidenceAnalysisSummary
+drata audit request get <workspace_id> <audit_id> <request_id> --expand controls evidenceAnalysisSummary
+drata audit request controls <workspace_id> <audit_id> <request_id>
+drata audit request map-controls <workspace_id> <audit_id> <request_id> --control-id 4 5
+drata audit request unmap-controls <workspace_id> <audit_id> <request_id> --control-id 4
+drata audit request evidence <workspace_id> <audit_id> <request_id> --type POLICIES --expand controls
+drata audit request evaluate-evidence <workspace_id> <audit_id> --request-id 1 2 3
+drata audit request evidence-analysis <workspace_id> <audit_id> <request_id>
+drata audit request decide-evidence-analysis <workspace_id> <audit_id> <request_id> --action ACCEPT_AS_IS --reason "reviewed"
 ```
 
 #### Audit request DCF suggestions (beta)
@@ -745,7 +771,6 @@ drata safebase document upload <file> --name <n> [--type <t>] [--replace <docume
 
 The following tags are intentionally left as raw-only (reachable via `drata raw`):
 
-- **Audit Requests** - only the beta DCF suggestion ops are curated (`audit request dcf-suggestion`); the other audit request ops stay raw
 - **Procurement Connection Mappings** - narrow vendor-procurement integration
 - **Custom Data Records** - complex session-based upload workflow
 - **Tasks** - workspace-scoped task management; sufficient via raw for scripting

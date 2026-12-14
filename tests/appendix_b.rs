@@ -492,7 +492,7 @@ async fn b3_02() {
             "Risks",
             "Risk Tickets",
         ],
-        20,
+        25,
     )
     .await;
 }

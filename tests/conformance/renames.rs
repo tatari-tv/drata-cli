@@ -62,6 +62,8 @@ const CONTROL: &str = "/workspaces/{workspaceId}/controls/{controlId}";
 const TASKS: &str = "/workspaces/{workspaceId}/tasks";
 const TASK: &str = "/workspaces/{workspaceId}/tasks/{taskId}";
 const REQUIREMENT: &str = "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements/{requirementId}";
+const AUDIT_REQUESTS: &str = "/workspaces/{workspaceId}/audits/{auditId}/requests";
+const AUDIT_REQUEST_CONTROLS: &str = "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/controls";
 const RISKS: &str = "/risk-registers/{riskRegisterId}/risks";
 const RISK: &str = "/risk-registers/{riskRegisterId}/risks/{riskId}";
 
@@ -203,4 +205,27 @@ pub const RENAMES: &[Rename] = &[
     // `vendorId: null` detaches the vendor: the flag names the link, not the id
     // (design doc, Appendix B3-19).
     clear_on("PUT", RISK, "vendorId", "clear-vendor"),
+    // Audit personnel: which personnel, named by the noun already in the command.
+    on(
+        "GET",
+        "/workspaces/{workspaceId}/audits/{auditId}/personnel",
+        "auditPersonnelType",
+        "type",
+    ),
+    // Audit request id lists take one singular flag repeated or space-separated.
+    on(
+        "GET",
+        "/workspaces/{workspaceId}/audits/{auditId}/request-owners",
+        "excludeUserIds[]",
+        "exclude-user-id",
+    ),
+    on("GET", AUDIT_REQUESTS, "userIds[]", "user-id"),
+    on("PUT", AUDIT_REQUEST_CONTROLS, "controlIds", "control-id"),
+    on("DELETE", AUDIT_REQUEST_CONTROLS, "controlIds", "control-id"),
+    on(
+        "POST",
+        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-evaluate-evidence",
+        "requestIds",
+        "request-id",
+    ),
 ];

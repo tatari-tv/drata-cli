@@ -98,17 +98,17 @@ fn a_rule_reads_only_its_own_rows_key() {
 }
 
 #[test]
-fn generate_failed_is_the_failed_status_and_a_missing_status() {
-    assert!(!generate_failed(
+fn start_status_failed_is_the_failed_status_and_a_missing_status() {
+    assert!(!start_status_failed(
         &json!({"requestId": 1, "status": "STARTED", "error": null})
     ));
-    assert!(!generate_failed(
+    assert!(!start_status_failed(
         &json!({"requestId": 1, "status": "SKIPPED", "error": null})
     ));
-    assert!(generate_failed(
+    assert!(start_status_failed(
         &json!({"requestId": 1, "status": "FAILED", "error": "x"})
     ));
-    assert!(generate_failed(&json!({"requestId": 1})));
+    assert!(start_status_failed(&json!({"requestId": 1})));
 }
 
 #[test]

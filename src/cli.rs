@@ -311,7 +311,8 @@ pub enum Commands {
         #[command(subcommand)]
         action: MonitorAction,
     },
-    /// List and inspect audits in a workspace, and decide an audit's DCF suggestions
+    /// Audits: create, list, personnel and request owners; audit requests, their
+    /// controls, evidence and evidence analysis; DCF suggestions
     Audit {
         #[command(subcommand)]
         action: AuditAction,

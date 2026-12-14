@@ -107,21 +107,25 @@ mod ticket;
 #[path = "user.rs"]
 mod user;
 
+#[path = "audit.rs"]
+mod audit;
+
 /// Every row: the vendor rows (`tests/commands/vendor.rs`), the task and
 /// framework-requirement rows (`tests/commands/task.rs`), the ticket rows
-/// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`) and
-/// the rest. Split across files only to stay under the 1500-line limit.
+/// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`), the
+/// audit rows (`tests/commands/audit.rs`) and the rest. Split across files only to stay under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
     vendor::VENDOR_ROWS
         .iter()
         .chain(task::TASK_ROWS)
         .chain(ticket::TICKET_ROWS)
         .chain(user::USER_ROWS)
+        .chain(audit::AUDIT_ROWS)
         .chain(NON_VENDOR_ROWS)
 }
 
 /// Every row not under `vendor`, `vendor-*`, `vendor security-review`, `task`,
-/// `framework requirement`, `ticketing-connection` or `user`.
+/// `framework requirement`, `ticketing-connection`, `user` or `audit`.
 const NON_VENDOR_ROWS: &[Row] = &[
     // device documents
     row(
@@ -859,72 +863,6 @@ const NON_VENDOR_ROWS: &[Row] = &[
             "10",
         ],
         Json(200, ITEM_RESULTS),
-    ),
-    // audits
-    row("GET", "/workspaces/{workspaceId}/audits", &["audit", "list", "1"], Page),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/audits/{auditId}",
-        &["audit", "get", "1", "2"],
-        Object,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-generate-dcf-suggestions",
-        &[
-            "audit",
-            "request",
-            "dcf-suggestion",
-            "generate",
-            "1",
-            "2",
-            "--request-id",
-            "3",
-        ],
-        Json(202, DCF_GENERATE_RESULTS),
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/action-accept-dcf-suggestions",
-        &[
-            "audit",
-            "request",
-            "dcf-suggestion",
-            "accept",
-            "1",
-            "2",
-            "--all-requests",
-        ],
-        Json(200, DCF_ACCEPT_RESULTS),
-    ),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions",
-        &["audit", "request", "dcf-suggestion", "list", "1", "2", "3"],
-        Page,
-    ),
-    row(
-        "GET",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}",
-        &["audit", "request", "dcf-suggestion", "get", "1", "2", "3", "4"],
-        Object,
-    ),
-    row(
-        "POST",
-        "/workspaces/{workspaceId}/audits/{auditId}/requests/{requestId}/dcf-suggestions/{suggestionId}/actions",
-        &[
-            "audit",
-            "request",
-            "dcf-suggestion",
-            "run-action",
-            "1",
-            "2",
-            "3",
-            "4",
-            "--action",
-            "accept",
-        ],
-        Object,
     ),
     // events
     row("GET", "/events", &["event", "list"], Page),

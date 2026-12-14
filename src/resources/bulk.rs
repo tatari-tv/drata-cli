@@ -4,6 +4,10 @@
 //! (`Rows::TopLevelArray`), and custom-data record and session upsert return a
 //! bulk array or one object for a single item (`Rows::ArrayOrSingleObject`).
 //!
+//! `audit request dcf-suggestion generate` and `audit request
+//! evaluate-evidence` answer 202 with a `STARTED | SKIPPED | FAILED` row per
+//! request (`start_status_failed`).
+//!
 //! One op answers one item per request: `user assigned-policy acknowledge`
 //! sends one POST per policy (`post_each`), and each request's outcome becomes
 //! a row under `data` (rule `EACH`).
@@ -67,7 +71,14 @@ pub const OUTCOME: Rule = Rule {
 /// `STARTED`, `SKIPPED` or `FAILED`.
 pub const GENERATE_STATUS: Rule = Rule {
     rows: Rows::Key("data"),
-    failed: generate_failed,
+    failed: start_status_failed,
+};
+
+/// Audit request evidence evaluation: rows under `data`, each with a `status`
+/// of `STARTED`, `SKIPPED` or `FAILED`, the same rule as `GENERATE_STATUS`.
+pub const EVALUATE_STATUS: Rule = Rule {
+    rows: Rows::Key("data"),
+    failed: start_status_failed,
 };
 
 /// DCF suggestion acceptance: rows under `data`, each with an `error` that is
@@ -97,9 +108,10 @@ pub fn success_failed(row: &Value) -> bool {
     row.get("success").and_then(Value::as_bool) != Some(true)
 }
 
-/// A row whose `status` is `FAILED` failed; one without a `status` failed too.
-/// `SKIPPED` (a run is already going) is not a failure. Pure.
-pub fn generate_failed(row: &Value) -> bool {
+/// A row of an op that starts work per item: one whose `status` is `FAILED`
+/// failed; one without a `status` failed too. `SKIPPED` (a run is already
+/// going, or nothing to do) is not a failure. Pure.
+pub fn start_status_failed(row: &Value) -> bool {
     row.get("status")
         .and_then(Value::as_str)
         .is_none_or(|status| status == "FAILED")

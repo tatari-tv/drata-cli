@@ -494,3 +494,32 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 13: Audits and audit requests
+
+### Design decisions
+- Audits: `create`, `personnel` and `request-owners` sit in `src/resources/audit.rs` (`build_create`, `personnel_path`, `request_owners_path`, shared `skeleton`). The other nine request ops are a child module, `src/resources/audit/request.rs` (`list_path`, `get_path`, `controls_path`, `evidence_path`, `ids_checked`, `build_controls_body`, `build_evaluate_body`, `build_decide_body`, `write`). `AuditAction::Request` dispatches every `AuditRequestAction` to `request::handle`, which hands `DcfSuggestion` to `dcf.rs` unchanged, so `audit request dcf-suggestion ...` keeps working (its rows and `tests/audit.rs` pass untouched)
+- clap types in `src/cli/audit.rs`: `AuditFrameworkType` (the 50 values of spec `AuditorFrameworkTypeEnum`, each named by `#[value(name)]`, the `FrameworkTag` pattern), `AuditType`, `AuditPersonnelType`, `AuditPersonnelExpand`, `AuditRequestStatus` (spec `CustomerRequestStatus`), `AuditRequestListExpand` and `AuditRequestExpand` (both carry `evidenceAnalysisSummary`, Appendix C), `AuditRequestEvidenceType`, `AuditRequestEvidenceExpand`, `EvidenceAnalysisDecision`, and `ExampleAuditRequestRef` (ids optional so `--example` stands alone)
+- Page size: `src/resources/list.rs` gains `print_sorted_paged(.., page_size)`; `drain` takes the size and `print_list_as` / `print_sorted_as` pass `CURSOR_SIZE_MAX`. `audit request controls` passes `request::CONTROLS_PAGE_SIZE` (50, its spec `size` maximum). The other four new lists page at 500. None of the five ops declares `includeTotalCount`, so they take `SortArgs` (no `--count`); `evidence` takes `SortArgs<CreatedAtSort>` (its sort enum is `createdAt` only)
+- `evaluate-evidence`: `bulk::post` with a new rule `bulk::EVALUATE_STATUS` (rows under `data`, `FAILED` or a missing `status` fails, `SKIPPED` does not). `generate_failed` was renamed `start_status_failed`, since it now judges two ops' rows; `GENERATE_STATUS` uses it unchanged
+- `audit create` irreversible: about "Create an audit in a workspace; it cannot be undone (no delete op)", `after_help` `AUDIT_CREATE_HELP` (no delete op, a retry without a connection creates another audit, the connection/engagement pairing, CUSTOM needs `--custom-framework-id`, `config` through `--data`), and the confirm prompt says "creates an audit; there is no delete"
+- Spec rules checked on the merged body before the confirm, each a `UsageError` (exit 2, nothing sent): create requires `frameworkType | startDate | endDate`, `customFrameworkId` when `frameworkType` is `CUSTOM`, and `connectionId` / `externalEngagementId` each require the other; map/unmap take 1 to 100 unique `controlIds`; evaluate takes 1 to 5 unique `requestIds`; decide requires `action`
+- Flags: `audit personnel --type` (required; spec `auditPersonnelType`), `request-owners --exclude-user-id`, `request list --user-id`, `--control-id` on map/unmap, `--request-id` on evaluate: rows in `tests/conformance/renames.rs`. Nullable body fields with flags have `--clear-*`: `--clear-audit-type | --clear-custom-framework-id | --clear-connection-id | --clear-external-engagement-id` on create, `--clear-reason` on decide
+- Rows: every audit row (the old seven plus the twelve new) moved to `tests/commands/audit.rs` (`AUDIT_ROWS`, chained in `table.rs`), which leaves `table.rs` at 1278 lines. `CURATED_FLOOR` is 289; observed `curated coverage: 289/345 operations (83.8%); raw covers all 345`
+- Tests: `tests/audit_request.rs` runs the built binary through `DRATA_TEST_BASE_URL`: `audit request controls 1 2 3` sends `size=50` on both pages of a two-page drain; evaluate-evidence answered 202 with a `FAILED` and a `SKIPPED` row prints both rows exactly and exits 1 (`1 of 2 items failed` on stderr); `SKIPPED` only exits 0; 6 request ids exit 2 with no request; unmap sends DELETE with `{"controlIds":[4,5]}`; map with a read-only key sends nothing; list and get send `expand[]=evidenceAnalysisSummary`; create sends the exact body and CUSTOM without an id exits 2 with nothing sent; `create --help` says it cannot be undone; `personnel` without `--type` exits 2. Unit tests in `src/resources/audit/tests.rs` and `src/resources/audit/request/tests.rs`
+- Bite checks, each run once and restored: `CONTROLS_PAGE_SIZE` set to 500 fails `request_controls_pages_at_50` and conformance `list_page_size_within_spec` (`size=500, spec maximum 50`); evaluate-evidence printing the response without the bulk rule fails `evaluate_evidence_with_a_failed_and_a_skipped_row_prints_both_and_exits_1`
+- README: the Audits section shows `create`, `personnel`, `request-owners` and an Audit requests block; the "Audit Requests" line left the raw-only list
+
+### Deviations
+- `--data` and `--example` on create, map-controls, unmap-controls, evaluate-evidence and decide-evidence-analysis are not in the API Design table: the Architecture rule puts `--data` on every JSON-body command; `--example` follows Phases 8-12
+- `--clear-*` flags on `audit create` and `decide-evidence-analysis`: the Overview rule (nullable body field with a flag) applied to a create and an action, the Phase 6 `custom-field create --clear-description` precedent
+- `tests/appendix_b.rs` `b3_02` expects 25 list rows in its tags, was 20: the five new lists (`personnel`, `request-owners`, `request list`, `controls`, `evidence`) are in the Audits and Audit Requests tags. They pass its sort checks; only the count moved
+- `src/cli.rs` `Commands::Audit` about now names the new verbs; it said "list and inspect", which stopped being true
+
+### Tradeoffs
+- `print_sorted_paged` beside `print_sorted_as` vs a `page_size` field on `Output`: `Output` is built literally at many call sites; a separate function leaves them untouched and puts the size where the op is known
+- `audit personnel --type` vs the kebab default `--audit-personnel-type`: the noun is already in the command; one rename row records it
+- `decide-evidence-analysis --action` required although the spec enum has one value: the verb overrides a verdict, so the decision is spelled out rather than implied
+
+### Open questions
+- None.

@@ -70,16 +70,17 @@ pub const BUFFERED: Output = Output {
     limit: None,
 };
 
-/// Drain `path` and print it the way `output` says.
-async fn drain(client: &DrataClient, config: &Config, path: &str, output: Output) -> Result<()> {
+/// Drain `path` in pages of `page_size` (the op's spec `size` maximum) and
+/// print it the way `output` says.
+async fn drain(client: &DrataClient, config: &Config, path: &str, output: Output, page_size: u32) -> Result<()> {
     if output.all {
         let mut stdout = std::io::stdout();
         let written = client
-            .stream_all_limited(path, CURSOR_SIZE_MAX, output.limit, &mut stdout)
+            .stream_all_limited(path, page_size, output.limit, &mut stdout)
             .await?;
         debug!(written, "list streamed");
     } else {
-        let items = client.get_all_limited(path, CURSOR_SIZE_MAX, output.limit).await?;
+        let items = client.get_all_limited(path, page_size, output.limit).await?;
         debug!(items = items.len(), "list buffered");
         print_value(&json!({ "data": items }), &config.output_format);
     }
@@ -100,7 +101,7 @@ pub async fn print_list_as<S: ValueEnum + Clone + Send + Sync + 'static>(
     if list.count {
         return print_count(client, config, &path).await;
     }
-    drain(client, config, &path, output).await
+    drain(client, config, &path, output, CURSOR_SIZE_MAX).await
 }
 
 /// `print_list_as`, buffered.
@@ -122,7 +123,21 @@ pub async fn print_sorted_as<S: ValueEnum + Clone + Send + Sync + 'static>(
     order: &SortArgs<S>,
     output: Output,
 ) -> Result<()> {
-    drain(client, config, &ordered(path, order), output).await
+    print_sorted_paged(client, config, path, order, output, CURSOR_SIZE_MAX).await
+}
+
+/// `print_sorted_as` for an op whose spec `size` maximum is not
+/// `CURSOR_SIZE_MAX`: pages of `page_size` items.
+#[instrument(skip(client, config, order))]
+pub async fn print_sorted_paged<S: ValueEnum + Clone + Send + Sync + 'static>(
+    client: &DrataClient,
+    config: &Config,
+    path: &str,
+    order: &SortArgs<S>,
+    output: Output,
+    page_size: u32,
+) -> Result<()> {
+    drain(client, config, &ordered(path, order), output, page_size).await
 }
 
 /// `print_sorted_as`, buffered.
