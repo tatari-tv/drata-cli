@@ -467,3 +467,30 @@ Design doc: `docs/plan/2026-12-13-drata-api-full-conformance.md`
 
 ### Open questions
 - None.
+
+## Phase 12: Tasks and framework requirements
+
+### Design decisions
+- Tasks: clap types in `src/cli/task.rs` (`TaskAction`, `TaskSort`, `UpcomingTaskSort`, `TaskStatus`, `TaskType`, `TaskExpand`, `TaskActionKind`), handler `src/resources/task.rs`, reached as `Commands::Task` with a `--example` arm in `src/lib.rs`. Pure body builders `build_create`, `build_update`, `build_action`; one `write` helper does `require_writes` -> confirm -> send. Lists use `print_list_as` with `--all`; `list` and `upcoming` each take their own spec sort enum through `ListArgs<S>` (`dueDate` is task-only on `list`, the only value on `upcoming`)
+- Framework requirements: the `Requirement` variant moved to a child module, `src/resources/framework/requirement.rs` (`controls`, `list`, `create`, `update`, `update-legacy`), with `RequirementBodyArgs` and four new `FrameworkRequirementAction` variants in `src/cli/framework.rs`. `framework requirements <ws> <fw>` is untouched
+- `task create`: `dueDate` is required; `title` is required unless `configurationId` is given (the spec's "required unless"). Both are `UsageError` (exit 2, nothing sent). `task update` refuses an empty body. `--clear-description` and `--clear-assignee-id` send `null` and conflict with their setters; `--policy-id` and `--risk-id` take zero values on update to send `[]` (the spec: replaces every link, `[]` clears)
+- `framework requirement create`: flags build one item, `{"data": [{code, name, ...}]}`; the item flags conflict with `--data`, which is taken whole (the doc's top-level-array rule applied to a wrapped array). Every item must carry `code` and `name` and `data` must be non-empty, else `UsageError`
+- `framework requirement update-legacy` takes the body from `--data` only (its sole property is `customFields`) and requires `customFields`. `update` also takes `customFields` through `--data`, like `policy` and `control` custom fields
+- `framework requirement list` carries `--framework-tag` over the existing `FrameworkTag` enum, so `ISO270172026` is accepted; sent as repeated `frameworkTag=`
+- Rows for all ten ops in `tests/commands/task.rs` (`TASK_ROWS`, chained in `table.rs`); `CURATED_FLOOR` is 277, observed `curated coverage: 277/345 operations (80.3%); raw covers all 345`
+- Flag renames in `tests/conformance/renames.rs`: `controlIds | policyIds | riskIds` -> `--control-id | --policy-id | --risk-id` on task create and update; `controlIds` -> `--control-id` on requirement update
+- Tests: `tests/task.rs` (built binary: exact task create body, missing `--due-date` exits 2 with no request, clear flags send null, run-action body, read-only key sends nothing, upcoming filters, `frameworkTag=ISO270172026`, update and update-legacy each hit their own path with their own body, requirement create body and missing-name exit 2); unit tests in `src/resources/task/tests.rs` and `src/resources/framework/requirement/tests.rs`
+
+### Deviations
+- `framework requirement list` help also ends "(superseded by `framework requirements`)", not only `update-legacy`: the spec marks `GET /workspaces/{w}/framework-requirements` `...Legacy` with "Use ... instead", and `help_labels_match_spec` fails without the label
+- `--data` and `--example` on every body verb are not in the API Design synopsis: the Architecture rule puts `--data` on every JSON-body command; `--example` follows Phases 8-11
+- `tests/appendix_b.rs` `b3_02` expects 20 list rows in its tags, was 19: `framework requirement list` is a new `Frameworks` list. It passes the sort and `--count` checks; only the expected count moved
+- `src/resources/framework/tests.rs` lost `requirement_controls_path_nests_framework_and_requirement`; the test moved to `requirement/tests.rs` as `controls_path_nests_framework_and_requirement`, since the helper moved with `controls`
+
+### Tradeoffs
+- One flag-built item vs repeated item flags for `create`: the common case is one requirement; several go through `--data`. Repeated groups of flags would need an ad hoc syntax
+- Title-required-unless-configurationId checked client-side vs left to the server: it is spec-stated and cheap, and matches the Phase 11 `rationale` precedent
+- `update-legacy` requires `customFields` vs sending any body: the body's only property is `customFields`, so a body without it is always a mistake
+
+### Open questions
+- None.

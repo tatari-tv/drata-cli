@@ -64,6 +64,7 @@ pub fn example_if_requested(cli: &Cli) -> Option<Result<String>> {
         Commands::AccessReview { action } => resources::access::example_if_requested(action),
         Commands::Audit { action } => resources::audit::example_if_requested(action),
         Commands::Framework { action } => resources::framework::example_if_requested(action),
+        Commands::Task { action } => resources::task::example_if_requested(action),
         Commands::Asset { action } => resources::asset::example_if_requested(action),
         Commands::Register { action } => resources::register::example_if_requested(action),
         Commands::User { action } => resources::user::example_if_requested(action),
@@ -297,6 +298,9 @@ pub async fn dispatch(cli: &Cli, client: &DrataClient, config: &Config, confirm:
         }
         Commands::Framework { action } => {
             resources::framework::handle(action, client, config, confirm).await?;
+        }
+        Commands::Task { action } => {
+            resources::task::handle(action, client, config, confirm).await?;
         }
         Commands::Asset { action } => {
             resources::asset::handle(action, client, config, confirm).await?;

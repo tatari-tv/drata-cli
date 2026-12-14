@@ -28,6 +28,7 @@ mod policy;
 mod register;
 mod risk;
 mod safebase;
+mod task;
 mod ticket;
 mod upload;
 mod user;
@@ -52,6 +53,7 @@ pub use policy::*;
 pub use register::*;
 pub use risk::*;
 pub use safebase::*;
+pub use task::*;
 pub use ticket::*;
 pub use upload::*;
 pub use user::*;
@@ -273,6 +275,11 @@ pub enum Commands {
     Framework {
         #[command(subcommand)]
         action: FrameworkAction,
+    },
+    /// List, create, update and complete tasks, and list upcoming tasks
+    Task {
+        #[command(subcommand)]
+        action: TaskAction,
     },
     /// Manage assets
     Asset {

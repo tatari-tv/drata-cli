@@ -28,11 +28,3 @@ fn update_sends_short_name() {
     let body = data::merge_value(None, body_flags(&body)).unwrap();
     assert_eq!(body, serde_json::json!({"shortName": "S2"}));
 }
-
-#[test]
-fn requirement_controls_path_nests_framework_and_requirement() {
-    assert_eq!(
-        requirement_controls_path("1", "2", "3").unwrap(),
-        "/workspaces/1/frameworks/2/requirements/3/controls"
-    );
-}

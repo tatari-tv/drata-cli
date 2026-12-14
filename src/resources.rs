@@ -25,6 +25,7 @@ pub mod register;
 pub mod risk;
 pub mod safebase;
 pub mod search;
+pub mod task;
 pub mod ticket;
 pub mod upload;
 pub mod user;

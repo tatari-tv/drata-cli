@@ -211,6 +211,26 @@ pub enum FrameworkAction {
     },
 }
 
+/// The body flags of one framework requirement, shared by create and update.
+#[derive(Args, Clone, Debug, Default)]
+pub struct RequirementBodyArgs {
+    /// Unique code within the framework, max 191 chars (create: required unless --data or --example)
+    #[arg(long)]
+    pub code: Option<String>,
+    /// Name, max 30000 chars (create: required unless --data or --example)
+    #[arg(long)]
+    pub name: Option<String>,
+    /// Description, max 30000 chars
+    #[arg(long)]
+    pub description: Option<String>,
+    /// Category label, max 191 chars
+    #[arg(long)]
+    pub category: Option<String>,
+    /// Additional information, max 30000 chars
+    #[arg(long)]
+    pub additional_info: Option<String>,
+}
+
 #[derive(Subcommand, Debug)]
 pub enum FrameworkRequirementAction {
     /// List controls mapped to a framework requirement
@@ -223,5 +243,97 @@ pub enum FrameworkRequirementAction {
         requirement_id: String,
         #[command(flatten)]
         list: ListArgs,
+    },
+    /// List requirements across every framework in a workspace (superseded by `framework requirements`)
+    List {
+        /// Workspace ID
+        workspace_id: String,
+        /// Stream all pages as NDJSON instead of buffering
+        #[arg(long, conflicts_with = "count")]
+        all: bool,
+        /// Sub-collections to expand (space-separated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        expand: Vec<FrameworkRequirementsExpand>,
+        /// Only requirements that are (true) or are not (false) ready
+        #[arg(long)]
+        ready: Option<bool>,
+        /// Only requirements that are (true) or are not (false) in scope (not archived)
+        #[arg(long)]
+        in_scope: Option<bool>,
+        /// Only requirements of these framework tags (space-separated or repeated)
+        #[arg(long, num_args = 1.., value_enum, ignore_case = true)]
+        framework_tag: Vec<FrameworkTag>,
+        /// Leave out these requirement IDs (space-separated or repeated)
+        #[arg(long, num_args = 1..)]
+        exclude_id: Vec<u64>,
+        /// Only requirements of the framework with this slug
+        #[arg(long)]
+        framework_slug: Option<String>,
+        #[command(flatten)]
+        list: ListArgs,
+    },
+    /// Create one requirement on a custom framework, or several with --data
+    Create {
+        /// Workspace ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        workspace_id: Option<String>,
+        /// Framework ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        framework_id: Option<String>,
+        #[command(flatten)]
+        body: RequirementBodyArgs,
+        /// Control IDs to map to the requirement (space-separated or repeated)
+        #[arg(long, num_args = 1..)]
+        control_id: Option<Vec<u64>>,
+        /// The whole body, `{"data": [{"code", "name", ...}, ...]}`: inline JSON, @file, or - for
+        /// stdin; the requirement flags conflict with it
+        #[arg(
+            long,
+            conflicts_with_all = ["code", "name", "description", "category", "additional_info", "control_id"]
+        )]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Update a custom framework's requirement
+    Update {
+        /// Workspace ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        workspace_id: Option<String>,
+        /// Framework ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        framework_id: Option<String>,
+        /// Requirement ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        requirement_id: Option<String>,
+        #[command(flatten)]
+        body: RequirementBodyArgs,
+        /// Control IDs to map, replacing every existing mapping (space-separated or repeated);
+        /// pass with no values (`--control-id`) to clear them all
+        #[arg(long, num_args = 0..)]
+        control_id: Option<Vec<u64>>,
+        /// Request body: inline JSON, @file, or - for stdin; flags given with it overwrite its
+        /// keys (custom field values ride here as `customFields`)
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
+    },
+    /// Set a requirement's custom field values by requirement ID alone (superseded by `framework requirement update`)
+    UpdateLegacy {
+        /// Workspace ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        workspace_id: Option<String>,
+        /// Requirement ID (required unless --example)
+        #[arg(required_unless_present = "example")]
+        requirement_id: Option<String>,
+        /// Request body, `{"customFields": [...]}`: inline JSON, @file, or - for stdin
+        #[arg(long)]
+        data: Option<String>,
+        /// Print a JSON skeleton and exit (no API call)
+        #[arg(long)]
+        example: bool,
     },
 }

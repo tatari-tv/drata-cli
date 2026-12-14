@@ -59,6 +59,9 @@ const VENDORS: &str = "/vendors";
 const VENDOR: &str = "/vendors/{vendorId}";
 const CONTROLS: &str = "/workspaces/{workspaceId}/controls";
 const CONTROL: &str = "/workspaces/{workspaceId}/controls/{controlId}";
+const TASKS: &str = "/workspaces/{workspaceId}/tasks";
+const TASK: &str = "/workspaces/{workspaceId}/tasks/{taskId}";
+const REQUIREMENT: &str = "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements/{requirementId}";
 const RISKS: &str = "/risk-registers/{riskRegisterId}/risks";
 const RISK: &str = "/risk-registers/{riskRegisterId}/risks/{riskId}";
 
@@ -161,6 +164,15 @@ pub const RENAMES: &[Rename] = &[
         "controlIds",
         "control-id",
     ),
+    // A task's link lists take one singular flag repeated or space-separated.
+    on("POST", TASKS, "controlIds", "control-id"),
+    on("POST", TASKS, "policyIds", "policy-id"),
+    on("POST", TASKS, "riskIds", "risk-id"),
+    on("PUT", TASK, "controlIds", "control-id"),
+    on("PUT", TASK, "policyIds", "policy-id"),
+    on("PUT", TASK, "riskIds", "risk-id"),
+    // A requirement's control mapping.
+    on("PUT", REQUIREMENT, "controlIds", "control-id"),
     // Evidence items filter on their computed status.
     on(
         "GET",

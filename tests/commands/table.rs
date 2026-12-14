@@ -98,25 +98,30 @@ use Response::{Accepted, Empty, Json, Object, Page};
 #[path = "vendor.rs"]
 mod vendor;
 
+#[path = "task.rs"]
+mod task;
+
 #[path = "ticket.rs"]
 mod ticket;
 
 #[path = "user.rs"]
 mod user;
 
-/// Every row: the vendor rows (`tests/commands/vendor.rs`), the ticket rows
+/// Every row: the vendor rows (`tests/commands/vendor.rs`), the task and
+/// framework-requirement rows (`tests/commands/task.rs`), the ticket rows
 /// (`tests/commands/ticket.rs`), the user rows (`tests/commands/user.rs`) and
 /// the rest. Split across files only to stay under the 1500-line limit.
 pub fn rows() -> impl Iterator<Item = &'static Row> {
     vendor::VENDOR_ROWS
         .iter()
+        .chain(task::TASK_ROWS)
         .chain(ticket::TICKET_ROWS)
         .chain(user::USER_ROWS)
         .chain(NON_VENDOR_ROWS)
 }
 
-/// Every row not under `vendor`, `vendor-*`, `vendor security-review`,
-/// `<parent> ticket`, `ticketing-connection` or `user`.
+/// Every row not under `vendor`, `vendor-*`, `vendor security-review`, `task`,
+/// `framework requirement`, `ticketing-connection` or `user`.
 const NON_VENDOR_ROWS: &[Row] = &[
     // device documents
     row(

@@ -4,13 +4,14 @@
 //! `/workspaces/{workspaceId}/frameworks/{frameworkId}` (update),
 //! `/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements` (list/create).
 //! The legacy `/workspaces/{workspaceId}/framework-requirements` endpoints are
-//! left to `raw` (they lack a framework-scoped path and are marked legacy in the spec).
+//! `framework requirement list` and `update-legacy`, in `requirement.rs` with
+//! the create and update of a requirement.
 //! Confirmed camelCase: `shortName`, `frameworkId`, `requirementId`.
 //! No enum body fields for the create/update operations.
 //!
 //! Phase 4 adds: confirm-on-mutation.
 
-use crate::cli::{FrameworkAction, FrameworkBodyArgs, FrameworkRequirementAction};
+use crate::cli::{FrameworkAction, FrameworkBodyArgs};
 use crate::client::DrataClient;
 use crate::config::Config;
 use crate::confirm::ConfirmFn;
@@ -23,8 +24,11 @@ use crate::spec;
 use eyre::{Result, bail};
 use tracing::{debug, instrument};
 
+mod requirement;
+
 pub fn example_if_requested(action: &FrameworkAction) -> Option<Result<String>> {
     match action {
+        FrameworkAction::Requirement { action } => requirement::example_if_requested(action),
         FrameworkAction::Create { example: true, .. } => {
             Some(example_skeleton("POST", "/workspaces/{workspaceId}/frameworks"))
         }
@@ -108,18 +112,7 @@ pub async fn handle(
                 .push_each("excludeIds", exclude_id);
             print_list(client, config, &q.finish(), list).await
         }
-        FrameworkAction::Requirement {
-            action:
-                FrameworkRequirementAction::Controls {
-                    workspace_id,
-                    framework_id,
-                    requirement_id,
-                    list,
-                },
-        } => {
-            let path = requirement_controls_path(workspace_id, framework_id, requirement_id)?;
-            print_list(client, config, &path, list).await
-        }
+        FrameworkAction::Requirement { action } => requirement::handle(action, client, config, confirm).await,
     }
 }
 
@@ -189,13 +182,6 @@ pub fn body_flags(body: &FrameworkBodyArgs) -> Flags {
         .set_opt("shortName", body.short_name.as_deref())
         .set_opt("description", body.description.as_deref());
     flags
-}
-
-fn requirement_controls_path(workspace_id: &str, framework_id: &str, requirement_id: &str) -> Result<String> {
-    path::build(
-        "/workspaces/{workspaceId}/frameworks/{frameworkId}/requirements/{requirementId}/controls",
-        &[&workspace_id, &framework_id, &requirement_id],
-    )
 }
 
 /// `/workspaces/{w}/frameworks`. Pure.
