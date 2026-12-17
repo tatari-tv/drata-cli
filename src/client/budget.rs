@@ -5,8 +5,9 @@
 //! [`take`] is the pure bucket: the clock is its `now_ms` argument, so a test
 //! drives it with fixed times. [`Budget::acquire`] is the store around it:
 //! lock the sibling `<key>.lock`, read `<key>.json`, take a token or learn the
-//! wait, write the state atomically on an admit (nothing on a wait), unlock,
-//! and sleep outside the lock before trying again.
+//! wait, write the state atomically on an admit or a re-anchored clock
+//! (nothing on a plain wait), unlock, and sleep outside the lock before trying
+//! again.
 //!
 //! The lock is a sibling file, never the state file: the atomic write renames
 //! a new inode over the state, which would orphan a lock held on the old one.
@@ -33,8 +34,10 @@ pub const BURST: u32 = 10;
 /// `DRATA_REQUESTS_PER_MINUTE` sets one: half Drata's documented per-IP limit,
 /// leaving room for other callers on the IP.
 pub const DEFAULT_REQUESTS_PER_MINUTE: u32 = 250;
-/// The highest rate the flag and env var accept: Drata's documented per-IP limit.
-pub const MAX_REQUESTS_PER_MINUTE: u32 = 500;
+/// The highest rate the flag and env var accept. A full bucket admits `BURST`
+/// on top of a minute's refill, so the cap is Drata's documented per-IP limit
+/// (500) less `BURST`: no 60s window can exceed the limit.
+pub const MAX_REQUESTS_PER_MINUTE: u32 = 500 - BURST;
 /// How often a held lock is retried.
 const LOCK_RETRY: Duration = Duration::from_millis(50);
 /// How long a held lock is waited for before it is a named error.
@@ -213,7 +216,10 @@ impl Budget {
         }
     }
 
-    /// Under the lock: read the state, take, and on `Admit` write it back.
+    /// Under the lock: read the state, take, and write it back on `Admit`, or
+    /// on a `Wait` whose clock moved back: an unpersisted re-anchor would leave
+    /// the future `at-ms` on disk, and every draw would refill nothing until
+    /// the wall clock caught up.
     fn take_locked(&self) -> Result<Decision> {
         let now_ms = now_ms()?;
         let path = self.state_path();
@@ -221,8 +227,10 @@ impl Budget {
             tokens: f64::from(burst(self.per_minute)),
             at_ms: now_ms,
         });
+        let read_at_ms = state.at_ms;
         let decision = take(&mut state, self.per_minute, now_ms);
-        if decision == Decision::Admit {
+        let re_anchored = state.at_ms < read_at_ms;
+        if decision == Decision::Admit || re_anchored {
             self.write_state(&state)?;
         }
         Ok(decision)

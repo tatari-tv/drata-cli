@@ -2,7 +2,8 @@
 //! at once with the server's `Retry-After` named, and a malformed env value is
 //! a usage error (exit 2) before anything is sent. And the host-wide request
 //! budget the binary attaches to every client it builds: shared across
-//! processes, fail-closed on an unusable cache dir, and a rate of 1 to 500.
+//! processes, fail-closed on an unusable cache dir, and a rate of 1 to 490
+//! (Drata's per-IP limit of 500, less the burst).
 
 use std::process::{Command, Output};
 use std::time::{Duration, Instant};
@@ -222,4 +223,30 @@ async fn bad_rate_exits_2() {
     assert!(env_err.contains("DRATA_REQUESTS_PER_MINUTE"), "{env_err}");
 
     assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}
+
+#[tokio::test]
+async fn the_rate_maximum_is_490() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/users"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({
+            "data": [],
+            "pagination": {"cursor": null}
+        })))
+        .mount(&server)
+        .await;
+
+    let flag = run_binary(&server, &["--requests-per-minute", "491", "user", "list"], &[]).await;
+    let flag_err = String::from_utf8_lossy(&flag.stderr);
+    assert_eq!(flag.status.code(), Some(2), "{flag_err}");
+    let env = run_binary(&server, &["user", "list"], &[("DRATA_REQUESTS_PER_MINUTE", "491")]).await;
+    let env_err = String::from_utf8_lossy(&env.stderr);
+    assert_eq!(env.status.code(), Some(2), "{env_err}");
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+
+    let flag = run_binary(&server, &["--requests-per-minute", "490", "user", "list"], &[]).await;
+    assert_eq!(flag.status.code(), Some(0), "{}", String::from_utf8_lossy(&flag.stderr));
+    let env = run_binary(&server, &["user", "list"], &[("DRATA_REQUESTS_PER_MINUTE", "490")]).await;
+    assert_eq!(env.status.code(), Some(0), "{}", String::from_utf8_lossy(&env.stderr));
 }

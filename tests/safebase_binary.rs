@@ -31,6 +31,8 @@ async fn member_list_answered_404_prints_an_empty_list_and_exits_0() {
                 .env("XDG_CONFIG_HOME", &dir)
                 .env("XDG_DATA_HOME", &dir)
                 .env("XDG_CACHE_HOME", &dir)
+                .env_remove("DRATA_NO_RETRY_429")
+                .env_remove("DRATA_REQUESTS_PER_MINUTE")
                 .output()
                 .expect("run drata")
         }

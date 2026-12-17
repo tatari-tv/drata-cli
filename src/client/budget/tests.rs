@@ -196,3 +196,28 @@ async fn a_held_lock_is_waited_for_not_an_error() {
         .unwrap()
         .unwrap();
 }
+
+#[tokio::test]
+async fn a_future_clock_on_disk_re_anchors_and_admits_within_a_token_interval() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("drata-us.json");
+    // 2100-01-01: the wall clock moved back past this bucket's last refill.
+    fs::write(&path, r#"{"tokens": 0.0, "at-ms": 4102444800000}"#).unwrap();
+    // 250/min refills one token every 240ms.
+    let budget = Budget::new(dir.path().to_path_buf(), "drata-us".into(), 250).unwrap();
+
+    let started = Instant::now();
+    tokio::time::timeout(Duration::from_secs(2), budget.acquire())
+        .await
+        .expect("a future at-ms on disk stalled acquire")
+        .unwrap();
+    let elapsed = started.elapsed();
+
+    assert!(elapsed < Duration::from_secs(1), "admitted after {elapsed:?}");
+    let state: State = serde_json::from_str(&fs::read_to_string(&path).unwrap()).unwrap();
+    assert!(
+        state.at_ms <= now_ms().unwrap(),
+        "the state file kept a future at-ms: {}",
+        state.at_ms
+    );
+}

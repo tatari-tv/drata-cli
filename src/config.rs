@@ -527,9 +527,9 @@ fn resolve_no_retry_429(cli: &Cli) -> Result<bool> {
     if cli.no_retry_429 {
         return Ok(true);
     }
-    match std::env::var(NO_RETRY_429_ENV) {
-        Ok(v) => parse_bool_env(NO_RETRY_429_ENV, &v),
-        Err(_) => Ok(false),
+    match set_env_var(NO_RETRY_429_ENV)? {
+        Some(v) => parse_bool_env(NO_RETRY_429_ENV, &v),
+        None => Ok(false),
     }
 }
 
@@ -542,9 +542,21 @@ fn resolve_requests_per_minute(cli: &Cli) -> Result<u32> {
     if let Some(n) = cli.requests_per_minute {
         return Ok(n);
     }
-    match std::env::var(REQUESTS_PER_MINUTE_ENV) {
-        Ok(v) => parse_rate_env(REQUESTS_PER_MINUTE_ENV, &v),
-        Err(_) => Ok(DEFAULT_REQUESTS_PER_MINUTE),
+    match set_env_var(REQUESTS_PER_MINUTE_ENV)? {
+        Some(v) => parse_rate_env(REQUESTS_PER_MINUTE_ENV, &v),
+        None => Ok(DEFAULT_REQUESTS_PER_MINUTE),
+    }
+}
+
+/// `name`'s value, `None` only when it is not set. A value that is not valid
+/// UTF-8 is a `UsageError` (exit 2): it was set, so it is never read as unset.
+fn set_env_var(name: &str) -> Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(eyre::Report::new(crate::UsageError(format!(
+            "{name}={raw:?} is not valid UTF-8"
+        )))),
     }
 }
 

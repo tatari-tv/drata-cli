@@ -789,13 +789,15 @@ the envelope's `lastCheck` prints with the buffered output.
 A list without `--all` or `--limit` still fetches every page, which on a large
 tenant means thousands of requests. `asset list` and `event list` take
 `--limit N` to stop once N items are in hand. Every request
-draws from a host-wide budget (`src/client/budget.rs`) kept under Drata's per-IP
-rate limit: all drata processes on the host share one token bucket per backend and
-region, stored in a file under the XDG cache dir. It admits a burst, then refills at
-the configured rate. Set the rate with `--requests-per-minute`, or with
-`DRATA_REQUESTS_PER_MINUTE` (the flag wins; a value outside the accepted range is a
-usage error). The budget covers one host only: other hosts behind the same egress IP
-are not seen, so size the rate for the share this host should use. A corrupt or
+draws from a request budget (`src/client/budget.rs`): every drata process run by the
+same user on the host shares one token bucket per backend and region, stored in a
+file under that user's XDG cache dir (`~/.cache` unless `XDG_CACHE_HOME` says
+otherwise). It admits a burst, then refills at the configured rate. Set the rate with
+`--requests-per-minute`, or with `DRATA_REQUESTS_PER_MINUTE` (the flag wins; a value
+outside the accepted range is a usage error). The highest accepted rate leaves room
+for the burst, so one budget alone stays under Drata's per-IP rate limit. The budget
+covers one user on one host: other users on this host, and other hosts behind the
+same egress IP, are not seen, so size the rate for the share this budget should use. A corrupt or
 unwritable state file fails closed with an error rather than sending unbudgeted.
 
 A 429 waits out the server's `Retry-After` (up to `MAX_RETRY_DELAY_SECS` in

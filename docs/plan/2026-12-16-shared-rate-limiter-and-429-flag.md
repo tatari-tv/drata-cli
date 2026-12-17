@@ -72,7 +72,7 @@ drata process C --/          |
 - `acquire` loop:
   1. open the lock file and `try_lock` it. On `WouldBlock`, retry every 50ms; after 10s, return a named error. Any other lock error returns at once, with its path (clyde `lock.rs` pattern)
   2. read the state, refill, then take a token or compute the wait
-  3. on `Admit`, write the state atomically: a temp file created in the same dir (so the rename never crosses filesystems), fsync, rename. On `Wait`, write nothing
+  3. on `Admit`, write the state atomically: a temp file created in the same dir (so the rename never crosses filesystems), fsync, rename. On `Wait`, write only when the clock moved back and `at-ms` was re-anchored; otherwise write nothing (implementation audit, round 2: skipping that write left a future `at-ms` on disk and stalled every process)
   4. release the lock
   5. on `Wait`, log at debug (key, rate, wait), `tokio::time::sleep(wait)` outside the lock, then go to step 1
 - The lock is a sibling `*.lock` file, never the state file: rename swaps the inode. Harvested from `slack-cli/src/slack/follow_ups.rs`; std `File::try_lock` as in `clyde/sessions/src/lock.rs` (stable since Rust 1.89; CI pins 1.99.1 in `rust-ci.yml@v2.4.2`)
@@ -94,7 +94,7 @@ drata process C --/          |
 
 - `tokens`: float, at most the burst
 - `at-ms`: wall-clock epoch milliseconds of the last refill. `Instant` cannot be persisted
-- Burst: `min(BURST, per_minute)` with `BURST = 10`, so a rate under 10/min cannot burst past itself. With a rate of 250/min, any 60s window admits at most 260 requests, under 500
+- Burst: `min(BURST, per_minute)` with `BURST = 10`, so a rate under 10/min cannot burst past itself. With a rate of 250/min, any 60s window admits at most 260 requests, under 500. The rate's maximum is `500 - BURST` (490), so no setting can admit more than 500 in a window
 - A missing file is a full bucket. A file that fails to parse, or holds a negative or non-finite value, is an error
 
 ### API Design
@@ -126,8 +126,8 @@ impl Budget { pub async fn acquire(&self) -> eyre::Result<()>; }
   - `DrataClient::with_retry_429(self, Retry429) -> Self`
   - Effective policy per request: `Never` if the call or the client says `Never`, else `Default`. `send_multipart` uses the client policy
 - Flags (`src/cli.rs`, `struct Cli`, `global = true`). clap has no `env` feature here, so `config.rs` reads the env vars by hand, as it does `DRATA_REGION`:
-  - `--requests-per-minute <N>`: clap `value_parser` range 1 to 500, so clap itself rejects a bad value with exit 2. `DRATA_REQUESTS_PER_MINUTE`: the same range, checked in `Config::load`, a `UsageError` when outside it or unparseable. Default 250. The name says the unit (`rules/taste.md`, names tell the truth)
-  - `--no-retry-429` / `DRATA_NO_RETRY_429`. Env values: `1` or `true` mean on; `0`, `false` or empty mean off, case-insensitive. Anything else is a `UsageError`
+  - `--requests-per-minute <N>`: clap `value_parser` range 1 to `500 - BURST` (490), so clap itself rejects a bad value with exit 2. `DRATA_REQUESTS_PER_MINUTE`: the same range, checked in `Config::load`, a `UsageError` when outside it or unparseable. Default 250. The name says the unit (`rules/taste.md`, names tell the truth)
+  - `--no-retry-429` / `DRATA_NO_RETRY_429`. Env values: `1` or `true` mean on; `0`, `false` or empty mean off, case-insensitive. Anything else, including a value that is not valid UTF-8, is a `UsageError` (both env vars)
   - Both added to `Cli`'s `after_help` env list
 - Exit codes: `Config::load` errors today leave `main.rs` through `?` and exit 1. `main.rs` changes so a `Config::load` error goes through `exit_code` like a `run()` error: a `UsageError` exits 2, everything else 1. Nothing is sent in either case
 - 429 error:
@@ -166,7 +166,7 @@ impl Budget { pub async fn acquire(&self) -> eyre::Result<()>; }
 
 #### Phase 3: the rate flag, and the old pacing removed
 **Model:** opus
-- `Cli.requests_per_minute` (clap range 1 to 500), resolved in `Config::load` (flag > `DRATA_REQUESTS_PER_MINUTE` > 250), passed to the `Budget`
+- `Cli.requests_per_minute` (clap range 1 to `500 - BURST`), resolved in `Config::load` (flag > `DRATA_REQUESTS_PER_MINUTE` > 250), passed to the `Budget`
 - Remove `MIN_PAGE_INTERVAL`, the `page_interval` field, `with_page_interval`, the pacing sleeps in the three drains, and `page_requests_are_paced_under_the_rate_limit`. Its role moves to the binary test below
 - `after_help` gains `DRATA_REQUESTS_PER_MINUTE`
 - **Success criteria:**
@@ -213,6 +213,17 @@ impl Budget { pub async fn acquire(&self) -> eyre::Result<()>; }
   - state file version skew (Architect): two fields; the corrupt error names the fix
   - waiter fairness (Staff Engineer): noted in Architecture; the caller's timeout is the backstop
   - a stalled 429 body hitting the 30s request timeout in `read_response` (Staff Engineer): an edge the existing timeout already bounds
+
+- 2026-12-16, implementation audit (round 2), folded in:
+  - M1: a backward clock with an empty bucket stalled every process, because `take_locked` skipped the write on `Wait` and lost the re-anchor. The store now writes on a re-anchor, and a store-level test covers it
+  - C1: a non-UTF-8 `DRATA_NO_RETRY_429` or `DRATA_REQUESTS_PER_MINUTE` is a `UsageError`, not "unset"
+  - C2: every binary-test helper removes both new env vars, so a developer's shell cannot slow or break unrelated tests
+  - C3: the rate's maximum drops to `500 - BURST`, so the burst cannot push a window past Drata's limit. The README says the bucket is per user
+- 2026-12-16, implementation audit (round 2), deferred with reasons:
+  - `verify` re-sends a cleanup DELETE after a failed DELETE, including a 429 under `--no-retry-429`: a pre-existing, best-effort cleanup in a manual harness, not a transport retry. Revisit if `verify` runs on a schedule
+  - `bulk.rs` drops the `Retry-After` wrapper when a 429 body parses as per-item rows: the 429 is still named; no evidence Drata sends such a body. Revisit if a log shows one
+  - extra tests beyond the three required mutations are not all mutation-recorded; the required three are
+  - `DRATA_REQUESTS_PER_MINUTE=1` with a short `--timeout` times out: the expected interaction of a tiny rate with a caller timeout
 
 ## Alternatives Considered
 

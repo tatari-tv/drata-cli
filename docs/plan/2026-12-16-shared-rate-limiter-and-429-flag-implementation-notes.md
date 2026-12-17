@@ -115,3 +115,27 @@
 
 ### Open questions
 - None.
+
+## Audit fixes (round 2)
+### Design decisions
+- M1, backward clock stall: `src/client/budget.rs:Budget::take_locked` now writes the state on `Admit` or when `take` re-anchored `at_ms` below what was read (`state.at_ms < read_at_ms`). Before, a `Wait` after a re-anchor wrote nothing, so a future `at-ms` stayed on disk and every draw refilled nothing until the wall clock caught up. The module doc and the method doc say so. Store-level test `client::budget::tests::a_future_clock_on_disk_re_anchors_and_admits_within_a_token_interval`: a state file `{"tokens":0,"at-ms":4102444800000}` admits within 1s at 250/min (one token is 240ms) under a 2s tokio timeout, and the file's `at-ms` is rewritten to at most now.
+- C1, non-UTF-8 env: `src/config.rs:set_env_var` returns `None` only on `VarError::NotPresent`; `NotUnicode` is a `UsageError` naming the var (exit 2). `resolve_no_retry_429` and `resolve_requests_per_minute` both go through it. Test `config::tests::a_non_utf8_env_value_is_a_usage_error_not_unset` sets each var to the bytes `[b'1', 0xff]` via `OsStringExt::from_vec` under `ENV_LOCK`.
+- C2, test env hygiene: every binary-test helper under `tests/` that sets `XDG_CACHE_HOME` now also `env_remove`s `DRATA_NO_RETRY_429` and `DRATA_REQUESTS_PER_MINUTE` (14 files; `tests/ratelimit.rs` already did).
+- C3, rate maximum: `MAX_REQUESTS_PER_MINUTE = 500 - BURST` with the reason in its doc comment (a full bucket adds the burst on top of a minute's refill). The clap range in `src/cli.rs` and `parse_rate_env` already used the const. Tests: `requests_per_minute_flag_rejects_0_491_and_501_at_parse` (490 accepted), `parse_rate_env_accepts_1_through_490`, the reject list gains 491, `the_rate_maximum_leaves_room_for_the_burst_under_500`, and binary test `tests/ratelimit.rs:the_rate_maximum_is_490` (491 by flag and env exit 2 with nothing sent; 490 by flag and env exit 0). `bad_rate_exits_2` (501) is kept.
+- README pacing paragraph: the bucket is shared by every drata process of the same user on the host, stored under that user's XDG cache dir; the highest accepted rate leaves room for the burst, so one budget alone stays under the per-IP limit; other users on the host and other hosts on the egress IP are not seen. No numbers.
+
+### Bite checks
+- M1: changed the write condition back to `Admit` only. `a_future_clock_on_disk_re_anchors_and_admits_within_a_token_interval` failed: `a future at-ms on disk stalled acquire: Elapsed(())` after 2.00s. Restored, passes.
+- C1: changed `Err(VarError::NotPresent) => Ok(None)` to `Err(_) => Ok(None)`. `a_non_utf8_env_value_is_a_usage_error_not_unset` panicked at the `unwrap_err` (the var read as unset). Restored, passes.
+- C3: `the_rate_maximum_is_490` and the 491 cases pin the cap directly; under the old cap of 500 the 491 flag and env cases would exit 0, not 2. Not mutation-run separately: the constant is the only input.
+
+### Deviations
+- C1 adds a small `set_env_var` helper rather than editing the two `match` arms in place: one place owns "set means set", and both env vars share it. Same effect.
+- `DRATA_REGION` still reads `.ok()` (non-UTF-8 is treated as unset): out of this fix's scope, house precedent noted in the audit.
+
+### Tradeoffs
+- Write on re-anchor only vs write on every `Wait`: writing on every wait adds an fsync and rename to each sleeping draw for no gain; the re-anchor is the only `Wait` that changes persisted meaning.
+- Cap at `500 - BURST` vs qualifying the README wording: the cap makes the README claim true for every accepted setting, and the default 250 is unchanged.
+
+### Open questions
+- None.

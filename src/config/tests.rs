@@ -798,15 +798,15 @@ fn resolve_no_retry_429_flag_beats_env() {
 }
 
 #[test]
-fn parse_rate_env_accepts_1_through_500() {
+fn parse_rate_env_accepts_1_through_490() {
     assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "1").unwrap(), 1);
     assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, " 60 ").unwrap(), 60);
-    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "500").unwrap(), 500);
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "490").unwrap(), 490);
 }
 
 #[test]
 fn parse_rate_env_rejects_out_of_range_and_garbage_as_a_usage_error() {
-    for bad in ["0", "501", "-1", "", "fast", "2.5"] {
+    for bad in ["0", "491", "501", "-1", "", "fast", "2.5"] {
         let err = parse_rate_env(REQUESTS_PER_MINUTE_ENV, bad).unwrap_err();
         assert!(err.chain().any(|e| e.is::<crate::UsageError>()), "{bad:?}: {err}");
         assert!(err.to_string().contains(REQUESTS_PER_MINUTE_ENV), "{err}");
@@ -831,11 +831,40 @@ fn resolve_requests_per_minute_flag_beats_env_beats_default() {
 }
 
 #[test]
-fn requests_per_minute_flag_rejects_0_and_501_at_parse() {
-    for bad in ["0", "501"] {
+fn requests_per_minute_flag_rejects_0_491_and_501_at_parse() {
+    for bad in ["0", "491", "501"] {
         let err = Cli::try_parse_from(["drata", "--requests-per-minute", bad, "auth"]).unwrap_err();
         assert_eq!(err.exit_code(), 2, "{bad}: {err}");
     }
-    let cli = Cli::try_parse_from(["drata", "--requests-per-minute", "500", "auth"]).unwrap();
-    assert_eq!(cli.requests_per_minute, Some(500));
+    let cli = Cli::try_parse_from(["drata", "--requests-per-minute", "490", "auth"]).unwrap();
+    assert_eq!(cli.requests_per_minute, Some(490));
+}
+
+#[test]
+fn the_rate_maximum_leaves_room_for_the_burst_under_500() {
+    assert_eq!(MAX_REQUESTS_PER_MINUTE + crate::client::budget::BURST, 500);
+}
+
+#[test]
+fn a_non_utf8_env_value_is_a_usage_error_not_unset() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let lock = ENV_LOCK.lock().unwrap();
+    let raw = OsString::from_vec(vec![b'1', 0xff]);
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var(NO_RETRY_429_ENV, &raw) };
+    let no_retry = resolve_no_retry_429(&make_cli(None));
+    unsafe { std::env::remove_var(NO_RETRY_429_ENV) };
+    unsafe { std::env::set_var(REQUESTS_PER_MINUTE_ENV, &raw) };
+    let rate = resolve_requests_per_minute(&make_cli(None));
+    unsafe { std::env::remove_var(REQUESTS_PER_MINUTE_ENV) };
+    drop(lock);
+    for (name, err) in [
+        (NO_RETRY_429_ENV, no_retry.unwrap_err()),
+        (REQUESTS_PER_MINUTE_ENV, rate.unwrap_err()),
+    ] {
+        assert!(err.chain().any(|e| e.is::<crate::UsageError>()), "{name}: {err}");
+        assert!(err.to_string().contains(name), "{err}");
+        assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+    }
 }

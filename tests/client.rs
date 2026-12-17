@@ -573,6 +573,8 @@ async fn run_binary(base: String, argv: &[&str]) -> std::process::Output {
                 .env("XDG_CONFIG_HOME", &dir)
                 .env("XDG_DATA_HOME", &dir)
                 .env("XDG_CACHE_HOME", &dir)
+                .env_remove("DRATA_NO_RETRY_429")
+                .env_remove("DRATA_REQUESTS_PER_MINUTE")
                 .output()
                 .expect("run drata")
         }
