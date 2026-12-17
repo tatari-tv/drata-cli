@@ -61,6 +61,8 @@ fn make_cli(api_key: Option<&str>) -> Cli {
         region: None,
         profile: None,
         allow_writes: false,
+        no_retry_429: false,
+        requests_per_minute: None,
         yes: false,
         output: None,
         log_level: None,
@@ -88,6 +90,38 @@ fn test_xdg_config_dir_honors_env_and_falls_back() {
     match prior {
         Some(v) => unsafe { std::env::set_var("XDG_CONFIG_HOME", v) },
         None => unsafe { std::env::remove_var("XDG_CONFIG_HOME") },
+    }
+    drop(lock);
+}
+
+#[test]
+fn test_xdg_cache_dir_honors_env_and_falls_back() {
+    let lock = ENV_LOCK.lock().unwrap();
+    let prior = std::env::var("XDG_CACHE_HOME").ok();
+
+    let dir = TempDir::new().unwrap();
+    unsafe { std::env::set_var("XDG_CACHE_HOME", dir.path()) };
+    assert_eq!(xdg_cache_dir().as_deref(), Some(dir.path()));
+
+    unsafe { std::env::set_var("XDG_CACHE_HOME", "relative/cache") };
+    let fallback = xdg_cache_dir().unwrap();
+    assert!(
+        fallback.ends_with(".cache"),
+        "a relative XDG_CACHE_HOME falls back to ~/.cache, got {}",
+        fallback.display()
+    );
+
+    unsafe { std::env::remove_var("XDG_CACHE_HOME") };
+    let fallback = xdg_cache_dir().unwrap();
+    assert!(
+        fallback.ends_with(".cache"),
+        "fallback should be ~/.cache, got {}",
+        fallback.display()
+    );
+
+    match prior {
+        Some(v) => unsafe { std::env::set_var("XDG_CACHE_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_CACHE_HOME") },
     }
     drop(lock);
 }
@@ -730,4 +764,107 @@ fn auth_flags_apply_to_drata_lines_only() {
     assert_eq!(diag.safebase.token_source, TokenSource::EnvVar);
     assert!(!diag.safebase.allow_writes, "--allow-writes is Drata's on auth/whoami");
     drop(env);
+}
+
+#[test]
+fn parse_bool_env_accepts_on_and_off_spellings() {
+    for on in ["1", "true", "TRUE", " True "] {
+        assert!(parse_bool_env("X", on).unwrap(), "{on:?}");
+    }
+    for off in ["0", "false", "False", ""] {
+        assert!(!parse_bool_env("X", off).unwrap(), "{off:?}");
+    }
+}
+
+#[test]
+fn parse_bool_env_rejects_anything_else_as_a_usage_error() {
+    let err = parse_bool_env("DRATA_NO_RETRY_429", "maybe").unwrap_err();
+    assert!(err.chain().any(|e| e.is::<crate::UsageError>()));
+    assert!(err.to_string().contains("DRATA_NO_RETRY_429"), "{err}");
+}
+
+#[test]
+fn resolve_no_retry_429_flag_beats_env() {
+    let lock = ENV_LOCK.lock().unwrap();
+    let mut cli = make_cli(None);
+    cli.no_retry_429 = true;
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var(NO_RETRY_429_ENV, "0") };
+    let flag_wins = resolve_no_retry_429(&cli).unwrap();
+    unsafe { std::env::remove_var(NO_RETRY_429_ENV) };
+    assert!(flag_wins);
+    assert!(!resolve_no_retry_429(&make_cli(None)).unwrap());
+    drop(lock);
+}
+
+#[test]
+fn parse_rate_env_accepts_1_through_490() {
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "1").unwrap(), 1);
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, " 60 ").unwrap(), 60);
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "490").unwrap(), 490);
+}
+
+#[test]
+fn parse_rate_env_rejects_out_of_range_and_garbage_as_a_usage_error() {
+    for bad in ["0", "491", "501", "-1", "", "fast", "2.5"] {
+        let err = parse_rate_env(REQUESTS_PER_MINUTE_ENV, bad).unwrap_err();
+        assert!(err.chain().any(|e| e.is::<crate::UsageError>()), "{bad:?}: {err}");
+        assert!(err.to_string().contains(REQUESTS_PER_MINUTE_ENV), "{err}");
+    }
+}
+
+#[test]
+fn resolve_requests_per_minute_flag_beats_env_beats_default() {
+    let lock = ENV_LOCK.lock().unwrap();
+    let mut cli = make_cli(None);
+    cli.requests_per_minute = Some(60);
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var(REQUESTS_PER_MINUTE_ENV, "120") };
+    let flag = resolve_requests_per_minute(&cli).unwrap();
+    let env = resolve_requests_per_minute(&make_cli(None)).unwrap();
+    unsafe { std::env::remove_var(REQUESTS_PER_MINUTE_ENV) };
+    let default = resolve_requests_per_minute(&make_cli(None)).unwrap();
+    drop(lock);
+    assert_eq!(flag, 60);
+    assert_eq!(env, 120);
+    assert_eq!(default, DEFAULT_REQUESTS_PER_MINUTE);
+}
+
+#[test]
+fn requests_per_minute_flag_rejects_0_491_and_501_at_parse() {
+    for bad in ["0", "491", "501"] {
+        let err = Cli::try_parse_from(["drata", "--requests-per-minute", bad, "auth"]).unwrap_err();
+        assert_eq!(err.exit_code(), 2, "{bad}: {err}");
+    }
+    let cli = Cli::try_parse_from(["drata", "--requests-per-minute", "490", "auth"]).unwrap();
+    assert_eq!(cli.requests_per_minute, Some(490));
+}
+
+#[test]
+fn the_rate_maximum_leaves_room_for_the_burst_under_500() {
+    assert_eq!(MAX_REQUESTS_PER_MINUTE + crate::client::budget::BURST, 500);
+}
+
+#[test]
+fn a_non_utf8_env_value_is_a_usage_error_not_unset() {
+    use std::ffi::OsString;
+    use std::os::unix::ffi::OsStringExt;
+    let lock = ENV_LOCK.lock().unwrap();
+    let raw = OsString::from_vec(vec![b'1', 0xff]);
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var(NO_RETRY_429_ENV, &raw) };
+    let no_retry = resolve_no_retry_429(&make_cli(None));
+    unsafe { std::env::remove_var(NO_RETRY_429_ENV) };
+    unsafe { std::env::set_var(REQUESTS_PER_MINUTE_ENV, &raw) };
+    let rate = resolve_requests_per_minute(&make_cli(None));
+    unsafe { std::env::remove_var(REQUESTS_PER_MINUTE_ENV) };
+    drop(lock);
+    for (name, err) in [
+        (NO_RETRY_429_ENV, no_retry.unwrap_err()),
+        (REQUESTS_PER_MINUTE_ENV, rate.unwrap_err()),
+    ] {
+        assert!(err.chain().any(|e| e.is::<crate::UsageError>()), "{name}: {err}");
+        assert!(err.to_string().contains(name), "{err}");
+        assert!(err.to_string().contains("not valid UTF-8"), "{err}");
+    }
 }

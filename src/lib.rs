@@ -21,6 +21,7 @@ pub mod verify;
 use backend::Backend;
 use cli::{Cli, Commands, SafebaseAction};
 use client::DrataClient;
+use client::budget::Budget;
 use config::{AuthDiagnostic, Config};
 use confirm::ConfirmFn;
 use eyre::Result;
@@ -226,7 +227,17 @@ pub async fn run(cli: &Cli, config: &Config, confirm: ConfirmFn) -> Result<()> {
         config.api_key.clone(),
         config.region.as_deref(),
         config.allow_writes,
-    )?;
+    )?
+    .with_retry_429(if config.no_retry_429 {
+        client::Retry429::Never
+    } else {
+        client::Retry429::Default
+    })
+    .with_budget(Budget::new(
+        Budget::default_dir()?,
+        client::budget::key(config.backend, config.region.as_deref()),
+        config.requests_per_minute,
+    )?);
     dispatch(cli, &client, config, &confirm).await
 }
 

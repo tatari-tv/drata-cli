@@ -103,7 +103,15 @@ async fn main() -> Result<()> {
     // Resolve only the credential of the backend this command calls: a Drata
     // command never needs a SafeBase key, nor a SafeBase command a Drata key.
     let backend = drata_cli::command_backend(&cli.command);
-    let config = Config::load(&cli, backend).context("Failed to load configuration")?;
+    let config = match Config::load(&cli, backend) {
+        Ok(config) => config,
+        Err(err) => {
+            // A bad flag/env value is a usage error (exit 2); anything else exits 1.
+            let code = drata_cli::exit_code(&err);
+            eprintln!("Error: {:?}", err.wrap_err("Failed to load configuration"));
+            std::process::exit(code);
+        }
+    };
 
     let confirm_fn = confirm::default_confirm(cli.yes);
     if let Err(err) = drata_cli::run(&cli, &config, confirm_fn).await {

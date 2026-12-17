@@ -9,6 +9,8 @@ fn cli_with(command: Commands) -> Cli {
         region: None,
         profile: None,
         allow_writes: false,
+        no_retry_429: false,
+        requests_per_minute: None,
         yes: false,
         output: None,
         log_level: None,

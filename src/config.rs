@@ -23,6 +23,7 @@
 
 use crate::backend::Backend;
 use crate::cli::{Cli, OutputFormat};
+use crate::client::budget::{DEFAULT_REQUESTS_PER_MINUTE, MAX_REQUESTS_PER_MINUTE};
 use eyre::{Context, Result, bail, eyre};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -64,6 +65,18 @@ pub fn xdg_data_dir() -> Option<PathBuf> {
         }
     }
     dirs::home_dir().map(|h| h.join(".local").join("share"))
+}
+
+/// XDG cache dir, honoring `$XDG_CACHE_HOME` and falling back to `$HOME/.cache`.
+/// Same macOS rationale as `xdg_config_dir`. Holds the request budget's state.
+pub fn xdg_cache_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("XDG_CACHE_HOME") {
+        let path = PathBuf::from(dir);
+        if path.is_absolute() {
+            return Some(path);
+        }
+    }
+    dirs::home_dir().map(|h| h.join(".cache"))
 }
 
 /// Path to the credentials file: `xdg_config_dir()/drata/credentials.json`.
@@ -497,6 +510,78 @@ pub struct Config {
     pub profile: String,
     pub output_format: OutputFormat,
     pub token_source: TokenSource,
+    /// `--no-retry-429` / `DRATA_NO_RETRY_429`: a 429 is an immediate, named
+    /// error instead of a `Retry-After` sleep.
+    pub no_retry_429: bool,
+    /// `--requests-per-minute` / `DRATA_REQUESTS_PER_MINUTE`: the host-wide
+    /// budget's rate, 1 to `MAX_REQUESTS_PER_MINUTE`.
+    pub requests_per_minute: u32,
+}
+
+/// Env var that turns on `--no-retry-429`.
+pub const NO_RETRY_429_ENV: &str = "DRATA_NO_RETRY_429";
+
+/// Resolve `--no-retry-429`: the flag wins, else `DRATA_NO_RETRY_429`. See
+/// `parse_bool_env` for the accepted values.
+fn resolve_no_retry_429(cli: &Cli) -> Result<bool> {
+    if cli.no_retry_429 {
+        return Ok(true);
+    }
+    match set_env_var(NO_RETRY_429_ENV)? {
+        Some(v) => parse_bool_env(NO_RETRY_429_ENV, &v),
+        None => Ok(false),
+    }
+}
+
+/// Env var that sets `--requests-per-minute`.
+pub const REQUESTS_PER_MINUTE_ENV: &str = "DRATA_REQUESTS_PER_MINUTE";
+
+/// Resolve the budget rate: `--requests-per-minute` (clap already checked its
+/// range), else `DRATA_REQUESTS_PER_MINUTE`, else `DEFAULT_REQUESTS_PER_MINUTE`.
+fn resolve_requests_per_minute(cli: &Cli) -> Result<u32> {
+    if let Some(n) = cli.requests_per_minute {
+        return Ok(n);
+    }
+    match set_env_var(REQUESTS_PER_MINUTE_ENV)? {
+        Some(v) => parse_rate_env(REQUESTS_PER_MINUTE_ENV, &v),
+        None => Ok(DEFAULT_REQUESTS_PER_MINUTE),
+    }
+}
+
+/// `name`'s value, `None` only when it is not set. A value that is not valid
+/// UTF-8 is a `UsageError` (exit 2): it was set, so it is never read as unset.
+fn set_env_var(name: &str) -> Result<Option<String>> {
+    match std::env::var(name) {
+        Ok(v) => Ok(Some(v)),
+        Err(std::env::VarError::NotPresent) => Ok(None),
+        Err(std::env::VarError::NotUnicode(raw)) => Err(eyre::Report::new(crate::UsageError(format!(
+            "{name}={raw:?} is not valid UTF-8"
+        )))),
+    }
+}
+
+/// An env rate: a whole number from 1 to `MAX_REQUESTS_PER_MINUTE`. Anything
+/// else, empty included, is a `UsageError` (exit 2): there is no unlimited
+/// budget and no silent default for a value that was set.
+fn parse_rate_env(name: &str, value: &str) -> Result<u32> {
+    match value.trim().parse::<u32>() {
+        Ok(n) if (1..=MAX_REQUESTS_PER_MINUTE).contains(&n) => Ok(n),
+        _ => Err(eyre::Report::new(crate::UsageError(format!(
+            "{name}={value:?} is not a rate: use a whole number from 1 to {MAX_REQUESTS_PER_MINUTE}"
+        )))),
+    }
+}
+
+/// An env boolean: `1`/`true` on; `0`/`false`/empty off, case-insensitive.
+/// Anything else is a `UsageError` (exit 2), never a silent default.
+fn parse_bool_env(name: &str, value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" | "" => Ok(false),
+        other => Err(eyre::Report::new(crate::UsageError(format!(
+            "{name}={other:?} is not a boolean: use 1, true, 0 or false"
+        )))),
+    }
 }
 
 impl Config {
@@ -508,6 +593,8 @@ impl Config {
     pub fn load(cli: &Cli, backend: Backend) -> Result<Self> {
         debug!(%backend, "Config::load");
         check_region_scope(cli, backend)?;
+        let no_retry_429 = resolve_no_retry_429(cli)?;
+        let requests_per_minute = resolve_requests_per_minute(cli)?;
         let creds = Credentials::load()?;
         let profile_name = selected_profile(cli);
         let selected = creds.profiles.get(&profile_name);
@@ -536,6 +623,7 @@ impl Config {
             ?region,
             allow_writes,
             ?token_source,
+            requests_per_minute,
             "config resolved"
         );
 
@@ -547,6 +635,8 @@ impl Config {
             profile: profile_name,
             output_format,
             token_source,
+            no_retry_429,
+            requests_per_minute,
         })
     }
 }

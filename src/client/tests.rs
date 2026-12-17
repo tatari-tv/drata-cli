@@ -232,7 +232,101 @@ async fn retry_never_sends_once() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     let api = err.downcast_ref::<ApiError>().expect("429 surfaces as ApiError");
     assert_eq!(api.status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(err.to_string().contains("test is cooling down"), "{err}");
+    assert!(format!("{err:#}").contains("test is cooling down"), "{err:#}");
+}
+
+fn long_429() -> ResponseTemplate {
+    ResponseTemplate::new(429)
+        .insert_header("Retry-After", "120")
+        .set_body_json(serde_json::json!({"message": "slow down"}))
+}
+
+#[tokio::test]
+async fn no_retry_429_returns_429_without_sleeping() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(long_429())
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await.with_retry_429(Retry429::Never);
+    let started = std::time::Instant::now();
+    // The call itself says Default: the client-wide Never must override it.
+    let err = client
+        .send_inner(Method::GET, "/vendors", None, Retry429::Default)
+        .await
+        .unwrap_err();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "slept: {:?}",
+        started.elapsed()
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("429"), "{msg}");
+    assert!(msg.contains("Retry-After: 120s"), "{msg}");
+    let api = err.downcast_ref::<ApiError>().expect("still an ApiError");
+    assert_eq!(api.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn never_without_retry_after_header_says_absent() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(serde_json::json!({"message": "x"})))
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await.with_retry_429(Retry429::Never);
+    let err = client.get("/vendors").await.unwrap_err();
+    assert!(err.to_string().contains("Retry-After: absent"), "{err}");
+}
+
+#[tokio::test]
+async fn no_retry_429_multipart_sends_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/vendors/1/documents"))
+        .respond_with(long_429())
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await.with_retry_429(Retry429::Never);
+    let mut tmp = NamedTempFile::new().unwrap();
+    writeln!(tmp, "hello drata").unwrap();
+    let form = Multipart::single("file", tmp.path().to_path_buf());
+    let started = std::time::Instant::now();
+    let err = client.post_multipart("/vendors/1/documents", &form).await.unwrap_err();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(err.to_string().contains("Retry-After: 120s"), "{err}");
+}
+
+#[tokio::test]
+async fn exhausted_retries_report_real_send_count_and_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "0")
+                .set_body_json(serde_json::json!({})),
+        )
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await;
+    let err = client.get("/vendors").await.unwrap_err();
+
+    let sent = server.received_requests().await.unwrap().len();
+    assert_eq!(sent as u32, MAX_RETRY_ATTEMPTS + 1);
+    let msg = err.to_string();
+    assert!(msg.contains(&format!("after {sent} attempts")), "{msg}");
+    assert!(msg.contains("last Retry-After: 0s"), "{msg}");
 }
 
 #[tokio::test]
@@ -352,26 +446,6 @@ async fn stream_all_limited_writes_exactly_limit_lines() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn page_requests_are_paced_under_the_rate_limit() {
-    // Local request latency alone runs into the hundreds of ms in a debug build,
-    // so a 150ms floor is not measurable here; a 1s interval is, and the drain
-    // uses the same code path whatever the interval.
-    assert_eq!(MIN_PAGE_INTERVAL, Duration::from_millis(150));
-    let server = three_page_server("/events").await;
-    let interval = Duration::from_secs(1);
-    let client = ro_client_for_stream(&server).await.with_page_interval(interval);
-    let start = std::time::Instant::now();
-    let items = client.get_all("/events", CURSOR_SIZE_MAX).await.unwrap();
-    assert_eq!(items.len(), 6);
-    assert!(
-        start.elapsed() >= interval * 2,
-        "3 pages took {:?}, under two {:?} intervals",
-        start.elapsed(),
-        interval
-    );
-}
-
 #[test]
 fn body_fields_flatten_scalars_and_arrays() {
     let mut form = Multipart::new();
@@ -403,4 +477,89 @@ fn body_fields_refuse_null_and_objects() {
         assert!(err.contains(&format!("`{key}`")), "{err}");
     }
     assert!(Multipart::new().add_body_fields(&serde_json::json!([1])).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// The host-wide budget at the `transmit` seam
+// ---------------------------------------------------------------------------
+
+/// The tokens left in `dir`'s `drata-us` bucket.
+fn budget_tokens(dir: &std::path::Path) -> f64 {
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("drata-us.json")).unwrap()).unwrap();
+    state["tokens"].as_f64().unwrap()
+}
+
+fn budgeted(client: DrataClient, dir: &std::path::Path) -> DrataClient {
+    // 60/min: a test's few milliseconds refill a negligible sliver of a token.
+    client.with_budget(Budget::new(dir.to_path_buf(), "drata-us".into(), 60).unwrap())
+}
+
+#[tokio::test]
+async fn every_send_attempt_takes_a_budget_token_retries_included() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(cooldown_429())
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 1})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = budgeted(rw_client(&server).await, dir.path());
+
+    client.get("/vendors").await.unwrap();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    let tokens = budget_tokens(dir.path());
+    assert!(
+        (8.0..8.5).contains(&tokens),
+        "two sends from a burst of 10 left {tokens}"
+    );
+}
+
+#[tokio::test]
+async fn a_multipart_send_takes_a_budget_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/vendors/1/documents"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": 10})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = budgeted(rw_client(&server).await, dir.path());
+    let mut file = NamedTempFile::new().unwrap();
+    writeln!(file, "hello drata").unwrap();
+
+    client
+        .post_multipart("/vendors/1/documents", &Multipart::single("file", file.path()))
+        .await
+        .unwrap();
+
+    let tokens = budget_tokens(dir.path());
+    assert!(
+        (9.0..9.5).contains(&tokens),
+        "one send from a burst of 10 left {tokens}"
+    );
+}
+
+#[tokio::test]
+async fn a_budget_error_sends_nothing() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("drata-us.json");
+    std::fs::write(&state, "garbage").unwrap();
+    let client = budgeted(rw_client(&server).await, dir.path());
+
+    let err = format!("{:#}", client.get("/vendors").await.unwrap_err());
+
+    assert!(err.contains(&state.display().to_string()), "{err}");
+    assert!(
+        !err.contains("HTTP request failed"),
+        "a budget error is not a send error: {err}"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
 }

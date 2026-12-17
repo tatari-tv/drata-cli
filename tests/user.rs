@@ -27,6 +27,8 @@ fn test_config() -> Config {
         profile: "test".to_string(),
         output_format: OutputFormat::Json,
         token_source: TokenSource::CliFlag,
+        no_retry_429: false,
+        requests_per_minute: drata_cli::client::budget::DEFAULT_REQUESTS_PER_MINUTE,
     }
 }
 
@@ -72,6 +74,9 @@ async fn run_binary(server: &MockServer, argv: &[&str]) -> Output {
                 .env_remove("DRATA_PROFILE")
                 .env("XDG_CONFIG_HOME", &dir)
                 .env("XDG_DATA_HOME", &dir)
+                .env("XDG_CACHE_HOME", &dir)
+                .env_remove("DRATA_NO_RETRY_429")
+                .env_remove("DRATA_REQUESTS_PER_MINUTE")
                 .output()
                 .expect("run drata")
         }

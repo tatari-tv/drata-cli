@@ -12,16 +12,15 @@
 //! items reaches the sink, so a buffered list prints nothing on a bad page.
 //!
 //! Hardened: a repeated cursor (no forward progress) aborts, and `MAX_PAGES`
-//! caps total requests. Paced: page requests are spaced `page_interval` apart,
-//! so a large tenant (~495k assets, ~945k events) cannot outrun Drata's
-//! 500/min limit and trip the edge's multi-minute 429 block.
+//! caps total requests. Paced: every page request draws a token from the
+//! host-wide budget (`budget.rs`), so a large tenant cannot outrun Drata's
+//! per-IP limit and trip the edge's multi-minute 429 block.
 
 use super::{DrataClient, MAX_PAGES, encode_query};
 use eyre::{Context, Result, bail};
 use serde_json::{Map, Value};
 use std::collections::HashSet;
 use std::io::Write;
-use tokio::time::sleep;
 use tracing::{debug, instrument, trace};
 
 /// The spec's `size` maximum on every curated cursor list except
@@ -162,7 +161,6 @@ impl DrataClient {
             None => max_size,
         };
         let mut drain = Drain::default();
-        let mut last_page: Option<tokio::time::Instant> = None;
 
         loop {
             if limit.is_some_and(|n| drain.items >= n as u64) {
@@ -177,15 +175,6 @@ impl DrataClient {
                     drain.items
                 );
             }
-
-            if let Some(prev) = last_page {
-                let wait = self.page_interval.saturating_sub(prev.elapsed());
-                if !wait.is_zero() {
-                    trace!(wait_ms = wait.as_millis() as u64, "pacing page request");
-                    sleep(wait).await;
-                }
-            }
-            last_page = Some(tokio::time::Instant::now());
 
             let body = self.get(&page_url(path, size, cursor.as_deref())).await?;
             let (items, next) = read_page(path, page, &body)?;

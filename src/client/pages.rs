@@ -312,7 +312,7 @@ impl DrataClient {
 
     /// The one page-number loop behind `get_all_pages` and
     /// `stream_all_pages`. Checks each page with `PagedOp::check` before its
-    /// items reach `sink`, paces requests like the cursor loop, and returns
+    /// items reach `sink`, draws every request from the host-wide budget like the cursor loop, and returns
     /// (items, pages).
     async fn drain_numbered_pages<F>(&self, op: &PagedOp, path: &str, mut sink: F) -> Result<(u64, u32)>
     where
@@ -332,7 +332,6 @@ impl DrataClient {
         let mut collected: u64 = 0;
         let mut prev: Option<Vec<Value>> = None;
         let mut index: u32 = 0;
-        let mut last_page: Option<tokio::time::Instant> = None;
 
         loop {
             if index >= op.max_pages {
@@ -345,15 +344,6 @@ impl DrataClient {
                 }
                 .into());
             }
-
-            if let Some(at) = last_page {
-                let wait = self.page_interval.saturating_sub(at.elapsed());
-                if !wait.is_zero() {
-                    trace!(wait_ms = wait.as_millis() as u64, "pacing page request");
-                    tokio::time::sleep(wait).await;
-                }
-            }
-            last_page = Some(tokio::time::Instant::now());
 
             let resp = self
                 .get(&op.page_path(path, index))
