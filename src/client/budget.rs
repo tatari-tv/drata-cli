@@ -29,8 +29,12 @@ use tracing::debug;
 /// The most tokens a bucket holds, so at most this many requests go at once.
 /// A rate under this caps the burst at the rate itself.
 pub const BURST: u32 = 10;
-/// The rate every budget runs at until the rate flag lands.
+/// The rate when neither `--requests-per-minute` nor
+/// `DRATA_REQUESTS_PER_MINUTE` sets one: half Drata's documented per-IP limit,
+/// leaving room for other callers on the IP.
 pub const DEFAULT_REQUESTS_PER_MINUTE: u32 = 250;
+/// The highest rate the flag and env var accept: Drata's documented per-IP limit.
+pub const MAX_REQUESTS_PER_MINUTE: u32 = 500;
 /// How often a held lock is retried.
 const LOCK_RETRY: Duration = Duration::from_millis(50);
 /// How long a held lock is waited for before it is a named error.

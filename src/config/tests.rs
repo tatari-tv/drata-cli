@@ -62,6 +62,7 @@ fn make_cli(api_key: Option<&str>) -> Cli {
         profile: None,
         allow_writes: false,
         no_retry_429: false,
+        requests_per_minute: None,
         yes: false,
         output: None,
         log_level: None,
@@ -794,4 +795,47 @@ fn resolve_no_retry_429_flag_beats_env() {
     assert!(flag_wins);
     assert!(!resolve_no_retry_429(&make_cli(None)).unwrap());
     drop(lock);
+}
+
+#[test]
+fn parse_rate_env_accepts_1_through_500() {
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "1").unwrap(), 1);
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, " 60 ").unwrap(), 60);
+    assert_eq!(parse_rate_env(REQUESTS_PER_MINUTE_ENV, "500").unwrap(), 500);
+}
+
+#[test]
+fn parse_rate_env_rejects_out_of_range_and_garbage_as_a_usage_error() {
+    for bad in ["0", "501", "-1", "", "fast", "2.5"] {
+        let err = parse_rate_env(REQUESTS_PER_MINUTE_ENV, bad).unwrap_err();
+        assert!(err.chain().any(|e| e.is::<crate::UsageError>()), "{bad:?}: {err}");
+        assert!(err.to_string().contains(REQUESTS_PER_MINUTE_ENV), "{err}");
+    }
+}
+
+#[test]
+fn resolve_requests_per_minute_flag_beats_env_beats_default() {
+    let lock = ENV_LOCK.lock().unwrap();
+    let mut cli = make_cli(None);
+    cli.requests_per_minute = Some(60);
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var(REQUESTS_PER_MINUTE_ENV, "120") };
+    let flag = resolve_requests_per_minute(&cli).unwrap();
+    let env = resolve_requests_per_minute(&make_cli(None)).unwrap();
+    unsafe { std::env::remove_var(REQUESTS_PER_MINUTE_ENV) };
+    let default = resolve_requests_per_minute(&make_cli(None)).unwrap();
+    drop(lock);
+    assert_eq!(flag, 60);
+    assert_eq!(env, 120);
+    assert_eq!(default, DEFAULT_REQUESTS_PER_MINUTE);
+}
+
+#[test]
+fn requests_per_minute_flag_rejects_0_and_501_at_parse() {
+    for bad in ["0", "501"] {
+        let err = Cli::try_parse_from(["drata", "--requests-per-minute", bad, "auth"]).unwrap_err();
+        assert_eq!(err.exit_code(), 2, "{bad}: {err}");
+    }
+    let cli = Cli::try_parse_from(["drata", "--requests-per-minute", "500", "auth"]).unwrap();
+    assert_eq!(cli.requests_per_minute, Some(500));
 }

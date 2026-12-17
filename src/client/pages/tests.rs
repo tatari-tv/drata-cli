@@ -1,7 +1,6 @@
 #![allow(clippy::unwrap_used)]
 use super::*;
 use serde_json::json;
-use std::time::Duration;
 use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, Request, ResponseTemplate};
 
@@ -9,7 +8,6 @@ fn client(server: &MockServer) -> DrataClient {
     DrataClient::new(Backend::Safebase, "sb-key".to_string(), None, false)
         .unwrap()
         .with_base_url(server.uri())
-        .with_page_interval(Duration::ZERO)
 }
 
 /// The integer value of query parameter `name` on `req`.

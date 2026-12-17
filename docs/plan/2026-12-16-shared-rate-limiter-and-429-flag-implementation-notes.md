@@ -66,3 +66,37 @@
 
 ### Open questions
 - None.
+
+## Phase 3: the rate flag, and the old pacing removed
+### Design decisions
+- `Cli.requests_per_minute: Option<u32>` (`src/cli.rs`), `global = true`, `value_parser!(u32).range(1..=MAX_REQUESTS_PER_MINUTE)`: clap rejects 0 or 501 itself with exit 2 (`--requests-per-minute 501` prints `501 is not in 1..=500`). `after_help` gains `DRATA_REQUESTS_PER_MINUTE=<N> is --requests-per-minute <N>.`
+- `Config.requests_per_minute: u32`, resolved in `Config::load` by `resolve_requests_per_minute` (flag > `DRATA_REQUESTS_PER_MINUTE` > `DEFAULT_REQUESTS_PER_MINUTE`), before credentials load so a bad value sends nothing. `parse_rate_env` accepts a trimmed whole number from 1 to 500; anything else, empty included, is a `UsageError` naming the env var (exit 2 via the Phase 1 `main.rs` routing).
+- `src/client/budget.rs` gains `pub const MAX_REQUESTS_PER_MINUTE: u32 = 500` (Drata's documented per-IP limit), the one source for the clap range and the env check. `DEFAULT_REQUESTS_PER_MINUTE` is now the true default, no longer a stand-in.
+- `lib.rs::run` passes `config.requests_per_minute` to `Budget::new`.
+- Removed `MIN_PAGE_INTERVAL`, the `page_interval` field, `with_page_interval`, the pacing sleep and `last_page` tracking in `cursor.rs`, `next.rs`, `pages.rs` (plus their now-unused `sleep`/`Duration` imports), the three `.with_page_interval(Duration::ZERO)` test-helper calls, and `client::tests::page_requests_are_paced_under_the_rate_limit`. Its role moves to `tests/ratelimit.rs::two_processes_share_one_budget`.
+- `tests/ratelimit.rs`: a `CursorPages` responder serves an 8-page cursor list (cursor `n` -> page `n + 1`, null at 8). `two_processes_share_one_budget` runs two binaries via `tokio::join!` on a multi-thread runtime, one shared home. `unwritable_cache_fails_closed` points `XDG_CACHE_HOME` at its own `cache/` dir and puts a regular file at `cache/drata`, so the config home (also the tempdir) stays usable and the only failure is the budget dir. The helper now also clears `DRATA_REQUESTS_PER_MINUTE` from the inherited env.
+- Observed: `two_processes_share_one_budget` takes about 6s; `rg -c 'MIN_PAGE_INTERVAL|page_interval' src` returns no matches (exit 1); `drata --help | rg -c '...'` prints 6; `ls ~/.cache/drata` after `otto ci`: `No such file or directory`.
+
+### Bite checks (each broken once, seen to fail, restored)
+- `budget.acquire()` removed from `transmit` (REQUIRED): FAILED `two_processes_share_one_budget`:
+  ```
+  thread 'two_processes_share_one_budget' panicked at tests/ratelimit.rs:174:5:
+  16 requests at 60/min with a burst of 10 took 20.859167ms, under 5.5s
+  test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.02s
+  ```
+- `run` passing `DEFAULT_REQUESTS_PER_MINUTE` instead of `config.requests_per_minute` (flag not wired): FAILED `two_processes_share_one_budget` (`took 1.47338424s, under 5.5s`).
+- `parse_rate_env` range check removed (`Ok(n) => Ok(n)`): FAILED `bad_rate_exits_2` (`left: Some(1)`, `right: Some(2)`; `Budget::new` still refused the 0, but as a plain error, not a usage error).
+
+### Deviations
+- The `cursor.rs` module doc's pacing sentence (it named `page_interval`) is reworded now, not in Phase 4: the phase criterion `rg -c 'MIN_PAGE_INTERVAL|page_interval' src` requires it. It now says every page request draws a token from the host-wide budget; Phase 4 still owns the full docs pass.
+- Added `MAX_REQUESTS_PER_MINUTE` (the doc names the value 500, not an item).
+- Added `requests_per_minute` to every `Config { .. }` literal in `tests/` (as `drata_cli::client::budget::DEFAULT_REQUESTS_PER_MINUTE`) and every `Cli { .. }` literal in `src/**/tests.rs` (as `None`): mechanical, required fields.
+- Tests beyond the doc's list: `config::tests::parse_rate_env_accepts_1_through_500`, `parse_rate_env_rejects_out_of_range_and_garbage_as_a_usage_error`, `resolve_requests_per_minute_flag_beats_env_beats_default`, `requests_per_minute_flag_rejects_0_and_501_at_parse`. `bad_rate_exits_2` also asserts stderr names the flag or env var.
+
+### Tradeoffs
+- `Option<u32>` on `Cli` vs a clap `default_value = 250`: a clap default would hide whether the flag was given, and the env var must win over the default but lose to the flag.
+- `Config.requests_per_minute` vs reading the env in `run()`: same reason as Phase 1's `no_retry_429`, one resolution point at the cost of touching every test literal.
+- An empty `DRATA_REQUESTS_PER_MINUTE` is a usage error, unlike `DRATA_NO_RETRY_429` where empty means off: a boolean has a natural "off", a rate has no "unset" value short of the default, and a set-but-empty rate reads as a mistake.
+
+### Open questions
+- None.

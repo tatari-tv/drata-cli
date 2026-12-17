@@ -234,9 +234,6 @@ const DEFAULT_RETRY_DELAY_SECS: u64 = 5;
 /// capped retry landed inside the block and all three attempts were wasted.
 const MAX_RETRY_DELAY_SECS: u64 = 300;
 const REQUEST_TIMEOUT_SECS: u64 = 30;
-/// Minimum spacing between page requests in one cursor drain: 400/min, under
-/// Drata's 500/min per-IP limit with room for other calls.
-const MIN_PAGE_INTERVAL: Duration = Duration::from_millis(150);
 /// Hard cap on pages drained by cursor pagination, so a server that never
 /// returns a null cursor cannot loop forever. At a 500 page size this is 5M items.
 const MAX_PAGES: u32 = 10_000;
@@ -267,8 +264,6 @@ pub struct DrataClient {
     /// Whether the resolved credential is write-enabled. When false, every
     /// non-GET request fails closed via the write guardrail.
     allow_writes: bool,
-    /// Minimum spacing between page requests in one cursor drain.
-    page_interval: Duration,
     /// Client-wide 429 policy (`--no-retry-429`). `Never` overrides every
     /// call's own policy, multipart included; `Default` leaves each call's own.
     retry_429: Retry429,
@@ -305,7 +300,6 @@ impl DrataClient {
             base_url,
             auth,
             allow_writes,
-            page_interval: MIN_PAGE_INTERVAL,
             retry_429: Retry429::Default,
             budget: None,
         })
@@ -361,14 +355,6 @@ impl DrataClient {
             .build()
             .context("Failed to build HTTP client")?;
         Ok(self)
-    }
-
-    /// Override the page pacing interval. A test seam: a long interval makes
-    /// pacing measurable over local request latency.
-    #[cfg(test)]
-    pub(crate) fn with_page_interval(mut self, interval: Duration) -> Self {
-        self.page_interval = interval;
-        self
     }
 
     /// The API this client talks to.

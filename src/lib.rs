@@ -236,7 +236,7 @@ pub async fn run(cli: &Cli, config: &Config, confirm: ConfirmFn) -> Result<()> {
     .with_budget(Budget::new(
         Budget::default_dir()?,
         client::budget::key(config.backend, config.region.as_deref()),
-        client::budget::DEFAULT_REQUESTS_PER_MINUTE,
+        config.requests_per_minute,
     )?);
     dispatch(cli, &client, config, &confirm).await
 }

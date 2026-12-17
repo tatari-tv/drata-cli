@@ -332,7 +332,6 @@ impl DrataClient {
         let mut collected: u64 = 0;
         let mut prev: Option<Vec<Value>> = None;
         let mut index: u32 = 0;
-        let mut last_page: Option<tokio::time::Instant> = None;
 
         loop {
             if index >= op.max_pages {
@@ -345,15 +344,6 @@ impl DrataClient {
                 }
                 .into());
             }
-
-            if let Some(at) = last_page {
-                let wait = self.page_interval.saturating_sub(at.elapsed());
-                if !wait.is_zero() {
-                    trace!(wait_ms = wait.as_millis() as u64, "pacing page request");
-                    tokio::time::sleep(wait).await;
-                }
-            }
-            last_page = Some(tokio::time::Instant::now());
 
             let resp = self
                 .get(&op.page_path(path, index))

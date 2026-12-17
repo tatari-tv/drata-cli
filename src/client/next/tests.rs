@@ -2,7 +2,6 @@
 use super::*;
 use crate::backend::Backend;
 use serde_json::json;
-use std::time::Duration;
 use wiremock::matchers::{method, path, query_param, query_param_is_missing};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
@@ -12,7 +11,6 @@ fn client(server: &MockServer) -> DrataClient {
     DrataClient::new(Backend::Drata, "k".to_string(), Some("us"), false)
         .unwrap()
         .with_base_url(server.uri())
-        .with_page_interval(Duration::ZERO)
 }
 
 #[test]

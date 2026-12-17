@@ -63,6 +63,7 @@ fn test_config() -> Config {
         output_format: OutputFormat::Json,
         token_source: TokenSource::CliFlag,
         no_retry_429: false,
+        requests_per_minute: drata_cli::client::budget::DEFAULT_REQUESTS_PER_MINUTE,
     }
 }
 

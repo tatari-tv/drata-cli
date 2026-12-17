@@ -17,7 +17,6 @@ use super::{DrataClient, MAX_PAGES, encode_query};
 use eyre::{Result, bail};
 use serde_json::Value;
 use std::collections::HashSet;
-use tokio::time::sleep;
 use tracing::{debug, instrument, trace};
 
 /// What one page says about the next: another token, or the end.
@@ -81,7 +80,6 @@ impl DrataClient {
         let mut seen: HashSet<String> = HashSet::new();
         let mut pages = 0u32;
         let mut items = 0u64;
-        let mut last_page: Option<tokio::time::Instant> = None;
 
         loop {
             pages += 1;
@@ -91,15 +89,6 @@ impl DrataClient {
                      without a final page"
                 );
             }
-            if let Some(prev) = last_page {
-                let wait = self.page_interval.saturating_sub(prev.elapsed());
-                if !wait.is_zero() {
-                    trace!(wait_ms = wait.as_millis() as u64, "pacing page request");
-                    sleep(wait).await;
-                }
-            }
-            last_page = Some(tokio::time::Instant::now());
-
             let body = self.get(&page_url(path, size, token.as_deref())).await?;
             let (page_items, next) = read_page(path, pages, &body)?;
             trace!(page = pages, items = page_items.len(), "draining nextPage page");

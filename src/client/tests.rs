@@ -446,26 +446,6 @@ async fn stream_all_limited_writes_exactly_limit_lines() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
 }
 
-#[tokio::test]
-async fn page_requests_are_paced_under_the_rate_limit() {
-    // Local request latency alone runs into the hundreds of ms in a debug build,
-    // so a 150ms floor is not measurable here; a 1s interval is, and the drain
-    // uses the same code path whatever the interval.
-    assert_eq!(MIN_PAGE_INTERVAL, Duration::from_millis(150));
-    let server = three_page_server("/events").await;
-    let interval = Duration::from_secs(1);
-    let client = ro_client_for_stream(&server).await.with_page_interval(interval);
-    let start = std::time::Instant::now();
-    let items = client.get_all("/events", CURSOR_SIZE_MAX).await.unwrap();
-    assert_eq!(items.len(), 6);
-    assert!(
-        start.elapsed() >= interval * 2,
-        "3 pages took {:?}, under two {:?} intervals",
-        start.elapsed(),
-        interval
-    );
-}
-
 #[test]
 fn body_fields_flatten_scalars_and_arrays() {
     let mut form = Multipart::new();

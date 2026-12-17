@@ -23,6 +23,7 @@
 
 use crate::backend::Backend;
 use crate::cli::{Cli, OutputFormat};
+use crate::client::budget::{DEFAULT_REQUESTS_PER_MINUTE, MAX_REQUESTS_PER_MINUTE};
 use eyre::{Context, Result, bail, eyre};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -512,6 +513,9 @@ pub struct Config {
     /// `--no-retry-429` / `DRATA_NO_RETRY_429`: a 429 is an immediate, named
     /// error instead of a `Retry-After` sleep.
     pub no_retry_429: bool,
+    /// `--requests-per-minute` / `DRATA_REQUESTS_PER_MINUTE`: the host-wide
+    /// budget's rate, 1 to `MAX_REQUESTS_PER_MINUTE`.
+    pub requests_per_minute: u32,
 }
 
 /// Env var that turns on `--no-retry-429`.
@@ -526,6 +530,33 @@ fn resolve_no_retry_429(cli: &Cli) -> Result<bool> {
     match std::env::var(NO_RETRY_429_ENV) {
         Ok(v) => parse_bool_env(NO_RETRY_429_ENV, &v),
         Err(_) => Ok(false),
+    }
+}
+
+/// Env var that sets `--requests-per-minute`.
+pub const REQUESTS_PER_MINUTE_ENV: &str = "DRATA_REQUESTS_PER_MINUTE";
+
+/// Resolve the budget rate: `--requests-per-minute` (clap already checked its
+/// range), else `DRATA_REQUESTS_PER_MINUTE`, else `DEFAULT_REQUESTS_PER_MINUTE`.
+fn resolve_requests_per_minute(cli: &Cli) -> Result<u32> {
+    if let Some(n) = cli.requests_per_minute {
+        return Ok(n);
+    }
+    match std::env::var(REQUESTS_PER_MINUTE_ENV) {
+        Ok(v) => parse_rate_env(REQUESTS_PER_MINUTE_ENV, &v),
+        Err(_) => Ok(DEFAULT_REQUESTS_PER_MINUTE),
+    }
+}
+
+/// An env rate: a whole number from 1 to `MAX_REQUESTS_PER_MINUTE`. Anything
+/// else, empty included, is a `UsageError` (exit 2): there is no unlimited
+/// budget and no silent default for a value that was set.
+fn parse_rate_env(name: &str, value: &str) -> Result<u32> {
+    match value.trim().parse::<u32>() {
+        Ok(n) if (1..=MAX_REQUESTS_PER_MINUTE).contains(&n) => Ok(n),
+        _ => Err(eyre::Report::new(crate::UsageError(format!(
+            "{name}={value:?} is not a rate: use a whole number from 1 to {MAX_REQUESTS_PER_MINUTE}"
+        )))),
     }
 }
 
@@ -551,6 +582,7 @@ impl Config {
         debug!(%backend, "Config::load");
         check_region_scope(cli, backend)?;
         let no_retry_429 = resolve_no_retry_429(cli)?;
+        let requests_per_minute = resolve_requests_per_minute(cli)?;
         let creds = Credentials::load()?;
         let profile_name = selected_profile(cli);
         let selected = creds.profiles.get(&profile_name);
@@ -579,6 +611,7 @@ impl Config {
             ?region,
             allow_writes,
             ?token_source,
+            requests_per_minute,
             "config resolved"
         );
 
@@ -591,6 +624,7 @@ impl Config {
             output_format,
             token_source,
             no_retry_429,
+            requests_per_minute,
         })
     }
 }

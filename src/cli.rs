@@ -67,6 +67,7 @@ pub use vendor::*;
     after_help = "Credentials: ~/.config/drata/credentials.json (profiles), \
                   or DRATA_API_KEY / DRATA_REGION / DRATA_PROFILE env vars, or --api-key.\n\
                   DRATA_NO_RETRY_429=1 is --no-retry-429.\n\
+                  DRATA_REQUESTS_PER_MINUTE=<N> is --requests-per-minute <N>.\n\
                   SafeBase has its own credential: `drata safebase login`, or SAFEBASE_API_KEY.\n\
                   Logs: ~/.local/share/drata/logs/drata.log"
 )]
@@ -101,6 +102,15 @@ pub struct Cli {
     /// sleeping and retrying (env DRATA_NO_RETRY_429)
     #[arg(long = "no-retry-429", global = true)]
     pub no_retry_429: bool,
+
+    /// Requests per minute this host's drata processes share, per backend
+    /// and region, 1 to 500 (env DRATA_REQUESTS_PER_MINUTE; default 250)
+    #[arg(
+        long = "requests-per-minute",
+        global = true,
+        value_parser = clap::value_parser!(u32).range(1..=i64::from(crate::client::budget::MAX_REQUESTS_PER_MINUTE))
+    )]
+    pub requests_per_minute: Option<u32>,
 
     /// Output format
     #[arg(long, value_enum, global = true)]
