@@ -61,6 +61,7 @@ fn make_cli(api_key: Option<&str>) -> Cli {
         region: None,
         profile: None,
         allow_writes: false,
+        no_retry_429: false,
         yes: false,
         output: None,
         log_level: None,
@@ -730,4 +731,35 @@ fn auth_flags_apply_to_drata_lines_only() {
     assert_eq!(diag.safebase.token_source, TokenSource::EnvVar);
     assert!(!diag.safebase.allow_writes, "--allow-writes is Drata's on auth/whoami");
     drop(env);
+}
+
+#[test]
+fn parse_bool_env_accepts_on_and_off_spellings() {
+    for on in ["1", "true", "TRUE", " True "] {
+        assert!(parse_bool_env("X", on).unwrap(), "{on:?}");
+    }
+    for off in ["0", "false", "False", ""] {
+        assert!(!parse_bool_env("X", off).unwrap(), "{off:?}");
+    }
+}
+
+#[test]
+fn parse_bool_env_rejects_anything_else_as_a_usage_error() {
+    let err = parse_bool_env("DRATA_NO_RETRY_429", "maybe").unwrap_err();
+    assert!(err.chain().any(|e| e.is::<crate::UsageError>()));
+    assert!(err.to_string().contains("DRATA_NO_RETRY_429"), "{err}");
+}
+
+#[test]
+fn resolve_no_retry_429_flag_beats_env() {
+    let lock = ENV_LOCK.lock().unwrap();
+    let mut cli = make_cli(None);
+    cli.no_retry_429 = true;
+    // SAFETY: serialized by ENV_LOCK.
+    unsafe { std::env::set_var(NO_RETRY_429_ENV, "0") };
+    let flag_wins = resolve_no_retry_429(&cli).unwrap();
+    unsafe { std::env::remove_var(NO_RETRY_429_ENV) };
+    assert!(flag_wins);
+    assert!(!resolve_no_retry_429(&make_cli(None)).unwrap());
+    drop(lock);
 }

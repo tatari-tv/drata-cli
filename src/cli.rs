@@ -66,6 +66,7 @@ pub use vendor::*;
     version = env!("BUILD_VERSION"),
     after_help = "Credentials: ~/.config/drata/credentials.json (profiles), \
                   or DRATA_API_KEY / DRATA_REGION / DRATA_PROFILE env vars, or --api-key.\n\
+                  DRATA_NO_RETRY_429=1 is --no-retry-429.\n\
                   SafeBase has its own credential: `drata safebase login`, or SAFEBASE_API_KEY.\n\
                   Logs: ~/.local/share/drata/logs/drata.log"
 )]
@@ -95,6 +96,11 @@ pub struct Cli {
     /// Bypass confirmation prompts for mutating operations (POST/PUT/PATCH/DELETE)
     #[arg(long, global = true)]
     pub yes: bool,
+
+    /// Fail at once on an HTTP 429, naming its Retry-After, instead of
+    /// sleeping and retrying (env DRATA_NO_RETRY_429)
+    #[arg(long = "no-retry-429", global = true)]
+    pub no_retry_429: bool,
 
     /// Output format
     #[arg(long, value_enum, global = true)]

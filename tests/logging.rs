@@ -54,6 +54,7 @@ fn test_config() -> Config {
         profile: "test".to_string(),
         output_format: OutputFormat::Json,
         token_source: TokenSource::CliFlag,
+        no_retry_429: false,
     }
 }
 

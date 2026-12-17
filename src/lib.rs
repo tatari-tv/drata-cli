@@ -226,7 +226,12 @@ pub async fn run(cli: &Cli, config: &Config, confirm: ConfirmFn) -> Result<()> {
         config.api_key.clone(),
         config.region.as_deref(),
         config.allow_writes,
-    )?;
+    )?
+    .with_retry_429(if config.no_retry_429 {
+        client::Retry429::Never
+    } else {
+        client::Retry429::Default
+    });
     dispatch(cli, &client, config, &confirm).await
 }
 

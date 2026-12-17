@@ -232,7 +232,101 @@ async fn retry_never_sends_once() {
     assert_eq!(server.received_requests().await.unwrap().len(), 1);
     let api = err.downcast_ref::<ApiError>().expect("429 surfaces as ApiError");
     assert_eq!(api.status, StatusCode::TOO_MANY_REQUESTS);
-    assert!(err.to_string().contains("test is cooling down"), "{err}");
+    assert!(format!("{err:#}").contains("test is cooling down"), "{err:#}");
+}
+
+fn long_429() -> ResponseTemplate {
+    ResponseTemplate::new(429)
+        .insert_header("Retry-After", "120")
+        .set_body_json(serde_json::json!({"message": "slow down"}))
+}
+
+#[tokio::test]
+async fn no_retry_429_returns_429_without_sleeping() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(long_429())
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await.with_retry_429(Retry429::Never);
+    let started = std::time::Instant::now();
+    // The call itself says Default: the client-wide Never must override it.
+    let err = client
+        .send_inner(Method::GET, "/vendors", None, Retry429::Default)
+        .await
+        .unwrap_err();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(
+        started.elapsed() < Duration::from_secs(2),
+        "slept: {:?}",
+        started.elapsed()
+    );
+    let msg = err.to_string();
+    assert!(msg.contains("429"), "{msg}");
+    assert!(msg.contains("Retry-After: 120s"), "{msg}");
+    let api = err.downcast_ref::<ApiError>().expect("still an ApiError");
+    assert_eq!(api.status, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn never_without_retry_after_header_says_absent() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(ResponseTemplate::new(429).set_body_json(serde_json::json!({"message": "x"})))
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await.with_retry_429(Retry429::Never);
+    let err = client.get("/vendors").await.unwrap_err();
+    assert!(err.to_string().contains("Retry-After: absent"), "{err}");
+}
+
+#[tokio::test]
+async fn no_retry_429_multipart_sends_once() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/vendors/1/documents"))
+        .respond_with(long_429())
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await.with_retry_429(Retry429::Never);
+    let mut tmp = NamedTempFile::new().unwrap();
+    writeln!(tmp, "hello drata").unwrap();
+    let form = Multipart::single("file", tmp.path().to_path_buf());
+    let started = std::time::Instant::now();
+    let err = client.post_multipart("/vendors/1/documents", &form).await.unwrap_err();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 1);
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(err.to_string().contains("Retry-After: 120s"), "{err}");
+}
+
+#[tokio::test]
+async fn exhausted_retries_report_real_send_count_and_retry_after() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(
+            ResponseTemplate::new(429)
+                .insert_header("Retry-After", "0")
+                .set_body_json(serde_json::json!({})),
+        )
+        .mount(&server)
+        .await;
+
+    let client = rw_client(&server).await;
+    let err = client.get("/vendors").await.unwrap_err();
+
+    let sent = server.received_requests().await.unwrap().len();
+    assert_eq!(sent as u32, MAX_RETRY_ATTEMPTS + 1);
+    let msg = err.to_string();
+    assert!(msg.contains(&format!("after {sent} attempts")), "{msg}");
+    assert!(msg.contains("last Retry-After: 0s"), "{msg}");
 }
 
 #[tokio::test]

@@ -497,6 +497,36 @@ pub struct Config {
     pub profile: String,
     pub output_format: OutputFormat,
     pub token_source: TokenSource,
+    /// `--no-retry-429` / `DRATA_NO_RETRY_429`: a 429 is an immediate, named
+    /// error instead of a `Retry-After` sleep.
+    pub no_retry_429: bool,
+}
+
+/// Env var that turns on `--no-retry-429`.
+pub const NO_RETRY_429_ENV: &str = "DRATA_NO_RETRY_429";
+
+/// Resolve `--no-retry-429`: the flag wins, else `DRATA_NO_RETRY_429`. See
+/// `parse_bool_env` for the accepted values.
+fn resolve_no_retry_429(cli: &Cli) -> Result<bool> {
+    if cli.no_retry_429 {
+        return Ok(true);
+    }
+    match std::env::var(NO_RETRY_429_ENV) {
+        Ok(v) => parse_bool_env(NO_RETRY_429_ENV, &v),
+        Err(_) => Ok(false),
+    }
+}
+
+/// An env boolean: `1`/`true` on; `0`/`false`/empty off, case-insensitive.
+/// Anything else is a `UsageError` (exit 2), never a silent default.
+fn parse_bool_env(name: &str, value: &str) -> Result<bool> {
+    match value.trim().to_ascii_lowercase().as_str() {
+        "1" | "true" => Ok(true),
+        "0" | "false" | "" => Ok(false),
+        other => Err(eyre::Report::new(crate::UsageError(format!(
+            "{name}={other:?} is not a boolean: use 1, true, 0 or false"
+        )))),
+    }
 }
 
 impl Config {
@@ -508,6 +538,7 @@ impl Config {
     pub fn load(cli: &Cli, backend: Backend) -> Result<Self> {
         debug!(%backend, "Config::load");
         check_region_scope(cli, backend)?;
+        let no_retry_429 = resolve_no_retry_429(cli)?;
         let creds = Credentials::load()?;
         let profile_name = selected_profile(cli);
         let selected = creds.profiles.get(&profile_name);
@@ -547,6 +578,7 @@ impl Config {
             profile: profile_name,
             output_format,
             token_source,
+            no_retry_429,
         })
     }
 }

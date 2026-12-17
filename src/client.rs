@@ -268,6 +268,9 @@ pub struct DrataClient {
     allow_writes: bool,
     /// Minimum spacing between page requests in one cursor drain.
     page_interval: Duration,
+    /// Client-wide 429 policy (`--no-retry-429`). `Never` overrides every
+    /// call's own policy, multipart included; `Default` leaves each call's own.
+    retry_429: Retry429,
 }
 
 impl DrataClient {
@@ -298,7 +301,25 @@ impl DrataClient {
             auth,
             allow_writes,
             page_interval: MIN_PAGE_INTERVAL,
+            retry_429: Retry429::Default,
         })
+    }
+
+    /// Set the client-wide 429 policy. `Never` makes every request, multipart
+    /// included, fail at once on a 429 with the `Retry-After` named.
+    pub fn with_retry_429(mut self, retry_429: Retry429) -> Self {
+        self.retry_429 = retry_429;
+        self
+    }
+
+    /// The policy one request runs under: `Never` if the call or the client
+    /// says `Never`, else `Default`.
+    fn effective_retry(&self, call: Retry429) -> Retry429 {
+        if call == Retry429::Never || self.retry_429 == Retry429::Never {
+            Retry429::Never
+        } else {
+            Retry429::Default
+        }
     }
 
     /// Override the base URL. The wiremock test seam.
@@ -427,6 +448,7 @@ impl DrataClient {
     async fn send_inner(&self, method: Method, path: &str, body: Option<Value>, retry: Retry429) -> Result<Value> {
         self.require_writes(method.as_str(), path)?;
 
+        let retry = self.effective_retry(retry);
         let url = format!("{}{}", self.base_url, path);
         let mut attempts = 0u32;
 
@@ -449,7 +471,10 @@ impl DrataClient {
 
             if status == StatusCode::TOO_MANY_REQUESTS && retry == Retry429::Default {
                 if attempts > MAX_RETRY_ATTEMPTS {
-                    bail!("Rate limited after {} attempts", MAX_RETRY_ATTEMPTS);
+                    bail!(
+                        "rate limited (HTTP 429) after {attempts} attempts, last Retry-After: {}",
+                        retry_after_display(&resp)
+                    );
                 }
                 let delay = retry_delay(resp.headers().get("Retry-After").and_then(|v| v.to_str().ok()));
                 announce_retry(delay, attempts);
@@ -461,7 +486,7 @@ impl DrataClient {
             // debug! (not warn!) on failure: this path also fires for the 404s
             // that `try_get` deliberately swallows as "not found", so warning
             // here would cry wolf on every expected-miss lookup.
-            return self.read_response(&method, &url, resp).await;
+            return self.read_unretried(&method, &url, resp).await;
         }
     }
 
@@ -503,6 +528,7 @@ impl DrataClient {
             });
         }
 
+        let retry = self.effective_retry(Retry429::Default);
         let url = format!("{}{}", self.base_url, path);
         let mut attempts = 0u32;
 
@@ -533,9 +559,12 @@ impl DrataClient {
 
             let status = resp.status();
 
-            if status == StatusCode::TOO_MANY_REQUESTS {
+            if status == StatusCode::TOO_MANY_REQUESTS && retry == Retry429::Default {
                 if attempts > MAX_RETRY_ATTEMPTS {
-                    bail!("Rate limited after {} attempts (multipart)", MAX_RETRY_ATTEMPTS);
+                    bail!(
+                        "rate limited (HTTP 429) after {attempts} attempts (multipart), last Retry-After: {}",
+                        retry_after_display(&resp)
+                    );
                 }
                 let delay = retry_delay(resp.headers().get("Retry-After").and_then(|v| v.to_str().ok()));
                 announce_retry(delay, attempts);
@@ -549,8 +578,24 @@ impl DrataClient {
                 continue;
             }
 
-            return self.read_response(&method, &url, resp).await;
+            return self.read_unretried(&method, &url, resp).await;
         }
+    }
+
+    /// Read a response that is not going to be retried. A 429 here (policy
+    /// `Never`) keeps its `ApiError`, wrapped with the status and the
+    /// server's `Retry-After` so the failure names itself; the header is read
+    /// before `read_response` consumes the response.
+    async fn read_unretried(&self, method: &Method, url: &str, resp: reqwest::Response) -> Result<Value> {
+        if resp.status() != StatusCode::TOO_MANY_REQUESTS {
+            return self.read_response(method, url, resp).await;
+        }
+        let retry_after = retry_after_display(&resp);
+        self.read_response(method, url, resp).await.map_err(|e| {
+            e.wrap_err(format!(
+                "rate limited (HTTP 429), Retry-After: {retry_after}, not retried"
+            ))
+        })
     }
 
     /// POST a multipart/form-data request. Convenience wrapper around
@@ -691,6 +736,15 @@ fn retry_delay(retry_after: Option<&str>) -> u64 {
         .and_then(|s| s.trim().parse::<u64>().ok())
         .unwrap_or(DEFAULT_RETRY_DELAY_SECS)
         .min(MAX_RETRY_DELAY_SECS)
+}
+
+/// The response's `Retry-After` for an error message: `<value>s` when the
+/// header is present (the server sends integer seconds), else `absent`.
+fn retry_after_display(resp: &reqwest::Response) -> String {
+    match resp.headers().get("Retry-After").and_then(|v| v.to_str().ok()) {
+        Some(v) => format!("{}s", v.trim()),
+        None => "absent".to_string(),
+    }
 }
 
 /// A 429 wait can run minutes; the `warn!` goes only to the log file, so say
