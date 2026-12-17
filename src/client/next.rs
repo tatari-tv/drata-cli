@@ -70,8 +70,8 @@ impl DrataClient {
     }
 
     /// The one `nextPage` loop: hands each item to `sink`, follows tokens
-    /// until a page has none, and returns (items, pages). Paced and capped like
-    /// `drain_pages`.
+    /// until a page has none, and returns (items, pages). Every request draws from the
+    /// host-wide budget, and the loop is capped like `drain_pages`.
     pub(crate) async fn drain_next_page<F>(&self, path: &str, size: u32, mut sink: F) -> Result<(u64, u32)>
     where
         F: FnMut(&Value) -> Result<()>,

@@ -100,3 +100,18 @@
 
 ### Open questions
 - None.
+
+## Phase 4: docs
+### Design decisions
+- README pacing paragraph split in two: the host-wide budget (shared bucket per backend and region, XDG cache file, `--requests-per-minute` / `DRATA_REQUESTS_PER_MINUTE`, one-host-only, fail closed) and the 429 behavior (`MAX_RETRY_DELAY_SECS`, `--no-retry-429` / `DRATA_NO_RETRY_429`). Names symbols and flags, no numbers, per the durable-doc rule.
+- `src/client/next.rs` and `src/client/pages.rs` doc comments no longer say "paced"; they say every request draws from the host-wide budget.
+
+### Deviations
+- Also removed the tenant sizes and the 500/min figure from the `cursor.rs` module doc: numbers that drift, not required by the criteria.
+- No comment in `src/` described the budget as fixed "spacing"; `budget.rs` already says burst-then-refill, so nothing to change there.
+
+### Tradeoffs
+- Stating the burst-then-refill behavior in the README without the burst size vs naming `BURST`: the constant is internal to `budget.rs`, and the README points at that file.
+
+### Open questions
+- None.

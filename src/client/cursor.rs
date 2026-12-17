@@ -13,9 +13,8 @@
 //!
 //! Hardened: a repeated cursor (no forward progress) aborts, and `MAX_PAGES`
 //! caps total requests. Paced: every page request draws a token from the
-//! host-wide budget (`budget.rs`), so a large tenant (~495k assets, ~945k
-//! events) cannot outrun Drata's 500/min limit and trip the edge's
-//! multi-minute 429 block.
+//! host-wide budget (`budget.rs`), so a large tenant cannot outrun Drata's
+//! per-IP limit and trip the edge's multi-minute 429 block.
 
 use super::{DrataClient, MAX_PAGES, encode_query};
 use eyre::{Context, Result, bail};

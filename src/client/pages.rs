@@ -312,7 +312,7 @@ impl DrataClient {
 
     /// The one page-number loop behind `get_all_pages` and
     /// `stream_all_pages`. Checks each page with `PagedOp::check` before its
-    /// items reach `sink`, paces requests like the cursor loop, and returns
+    /// items reach `sink`, draws every request from the host-wide budget like the cursor loop, and returns
     /// (items, pages).
     async fn drain_numbered_pages<F>(&self, op: &PagedOp, path: &str, mut sink: F) -> Result<(u64, u32)>
     where
