@@ -27,3 +27,42 @@
 
 ### Open questions
 - None.
+
+## Phase 2: the bucket, its file store, and the seam
+### Design decisions
+- `take`, `State`, `Decision`, `burst`: `src/client/budget.rs`. Pure, clock as `now_ms`. Refill and wait multiply before dividing (`elapsed * per_minute / 60_000`, `(1 - tokens) * 60_000 / per_minute`), so a whole-token wait is exact (240ms at 250/min) and not 241ms from float error. A backward clock refills nothing and re-anchors `at_ms = now_ms`; the wait is floored at 1ms.
+- `Budget::acquire` -> `draw` -> `lock` + `take_locked`: `create_dir_all` on every draw (lazy: nothing touches disk before the first send), sibling `<key>.lock` opened `create, truncate(false)`, std `File::try_lock` retried every 50ms on `WouldBlock` only, a named error after 10s, any other lock error immediate. Explicit `unlock()` before returning, so the `Wait` sleep (with a debug log of key, rate, wait) runs outside the lock.
+- `Budget::write_state`: temp file `<key>.json.tmp` in the same dir, `write_all`, `sync_all`, `rename`. A fixed temp name is safe because only the lock holder writes. Nothing is written on `Wait`.
+- `read_state`: missing file is a full bucket; a parse failure, or a negative or non-finite `tokens`, is `budget state <path> is corrupt: <why>; delete it to reset the budget`, and the file is left untouched. `State` is `deny_unknown_fields`, kebab-case (`at-ms`).
+- `budget::key(backend, region)`: `drata-<region lowercased>` (default `us`) or `safebase`. `Budget::default_dir()`: `xdg_cache_dir()/drata/budget`, an error when neither `XDG_CACHE_HOME` nor `HOME` resolves (fail closed, never "no budget").
+- `config::xdg_cache_dir`: twin of `xdg_config_dir`/`xdg_data_dir` (absolute `XDG_CACHE_HOME`, else `$HOME/.cache`).
+- `DrataClient::transmit(req, failure)`: the one `.send()` site for both `send_inner` and `send_multipart`, called once per attempt so retries cost a token. A budget error returns as is; only a send error gets the `HTTP request failed` / `Multipart HTTP request failed` context. `with_budget` sets the `budget: Option<Budget>` field (None by default).
+- `lib.rs::run` attaches `Budget::new(Budget::default_dir()?, key(config.backend, config.region), DEFAULT_REQUESTS_PER_MINUTE)` after `DrataClient::new`, so the region is already validated by `backend.base_url` before it becomes a file name.
+- Every binary-test helper that sets `XDG_CONFIG_HOME` now also sets `XDG_CACHE_HOME` to its tempdir (14 files; `tests/ratelimit.rs` already did). `tests/ratelimit.rs` gained `run_binary_in` so a test can read what a run left in its home.
+- `ls ~/.cache/drata` after `otto ci`: `No such file or directory`, as before the phase.
+
+### Bite checks (each broken once, seen to fail, restored)
+- Corrupt state read as a full bucket (`unwrap_or(State{..})` in `read_state`): FAILED `corrupt_state_is_an_error_not_unlimited`.
+- State never persisted (`rename` replaced by removing the temp file): FAILED `two_budgets_on_one_dir_share_the_bucket` (left: 20, right: 10).
+- Persona's `at_ms = max(at_ms, now_ms)` in place of the re-anchor: FAILED `a_clock_moved_back_refills_nothing_and_re_anchors`.
+- Burst ignores the rate (always 10): FAILED `a_rate_of_5_per_minute_has_a_burst_of_5` (left: 10.0, right: 5.0).
+- `WouldBlock` treated as an immediate error: FAILED `a_held_lock_is_waited_for_not_an_error`.
+- `acquire` removed from `transmit`: FAILED `a_multipart_send_takes_a_budget_token`, `a_budget_error_sends_nothing`, and binary `run_attaches_the_budget` (no budget dir).
+- `transmit` only on the first attempt, plain `send` on retries: FAILED `every_send_attempt_takes_a_budget_token_retries_included`.
+- `xdg_cache_dir` falling back to `.cachex`: FAILED `test_xdg_cache_dir_honors_env_and_falls_back`.
+
+### Deviations
+- `transmit` takes a `failure: &'static str` label besides the request: same effect, correct seam. Without it a budget error would be wrapped as `HTTP request failed`, which names a send that never happened.
+- `Budget::new` returns `Result` (the doc shows a plain struct): it rejects a rate of 0 (would never admit, and there is no unlimited budget) and a key that is not a plain file name.
+- Added `Budget::default_dir`, `budget::key`, and the public constants `BURST` and `DEFAULT_REQUESTS_PER_MINUTE` (the doc names the values, not the items). `DEFAULT_REQUESTS_PER_MINUTE` is the Phase 2 stand-in the Phase 3 flag replaces.
+- `take` returns `Decision` and mutates `State` exactly as specified; `State`/`Decision`/`take` are `pub(crate)`.
+- Tests beyond the doc's list: `a_partial_refill_admits_only_whole_tokens`, `a_wait_is_never_zero`, `key_lowercases_the_region_and_names_safebase`, `new_rejects_a_zero_rate_and_a_path_key`, `acquire_creates_the_dir_and_writes_the_state`, `negative_tokens_are_corrupt`, `a_held_lock_is_waited_for_not_an_error`, the three `client::tests` seam tests, and `test_xdg_cache_dir_honors_env_and_falls_back`.
+- `MIN_PAGE_INTERVAL` and the page pacing are untouched (Phase 3), so in this phase a drain is paced by both.
+
+### Tradeoffs
+- Lock retry sleeps with `tokio::time::sleep` vs a blocking `std::thread::sleep`: async, so a waiting process does not block its runtime thread; same 50ms cadence.
+- `create_dir_all` on every draw vs once per `Budget`: one cheap syscall per request, and a dir deleted mid-run is recreated rather than failing.
+- `two_budgets_on_one_dir_share_the_bucket` counts admissions in a 500ms window at 60/min (next token 1s after the burst) rather than with a fake clock: it exercises the real lock and file, and the window leaves 500ms of slack either side.
+
+### Open questions
+- None.

@@ -498,3 +498,88 @@ fn body_fields_refuse_null_and_objects() {
     }
     assert!(Multipart::new().add_body_fields(&serde_json::json!([1])).is_err());
 }
+
+// ---------------------------------------------------------------------------
+// The host-wide budget at the `transmit` seam
+// ---------------------------------------------------------------------------
+
+/// The tokens left in `dir`'s `drata-us` bucket.
+fn budget_tokens(dir: &std::path::Path) -> f64 {
+    let state: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("drata-us.json")).unwrap()).unwrap();
+    state["tokens"].as_f64().unwrap()
+}
+
+fn budgeted(client: DrataClient, dir: &std::path::Path) -> DrataClient {
+    // 60/min: a test's few milliseconds refill a negligible sliver of a token.
+    client.with_budget(Budget::new(dir.to_path_buf(), "drata-us".into(), 60).unwrap())
+}
+
+#[tokio::test]
+async fn every_send_attempt_takes_a_budget_token_retries_included() {
+    let server = MockServer::start().await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(cooldown_429())
+        .up_to_n_times(1)
+        .mount(&server)
+        .await;
+    Mock::given(method("GET"))
+        .and(path("/vendors"))
+        .respond_with(ResponseTemplate::new(200).set_body_json(serde_json::json!({"id": 1})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = budgeted(rw_client(&server).await, dir.path());
+
+    client.get("/vendors").await.unwrap();
+
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+    let tokens = budget_tokens(dir.path());
+    assert!(
+        (8.0..8.5).contains(&tokens),
+        "two sends from a burst of 10 left {tokens}"
+    );
+}
+
+#[tokio::test]
+async fn a_multipart_send_takes_a_budget_token() {
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .and(path("/vendors/1/documents"))
+        .respond_with(ResponseTemplate::new(201).set_body_json(serde_json::json!({"id": 10})))
+        .mount(&server)
+        .await;
+    let dir = tempfile::tempdir().unwrap();
+    let client = budgeted(rw_client(&server).await, dir.path());
+    let mut file = NamedTempFile::new().unwrap();
+    writeln!(file, "hello drata").unwrap();
+
+    client
+        .post_multipart("/vendors/1/documents", &Multipart::single("file", file.path()))
+        .await
+        .unwrap();
+
+    let tokens = budget_tokens(dir.path());
+    assert!(
+        (9.0..9.5).contains(&tokens),
+        "one send from a burst of 10 left {tokens}"
+    );
+}
+
+#[tokio::test]
+async fn a_budget_error_sends_nothing() {
+    let server = MockServer::start().await;
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("drata-us.json");
+    std::fs::write(&state, "garbage").unwrap();
+    let client = budgeted(rw_client(&server).await, dir.path());
+
+    let err = format!("{:#}", client.get("/vendors").await.unwrap_err());
+
+    assert!(err.contains(&state.display().to_string()), "{err}");
+    assert!(
+        !err.contains("HTTP request failed"),
+        "a budget error is not a send error: {err}"
+    );
+    assert_eq!(server.received_requests().await.unwrap().len(), 0);
+}

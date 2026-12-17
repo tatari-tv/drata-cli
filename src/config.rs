@@ -66,6 +66,18 @@ pub fn xdg_data_dir() -> Option<PathBuf> {
     dirs::home_dir().map(|h| h.join(".local").join("share"))
 }
 
+/// XDG cache dir, honoring `$XDG_CACHE_HOME` and falling back to `$HOME/.cache`.
+/// Same macOS rationale as `xdg_config_dir`. Holds the request budget's state.
+pub fn xdg_cache_dir() -> Option<PathBuf> {
+    if let Ok(dir) = std::env::var("XDG_CACHE_HOME") {
+        let path = PathBuf::from(dir);
+        if path.is_absolute() {
+            return Some(path);
+        }
+    }
+    dirs::home_dir().map(|h| h.join(".cache"))
+}
+
 /// Path to the credentials file: `xdg_config_dir()/drata/credentials.json`.
 pub fn credentials_path() -> Option<PathBuf> {
     xdg_config_dir().map(|d| d.join("drata").join("credentials.json"))

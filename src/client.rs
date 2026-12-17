@@ -27,6 +27,7 @@
 //!   when it is present (nine ops answer `{"ok": true}` alone).
 
 use crate::backend::Backend;
+use budget::Budget;
 use error::format_api_error;
 use eyre::{Context, Result, bail};
 use percent_encoding::{AsciiSet, CONTROLS, utf8_percent_encode};
@@ -271,6 +272,10 @@ pub struct DrataClient {
     /// Client-wide 429 policy (`--no-retry-429`). `Never` overrides every
     /// call's own policy, multipart included; `Default` leaves each call's own.
     retry_429: Retry429,
+    /// The host-wide request budget every send draws a token from. `None`
+    /// for a client built directly (library and test code); `lib.rs::run`
+    /// attaches one, so every request the binary sends is budgeted.
+    budget: Option<Budget>,
 }
 
 impl DrataClient {
@@ -302,6 +307,7 @@ impl DrataClient {
             allow_writes,
             page_interval: MIN_PAGE_INTERVAL,
             retry_429: Retry429::Default,
+            budget: None,
         })
     }
 
@@ -310,6 +316,23 @@ impl DrataClient {
     pub fn with_retry_429(mut self, retry_429: Retry429) -> Self {
         self.retry_429 = retry_429;
         self
+    }
+
+    /// Draw every send attempt, retries included, from `budget`.
+    pub fn with_budget(mut self, budget: Budget) -> Self {
+        self.budget = Some(budget);
+        self
+    }
+
+    /// The one place a request to Drata or SafeBase leaves the process: take
+    /// a token from the budget (when one is attached), then send. Called once
+    /// per attempt, so a retry costs a token like any other request.
+    /// `failure` labels a send error; a budget error keeps its own message.
+    async fn transmit(&self, req: reqwest::RequestBuilder, failure: &'static str) -> Result<reqwest::Response> {
+        if let Some(budget) = &self.budget {
+            budget.acquire().await?;
+        }
+        req.send().await.context(failure)
     }
 
     /// The policy one request runs under: `Never` if the call or the client
@@ -466,7 +489,7 @@ impl DrataClient {
                 req = req.json(b);
             }
 
-            let resp = req.send().await.context("HTTP request failed")?;
+            let resp = self.transmit(req, "HTTP request failed").await?;
             let status = resp.status();
 
             if status == StatusCode::TOO_MANY_REQUESTS && retry == Retry429::Default {
@@ -547,15 +570,13 @@ impl DrataClient {
                 multipart = multipart.part(part.field.clone(), file_part);
             }
 
-            let resp = self
+            let req = self
                 .http
                 .request(method.clone(), &url)
                 .header("Accept", "application/json")
                 .header(self.auth.0.clone(), self.auth.1.clone())
-                .multipart(multipart)
-                .send()
-                .await
-                .context("Multipart HTTP request failed")?;
+                .multipart(multipart);
+            let resp = self.transmit(req, "Multipart HTTP request failed").await?;
 
             let status = resp.status();
 
@@ -756,6 +777,7 @@ fn announce_retry(delay: u64, attempts: u32) {
     );
 }
 
+pub mod budget;
 mod cursor;
 pub use cursor::CURSOR_SIZE_MAX;
 mod error;

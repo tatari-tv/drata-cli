@@ -30,6 +30,7 @@ async fn member_list_answered_404_prints_an_empty_list_and_exits_0() {
                 .env("SAFEBASE_API_KEY", "sb-test-key")
                 .env("XDG_CONFIG_HOME", &dir)
                 .env("XDG_DATA_HOME", &dir)
+                .env("XDG_CACHE_HOME", &dir)
                 .output()
                 .expect("run drata")
         }

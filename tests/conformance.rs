@@ -710,6 +710,7 @@ async fn streams_ndjson(server: &MockServer, argv: &[&str]) -> Result<(), String
             .env_remove("DRATA_PROFILE")
             .env("XDG_CONFIG_HOME", scratch.path())
             .env("XDG_DATA_HOME", scratch.path())
+            .env("XDG_CACHE_HOME", scratch.path())
             .output()
     })
     .await

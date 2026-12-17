@@ -94,6 +94,38 @@ fn test_xdg_config_dir_honors_env_and_falls_back() {
 }
 
 #[test]
+fn test_xdg_cache_dir_honors_env_and_falls_back() {
+    let lock = ENV_LOCK.lock().unwrap();
+    let prior = std::env::var("XDG_CACHE_HOME").ok();
+
+    let dir = TempDir::new().unwrap();
+    unsafe { std::env::set_var("XDG_CACHE_HOME", dir.path()) };
+    assert_eq!(xdg_cache_dir().as_deref(), Some(dir.path()));
+
+    unsafe { std::env::set_var("XDG_CACHE_HOME", "relative/cache") };
+    let fallback = xdg_cache_dir().unwrap();
+    assert!(
+        fallback.ends_with(".cache"),
+        "a relative XDG_CACHE_HOME falls back to ~/.cache, got {}",
+        fallback.display()
+    );
+
+    unsafe { std::env::remove_var("XDG_CACHE_HOME") };
+    let fallback = xdg_cache_dir().unwrap();
+    assert!(
+        fallback.ends_with(".cache"),
+        "fallback should be ~/.cache, got {}",
+        fallback.display()
+    );
+
+    match prior {
+        Some(v) => unsafe { std::env::set_var("XDG_CACHE_HOME", v) },
+        None => unsafe { std::env::remove_var("XDG_CACHE_HOME") },
+    }
+    drop(lock);
+}
+
+#[test]
 fn test_xdg_data_dir_honors_env_and_falls_back() {
     let lock = ENV_LOCK.lock().unwrap();
     let prior = std::env::var("XDG_DATA_HOME").ok();
