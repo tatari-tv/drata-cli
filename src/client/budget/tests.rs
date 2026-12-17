@@ -149,9 +149,10 @@ async fn negative_tokens_are_corrupt() {
 #[tokio::test]
 async fn two_budgets_on_one_dir_share_the_bucket() {
     let dir = tempfile::tempdir().unwrap();
-    // 60/min: after the burst of 10, the next token is a full second away.
-    let first = Budget::new(dir.path().to_path_buf(), "drata-us".into(), 60).unwrap();
-    let second = Budget::new(dir.path().to_path_buf(), "drata-us".into(), 60).unwrap();
+    // 10/min: after the burst of 10, the next token is 6s away. At 60/min it was 1s away, and acquire's
+    // blocking fsync on a slow CI runner delayed the 500ms sleep past that, admitting an 11th.
+    let first = Budget::new(dir.path().to_path_buf(), "drata-us".into(), 10).unwrap();
+    let second = Budget::new(dir.path().to_path_buf(), "drata-us".into(), 10).unwrap();
     let admitted = Arc::new(AtomicUsize::new(0));
 
     let draw = |budget: Budget, admitted: Arc<AtomicUsize>| async move {

@@ -181,7 +181,7 @@ impl Budget { pub async fn acquire(&self) -> eyre::Result<()>; }
 - Fix comments that call the budget "spacing": the burst admits 10 at once, then refills at the rate
 - **Success criteria:**
   - `rg -n 'MIN_PAGE_INTERVAL|page_interval|400/min' src README.md` returns no matches
-  - `rg -c 'requests-per-minute|DRATA_REQUESTS_PER_MINUTE|no-retry-429|DRATA_NO_RETRY_429' README.md` reports 4 or more lines
+  - `rg -o 'requests-per-minute|DRATA_REQUESTS_PER_MINUTE|no-retry-429|DRATA_NO_RETRY_429' README.md | sort -u | wc -l` prints 4 (each name documented; counts names, not lines)
   - `otto ci` exits 0
 
 ## Acceptance Criteria

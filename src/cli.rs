@@ -104,7 +104,7 @@ pub struct Cli {
     pub no_retry_429: bool,
 
     /// Requests per minute this host's drata processes share, per backend
-    /// and region, 1 to 500 (env DRATA_REQUESTS_PER_MINUTE; default 250)
+    /// and region, 1 to 490 (env DRATA_REQUESTS_PER_MINUTE; default 250)
     #[arg(
         long = "requests-per-minute",
         global = true,
